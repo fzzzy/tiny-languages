@@ -43,3 +43,19 @@ dependencies = [
  "execution_tape",
  "interloko_grammar",
 ]
+
+[[package]]
+name = "tiny_lisp"
+version = "0.1.0"
+dependencies = [
+ "execution_tape",
+ "interloko_grammar",
+]
+
+[[package]]
+name = "tiny_scheme"
+version = "0.1.0"
+dependencies = [
+ "execution_tape",
+ "interloko_grammar",
+]

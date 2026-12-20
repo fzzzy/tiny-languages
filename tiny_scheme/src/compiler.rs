@@ -1,0 +1,1651 @@
+//! Compiles an R7RS-small Scheme subset directly to verified `execution_tape`
+//! bytecode with exact `SourceMap` spans!
+//!
+//! Architecture:
+//! - True **Lisp-1** with lexical environments (mutable environment frames so
+//!   `set!`, internal `define`, and `letrec` work per R7RS-small!).
+//! - **Proper tail calls** via trampoline return (`(is_tail_call: Bool, val_or_fn: I64, tail_args: I64)`):
+//!   every compiled `lambda` returns either `(false, result, 0)` or `(true, fn_val, args_list)`,
+//!   and `scheme_apply` loops in O(1) VM stack depth until `is_tail_call == false`!
+//!   That means deep tail recursion (e.g. named `let` loops of 100,000+ iterations)
+//!   runs in constant stack space on `execution_tape`!
+//! - Supports R7RS-small core forms:
+//!   `quote` / `'`, `quasiquote` / `` ` `` / `,` / `,@`, `if`, `cond` (`else`),
+//!   `when`, `unless`, `and`, `or`, `begin`, `lambda` (fixed & variadic rest args),
+//!   `define` (variable & `(define (f x ...) body...)`, including internal defines),
+//!   `set!`, `let`, named `let`, `let*`, `letrec`.
+//! - First-class primitives (`+`, `-`, `*`, `/`, `quotient`, `remainder`, `modulo`,
+//!   `=`, `<`, `>`, `<=`, `>=`, `zero?`, `positive?`, `negative?`, `even?`, `odd?`,
+//!   `abs`, `min`, `max`, `not`, `boolean?`, `null?`, `pair?`, `list?`, `number?`,
+//!   `integer?`, `real?`, `string?`, `symbol?`, `vector?`, `procedure?`,
+//!   `eq?`, `eqv?`, `equal?`, `cons`, `car`, `cdr`, `set-car!`, `set-cdr!`,
+//!   `caar`/`cadr`/`cdar`/`cddr`/`caddr`, `list`, `length`, `append`, `reverse`,
+//!   `list-ref`, `list-tail`, `assoc`, `member`, `vector`, `make-vector`,
+//!   `vector-length`, `vector-ref`, `vector-set!`, `vector->list`, `list->vector`,
+//!   `string-length`, `string-append`, `number->string`, `string->number`,
+//!   `symbol->string`, `string->symbol`, `apply`, `display`, `write`, `newline`).
+
+use crate::ast::{Datum, DatumKind};
+use execution_tape::asm::{Asm, FunctionSig, ProgramBuilder, Reg};
+use execution_tape::host::HostSig;
+use execution_tape::program::{HostSigId, Pc, Program, ValueType};
+use execution_tape::source::{SourceDocument, SourceId, SourceLimits, SourceMap, SourceMapping};
+use execution_tape::trace::CodeLocation;
+use execution_tape::value::FuncId;
+use execution_tape::verifier::VerifiedProgram;
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::Range;
+
+/// Reserved handle constants shared between compiler and host runtime.
+pub const VAL_NIL: i64 = 0;
+pub const VAL_FALSE: i64 = 1;
+pub const VAL_TRUE: i64 = 2;
+pub const VAL_VOID: i64 = 3;
+
+/// Host ABI symbols used by compiled R7RS-small Scheme tapes.
+pub const SYM_INTERN: &str = "s.intern";
+pub const SYM_INT: &str = "s.int";
+pub const SYM_FLOAT: &str = "s.float";
+pub const SYM_STR: &str = "s.str";
+pub const SYM_CONS: &str = "s.cons";
+pub const SYM_APPEND2: &str = "s.append2";
+pub const SYM_LIST_TO_VEC: &str = "s.list_to_vec";
+pub const SYM_ENV_NEW: &str = "s.env_new";
+pub const SYM_ENV_DEFINE: &str = "s.env_define";
+pub const SYM_ENV_SET: &str = "s.env_set";
+pub const SYM_ENV_LOOKUP: &str = "s.env_lookup";
+pub const SYM_ENV_BIND_PARAMS: &str = "s.env_bind_params";
+pub const SYM_MAKE_CLOSURE: &str = "s.make_closure";
+pub const SYM_CALL_DISPATCH: &str = "s.call_dispatch";
+pub const SYM_PRIM_APPLY: &str = "s.prim_apply";
+pub const SYM_UNPACK_APPLY: &str = "s.unpack_apply";
+
+/// Trap code for runtime Scheme errors.
+pub const TRAP_SCHEME_ERROR: u32 = 1;
+
+/// Sentinel returned by `s.call_dispatch` when `fn_val` is `apply`.
+pub const DISPATCH_APPLY_BUILTIN: i64 = -2;
+/// Sentinel returned by `s.call_dispatch` when `fn_val` is a primitive (`prim_id` in 2nd ret).
+pub const DISPATCH_PRIMITIVE: i64 = -1;
+
+type SpanMappings = Vec<(Pc, Range<usize>)>;
+
+#[derive(Debug)]
+pub struct CompileError {
+    pub message: String,
+    pub range: Option<Range<usize>>,
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(r) = &self.range {
+            write!(
+                f,
+                "compile error at bytes {}..{}: {}",
+                r.start, r.end, self.message
+            )
+        } else {
+            write!(f, "compile error: {}", self.message)
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// A compiled and statically verified R7RS-small Scheme tape + its exact source map.
+pub struct CompiledScheme {
+    pub program: Program,
+    pub verified: VerifiedProgram,
+    pub source_map: SourceMap,
+}
+
+#[derive(Clone, Copy)]
+struct HostImports {
+    intern: HostSigId,
+    int: HostSigId,
+    float: HostSigId,
+    str_val: HostSigId,
+    cons: HostSigId,
+    append2: HostSigId,
+    list_to_vec: HostSigId,
+    env_new: HostSigId,
+    env_define: HostSigId,
+    env_set: HostSigId,
+    env_lookup: HostSigId,
+    env_bind_params: HostSigId,
+    make_closure: HostSigId,
+    call_dispatch: HostSigId,
+    prim_apply: HostSigId,
+    unpack_apply: HostSigId,
+}
+
+/// Core Scheme IR after macro/derived-form desugaring (`let`, `let*`, `letrec`,
+/// `cond`, `when`, `unless`, named `let`, `(define (f x) ...)`).
+#[derive(Debug, Clone)]
+enum Expr {
+    Const(Datum, Range<usize>),
+    Quote(Datum, Range<usize>),
+    Quasiquote(Datum, Range<usize>),
+    Var(String, Range<usize>),
+    If {
+        test: Box<Expr>,
+        then_br: Box<Expr>,
+        else_br: Box<Expr>,
+        range: Range<usize>,
+    },
+    Begin(Vec<Expr>, Range<usize>),
+    And(Vec<Expr>, Range<usize>),
+    Or(Vec<Expr>, Range<usize>),
+    Define {
+        name: String,
+        val: Box<Expr>,
+        range: Range<usize>,
+    },
+    Set {
+        name: String,
+        val: Box<Expr>,
+        range: Range<usize>,
+    },
+    Lambda {
+        name: Option<String>,
+        params: Vec<String>,
+        rest_param: Option<String>,
+        body: Box<Expr>,
+        range: Range<usize>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+        range: Range<usize>,
+    },
+}
+
+fn parse_formals(
+    datum: &Datum,
+) -> Result<(Vec<String>, Option<String>), CompileError> {
+    let mut params = Vec::new();
+    let mut cur = datum;
+    loop {
+        match &cur.kind {
+            DatumKind::Nil => return Ok((params, None)),
+            DatumKind::Symbol(rest) => return Ok((params, Some(rest.clone()))),
+            DatumKind::Cons(head, tail) => {
+                let Some(sym) = head.as_symbol() else {
+                    return Err(CompileError {
+                        message: "lambda parameter must be a symbol".into(),
+                        range: Some(head.range.clone()),
+                    });
+                };
+                params.push(sym.to_string());
+                cur = tail;
+            }
+            _ => {
+                return Err(CompileError {
+                    message: "invalid parameter list".into(),
+                    range: Some(cur.range.clone()),
+                });
+            }
+        }
+    }
+}
+
+fn desugar_body(body: &[&Datum], range: &Range<usize>) -> Result<Expr, CompileError> {
+    if body.is_empty() {
+        return Err(CompileError {
+            message: "empty body is not allowed".into(),
+            range: Some(range.clone()),
+        });
+    }
+    let exprs = body
+        .iter()
+        .map(|d| desugar(d))
+        .collect::<Result<Vec<_>, _>>()?;
+    if exprs.len() == 1 {
+        Ok(exprs.into_iter().next().unwrap())
+    } else {
+        Ok(Expr::Begin(exprs, range.clone()))
+    }
+}
+
+fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
+    let range = datum.range.clone();
+    match &datum.kind {
+        DatumKind::Bool(_) | DatumKind::Int(_) | DatumKind::Float(_) | DatumKind::Str(_) => {
+            Ok(Expr::Const(datum.clone(), range))
+        }
+        DatumKind::Vector(_) => Ok(Expr::Quote(datum.clone(), range)),
+        DatumKind::Nil => Ok(Expr::Quote(datum.clone(), range)),
+        DatumKind::Symbol(s) => Ok(Expr::Var(s.clone(), range)),
+        DatumKind::Cons(_, _) => {
+            let Some(items) = datum.as_list() else {
+                return Err(CompileError {
+                    message: "cannot evaluate improper list".into(),
+                    range: Some(range),
+                });
+            };
+            let head = items[0];
+            let args = &items[1..];
+            if let Some(sym) = head.as_symbol() {
+                match sym {
+                    "quote" => {
+                        if args.len() != 1 {
+                            return Err(CompileError {
+                                message: "quote expects 1 argument".into(),
+                                range: Some(range),
+                            });
+                        }
+                        return Ok(Expr::Quote(args[0].clone(), range));
+                    }
+                    "quasiquote" => {
+                        if args.len() != 1 {
+                            return Err(CompileError {
+                                message: "quasiquote expects 1 argument".into(),
+                                range: Some(range),
+                            });
+                        }
+                        return Ok(Expr::Quasiquote(args[0].clone(), range));
+                    }
+                    "if" => {
+                        if args.len() != 2 && args.len() != 3 {
+                            return Err(CompileError {
+                                message: "if expects 2 or 3 arguments".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let test = Box::new(desugar(args[0])?);
+                        let then_br = Box::new(desugar(args[1])?);
+                        let else_br = if args.len() == 3 {
+                            Box::new(desugar(args[2])?)
+                        } else {
+                            Box::new(Expr::Const(
+                                Datum {
+                                    kind: DatumKind::Bool(false),
+                                    range: range.clone(),
+                                },
+                                range.clone(),
+                            ))
+                        };
+                        return Ok(Expr::If {
+                            test,
+                            then_br,
+                            else_br,
+                            range,
+                        });
+                    }
+                    "when" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "when expects test and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        return Ok(Expr::If {
+                            test: Box::new(desugar(args[0])?),
+                            then_br: Box::new(desugar_body(&args[1..], &range)?),
+                            else_br: Box::new(Expr::Const(
+                                Datum {
+                                    kind: DatumKind::Bool(false),
+                                    range: range.clone(),
+                                },
+                                range.clone(),
+                            )),
+                            range,
+                        });
+                    }
+                    "unless" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "unless expects test and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        return Ok(Expr::If {
+                            test: Box::new(desugar(args[0])?),
+                            then_br: Box::new(Expr::Const(
+                                Datum {
+                                    kind: DatumKind::Bool(false),
+                                    range: range.clone(),
+                                },
+                                range.clone(),
+                            )),
+                            else_br: Box::new(desugar_body(&args[1..], &range)?),
+                            range,
+                        });
+                    }
+                    "cond" => {
+                        let mut acc = Expr::Const(
+                            Datum {
+                                kind: DatumKind::Bool(false),
+                                range: range.clone(),
+                            },
+                            range.clone(),
+                        );
+                        for clause in args.iter().rev() {
+                            let Some(parts) = clause.as_list() else {
+                                return Err(CompileError {
+                                    message: "cond clause must be a list".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            };
+                            if parts.is_empty() {
+                                return Err(CompileError {
+                                    message: "empty cond clause".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            }
+                            if parts[0].as_symbol() == Some("else") {
+                                acc = desugar_body(&parts[1..], &clause.range)?;
+                            } else if parts.len() == 1 {
+                                // `(cond (test) ...)` returns `test` if truthy
+                                let t = desugar(parts[0])?;
+                                acc = Expr::Or(vec![t, acc], clause.range.clone());
+                            } else {
+                                let test = Box::new(desugar(parts[0])?);
+                                let then_br = Box::new(desugar_body(&parts[1..], &clause.range)?);
+                                acc = Expr::If {
+                                    test,
+                                    then_br,
+                                    else_br: Box::new(acc),
+                                    range: clause.range.clone(),
+                                };
+                            }
+                        }
+                        return Ok(acc);
+                    }
+                    "begin" => {
+                        let exprs = args
+                            .iter()
+                            .map(|a| desugar(a))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        return Ok(Expr::Begin(exprs, range));
+                    }
+                    "and" => {
+                        let exprs = args
+                            .iter()
+                            .map(|a| desugar(a))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        return Ok(Expr::And(exprs, range));
+                    }
+                    "or" => {
+                        let exprs = args
+                            .iter()
+                            .map(|a| desugar(a))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        return Ok(Expr::Or(exprs, range));
+                    }
+                    "lambda" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "lambda expects formals and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let (params, rest_param) = parse_formals(args[0])?;
+                        let body = Box::new(desugar_body(&args[1..], &range)?);
+                        return Ok(Expr::Lambda {
+                            name: None,
+                            params,
+                            rest_param,
+                            body,
+                            range,
+                        });
+                    }
+                    "define" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "define expects name and value/body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        if let Some(var_name) = args[0].as_symbol() {
+                            if args.len() != 2 {
+                                return Err(CompileError {
+                                    message: "variable define expects 2 arguments".into(),
+                                    range: Some(range),
+                                });
+                            }
+                            let mut val = desugar(args[1])?;
+                            if let Expr::Lambda { ref mut name, .. } = val {
+                                *name = Some(var_name.to_string());
+                            }
+                            return Ok(Expr::Define {
+                                name: var_name.to_string(),
+                                val: Box::new(val),
+                                range,
+                            });
+                        }
+                        // Procedure shorthand: `(define (f x y . rest) body...)`
+                        if let DatumKind::Cons(fn_head, formals) = &args[0].kind {
+                            let Some(fn_name) = fn_head.as_symbol() else {
+                                return Err(CompileError {
+                                    message: "procedure define name must be a symbol".into(),
+                                    range: Some(fn_head.range.clone()),
+                                });
+                            };
+                            let (params, rest_param) = parse_formals(formals)?;
+                            let body = Box::new(desugar_body(&args[1..], &range)?);
+                            return Ok(Expr::Define {
+                                name: fn_name.to_string(),
+                                val: Box::new(Expr::Lambda {
+                                    name: Some(fn_name.to_string()),
+                                    params,
+                                    rest_param,
+                                    body,
+                                    range: range.clone(),
+                                }),
+                                range,
+                            });
+                        }
+                        return Err(CompileError {
+                            message: "invalid define target".into(),
+                            range: Some(args[0].range.clone()),
+                        });
+                    }
+                    "set!" => {
+                        if args.len() != 2 {
+                            return Err(CompileError {
+                                message: "set! expects 2 arguments".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let Some(name) = args[0].as_symbol() else {
+                            return Err(CompileError {
+                                message: "set! target must be a symbol".into(),
+                                range: Some(args[0].range.clone()),
+                            });
+                        };
+                        return Ok(Expr::Set {
+                            name: name.to_string(),
+                            val: Box::new(desugar(args[1])?),
+                            range,
+                        });
+                    }
+                    "let" => {
+                        // Support both `(let ((x e)...) body...)` and named `(let loop ((x e)...) body...)`
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "let expects bindings and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        if let Some(loop_name) = args[0].as_symbol() {
+                            if args.len() < 3 {
+                                return Err(CompileError {
+                                    message: "named let expects name, bindings, and body".into(),
+                                    range: Some(range),
+                                });
+                            }
+                            let (params, inits) = parse_let_bindings(args[1])?;
+                            let body = desugar_body(&args[2..], &range)?;
+                            // Desugar `(let loop ((p i)...) body)` into:
+                            // `((lambda () (define loop (lambda (p...) body)) (loop i...)))`
+                            let loop_fn = Expr::Lambda {
+                                name: Some(loop_name.to_string()),
+                                params,
+                                rest_param: None,
+                                body: Box::new(body),
+                                range: range.clone(),
+                            };
+                            let def = Expr::Define {
+                                name: loop_name.to_string(),
+                                val: Box::new(loop_fn),
+                                range: range.clone(),
+                            };
+                            let call = Expr::Call {
+                                callee: Box::new(Expr::Var(loop_name.to_string(), range.clone())),
+                                args: inits,
+                                range: range.clone(),
+                            };
+                            let wrapper = Expr::Lambda {
+                                name: None,
+                                params: vec![],
+                                rest_param: None,
+                                body: Box::new(Expr::Begin(vec![def, call], range.clone())),
+                                range: range.clone(),
+                            };
+                            return Ok(Expr::Call {
+                                callee: Box::new(wrapper),
+                                args: vec![],
+                                range,
+                            });
+                        }
+                        let (params, inits) = parse_let_bindings(args[0])?;
+                        let body = desugar_body(&args[1..], &range)?;
+                        return Ok(Expr::Call {
+                            callee: Box::new(Expr::Lambda {
+                                name: None,
+                                params,
+                                rest_param: None,
+                                body: Box::new(body),
+                                range: range.clone(),
+                            }),
+                            args: inits,
+                            range,
+                        });
+                    }
+                    "let*" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "let* expects bindings and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let (params, inits) = parse_let_bindings(args[0])?;
+                        let mut acc = desugar_body(&args[1..], &range)?;
+                        for (p, init) in params.into_iter().zip(inits).rev() {
+                            acc = Expr::Call {
+                                callee: Box::new(Expr::Lambda {
+                                    name: None,
+                                    params: vec![p],
+                                    rest_param: None,
+                                    body: Box::new(acc),
+                                    range: range.clone(),
+                                }),
+                                args: vec![init],
+                                range: range.clone(),
+                            };
+                        }
+                        return Ok(acc);
+                    }
+                    "letrec" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "letrec expects bindings and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let (params, inits) = parse_let_bindings(args[0])?;
+                        let body = desugar_body(&args[1..], &range)?;
+                        // `((lambda (p...) (set! p init)... body) #f ...)`
+                        let mut seq = Vec::with_capacity(params.len() + 1);
+                        let mut dummy_args = Vec::with_capacity(params.len());
+                        for (p, init) in params.iter().zip(inits) {
+                            seq.push(Expr::Set {
+                                name: p.clone(),
+                                val: Box::new(init),
+                                range: range.clone(),
+                            });
+                            dummy_args.push(Expr::Const(
+                                Datum {
+                                    kind: DatumKind::Bool(false),
+                                    range: range.clone(),
+                                },
+                                range.clone(),
+                            ));
+                        }
+                        seq.push(body);
+                        return Ok(Expr::Call {
+                            callee: Box::new(Expr::Lambda {
+                                name: None,
+                                params,
+                                rest_param: None,
+                                body: Box::new(Expr::Begin(seq, range.clone())),
+                                range: range.clone(),
+                            }),
+                            args: dummy_args,
+                            range,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+
+            // General procedure application
+            let callee = Box::new(desugar(head)?);
+            let call_args = args
+                .iter()
+                .map(|a| desugar(a))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Expr::Call {
+                callee,
+                args: call_args,
+                range,
+            })
+        }
+    }
+}
+
+fn parse_let_bindings(datum: &Datum) -> Result<(Vec<String>, Vec<Expr>), CompileError> {
+    let Some(pairs) = datum.as_list() else {
+        return Err(CompileError {
+            message: "let bindings must be a proper list".into(),
+            range: Some(datum.range.clone()),
+        });
+    };
+    let mut names = Vec::with_capacity(pairs.len());
+    let mut inits = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let Some(kv) = pair.as_list() else {
+            return Err(CompileError {
+                message: "let binding must be (name expr)".into(),
+                range: Some(pair.range.clone()),
+            });
+        };
+        if kv.len() != 2 {
+            return Err(CompileError {
+                message: "let binding must have 2 elements (name expr)".into(),
+                range: Some(pair.range.clone()),
+            });
+        }
+        let Some(name) = kv[0].as_symbol() else {
+            return Err(CompileError {
+                message: "let binding name must be a symbol".into(),
+                range: Some(kv[0].range.clone()),
+            });
+        };
+        names.push(name.to_string());
+        inits.push(desugar(kv[1])?);
+    }
+    Ok((names, inits))
+}
+
+fn count_lambdas(expr: &Expr) -> u32 {
+    match expr {
+        Expr::Const(..) | Expr::Quote(..) | Expr::Quasiquote(..) | Expr::Var(..) => 0,
+        Expr::If {
+            test,
+            then_br,
+            else_br,
+            ..
+        } => count_lambdas(test) + count_lambdas(then_br) + count_lambdas(else_br),
+        Expr::Begin(xs, _) | Expr::And(xs, _) | Expr::Or(xs, _) => {
+            xs.iter().map(count_lambdas).sum()
+        }
+        Expr::Define { val, .. } | Expr::Set { val, .. } => count_lambdas(val),
+        Expr::Lambda { body, .. } => 1 + count_lambdas(body),
+        Expr::Call { callee, args, .. } => {
+            count_lambdas(callee) + args.iter().map(count_lambdas).sum::<u32>()
+        }
+    }
+}
+
+struct ModuleCompiler {
+    builder: ProgramBuilder,
+    imports: HostImports,
+    lambda_funcs: Vec<FuncId>,
+    all_mappings: Vec<(FuncId, Pc, Range<usize>)>,
+    apply_fid: FuncId,
+    interned_strings: HashMap<String, execution_tape::program::ConstId>,
+}
+
+impl ModuleCompiler {
+    fn new(name: &str, apply_fid: FuncId) -> Self {
+        let mut builder = ProgramBuilder::new();
+        builder.set_program_name(name);
+        let imports = declare_imports(&mut builder);
+        Self {
+            builder,
+            imports,
+            lambda_funcs: Vec::new(),
+            all_mappings: Vec::new(),
+            apply_fid,
+            interned_strings: HashMap::new(),
+        }
+    }
+
+    fn const_str(&mut self, s: &str) -> execution_tape::program::ConstId {
+        if let Some(&cid) = self.interned_strings.get(s) {
+            return cid;
+        }
+        let cid = self.builder.const_str(s);
+        self.interned_strings.insert(s.to_string(), cid);
+        cid
+    }
+
+    fn emit_intern(&mut self, asm: &mut Asm, name: &str) -> Reg {
+        let cid = self.const_str(name);
+        let r_s = asm.alloc_register(ValueType::Str);
+        let r_sym = asm.alloc_register(ValueType::I64);
+        asm.const_pool(r_s, cid);
+        asm.host_call(
+            Reg::EFFECT,
+            self.imports.intern,
+            Reg::EFFECT,
+            &[r_s],
+            &[r_sym],
+        );
+        r_sym
+    }
+
+    fn emit_symbol_list(&mut self, asm: &mut Asm, names: &[String], r_nil: Reg) -> Reg {
+        let mut acc = r_nil;
+        for name in names.iter().rev() {
+            let sym = self.emit_intern(asm, name);
+            let next = asm.alloc_register(ValueType::I64);
+            asm.host_call(
+                Reg::EFFECT,
+                self.imports.cons,
+                Reg::EFFECT,
+                &[sym, acc],
+                &[next],
+            );
+            acc = next;
+        }
+        acc
+    }
+
+    fn emit_datum(&mut self, asm: &mut Asm, datum: &Datum, r_nil: Reg, r_false: Reg, r_true: Reg) -> Reg {
+        match &datum.kind {
+            DatumKind::Nil => r_nil,
+            DatumKind::Bool(false) => r_false,
+            DatumKind::Bool(true) => r_true,
+            DatumKind::Int(n) => {
+                let raw = asm.alloc_register(ValueType::I64);
+                let out = asm.alloc_register(ValueType::I64);
+                asm.const_i64(raw, *n);
+                asm.host_call(Reg::EFFECT, self.imports.int, Reg::EFFECT, &[raw], &[out]);
+                out
+            }
+            DatumKind::Float(f) => {
+                let raw = asm.alloc_register(ValueType::F64);
+                let out = asm.alloc_register(ValueType::I64);
+                asm.const_f64(raw, *f);
+                asm.host_call(Reg::EFFECT, self.imports.float, Reg::EFFECT, &[raw], &[out]);
+                out
+            }
+            DatumKind::Str(s) => {
+                let cid = self.const_str(s);
+                let raw = asm.alloc_register(ValueType::Str);
+                let out = asm.alloc_register(ValueType::I64);
+                asm.const_pool(raw, cid);
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.str_val,
+                    Reg::EFFECT,
+                    &[raw],
+                    &[out],
+                );
+                out
+            }
+            DatumKind::Symbol(s) => self.emit_intern(asm, s),
+            DatumKind::Cons(a, d) => {
+                let ra = self.emit_datum(asm, a, r_nil, r_false, r_true);
+                let rd = self.emit_datum(asm, d, r_nil, r_false, r_true);
+                let out = asm.alloc_register(ValueType::I64);
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.cons,
+                    Reg::EFFECT,
+                    &[ra, rd],
+                    &[out],
+                );
+                out
+            }
+            DatumKind::Vector(elems) => {
+                let mut acc = r_nil;
+                for e in elems.iter().rev() {
+                    let re = self.emit_datum(asm, e, r_nil, r_false, r_true);
+                    let next = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.cons,
+                        Reg::EFFECT,
+                        &[re, acc],
+                        &[next],
+                    );
+                    acc = next;
+                }
+                let out = asm.alloc_register(ValueType::I64);
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.list_to_vec,
+                    Reg::EFFECT,
+                    &[acc],
+                    &[out],
+                );
+                out
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_quasiquote(
+        &mut self,
+        asm: &mut Asm,
+        ranges: &mut SpanMappings,
+        datum: &Datum,
+        r_env: Reg,
+        r_nil: Reg,
+        r_false: Reg,
+        r_true: Reg,
+        r_void: Reg,
+    ) -> Result<Reg, CompileError> {
+        // `(unquote x)` evaluates `x`
+        if let Some(items) = datum.as_list()
+            && items.len() == 2
+            && items[0].as_symbol() == Some("unquote")
+        {
+            let e = desugar(items[1])?;
+            return self.emit_expr(asm, ranges, &e, r_env, r_nil, r_false, r_true, r_void);
+        }
+        match &datum.kind {
+            DatumKind::Cons(head, tail) => {
+                // `((unquote-splicing x) . tail)` appends evaluated `x` to quasiquoted `tail`
+                if let Some(hitems) = head.as_list()
+                    && hitems.len() == 2
+                    && hitems[0].as_symbol() == Some("unquote-splicing")
+                {
+                    let e = desugar(hitems[1])?;
+                    let r_splice =
+                        self.emit_expr(asm, ranges, &e, r_env, r_nil, r_false, r_true, r_void)?;
+                    let r_tail = self.emit_quasiquote(
+                        asm, ranges, tail, r_env, r_nil, r_false, r_true, r_void,
+                    )?;
+                    let out = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.append2,
+                        Reg::EFFECT,
+                        &[r_splice, r_tail],
+                        &[out],
+                    );
+                    return Ok(out);
+                }
+                let ra = self.emit_quasiquote(
+                    asm, ranges, head, r_env, r_nil, r_false, r_true, r_void,
+                )?;
+                let rd = self.emit_quasiquote(
+                    asm, ranges, tail, r_env, r_nil, r_false, r_true, r_void,
+                )?;
+                let out = asm.alloc_register(ValueType::I64);
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.cons,
+                    Reg::EFFECT,
+                    &[ra, rd],
+                    &[out],
+                );
+                Ok(out)
+            }
+            _ => Ok(self.emit_datum(asm, datum, r_nil, r_false, r_true)),
+        }
+    }
+
+    /// Compile a lambda to a trampoline-returning `execution_tape` function:
+    /// `(captured_env: I64, args_list: I64) -> (is_tail: Bool, val_or_fn: I64, tail_args: I64)`.
+    fn compile_lambda(
+        &mut self,
+        name: Option<&str>,
+        params: &[String],
+        rest_param: Option<&str>,
+        body: &Expr,
+        range: &Range<usize>,
+    ) -> Result<FuncId, CompileError> {
+        let mut asm = Asm::new();
+        asm.set_register_types(vec![ValueType::Unit, ValueType::I64, ValueType::I64]);
+        let r_cap_env = Reg(1);
+        let r_args = Reg(2);
+        let r_nil = asm.alloc_register(ValueType::I64);
+        let r_false = asm.alloc_register(ValueType::I64);
+        let r_true = asm.alloc_register(ValueType::I64);
+        let r_void = asm.alloc_register(ValueType::I64);
+        asm.const_i64(r_nil, VAL_NIL);
+        asm.const_i64(r_false, VAL_FALSE);
+        asm.const_i64(r_true, VAL_TRUE);
+        asm.const_i64(r_void, VAL_VOID);
+
+        let mut fn_ranges: SpanMappings = Vec::new();
+        note_span(&mut fn_ranges, asm.pc(), range);
+
+        let r_params = self.emit_symbol_list(&mut asm, params, r_nil);
+        let r_rest = if let Some(rp) = rest_param {
+            self.emit_intern(&mut asm, rp)
+        } else {
+            r_nil
+        };
+        let r_env = asm.alloc_register(ValueType::I64);
+        asm.host_call(
+            Reg::EFFECT,
+            self.imports.env_bind_params,
+            Reg::EFFECT,
+            &[r_cap_env, r_params, r_rest, r_args],
+            &[r_env],
+        );
+
+        // Emit body in TAIL position so tail calls return `(true, fn, args)` to the trampoline!
+        self.emit_tail_expr(&mut asm, &mut fn_ranges, body, r_env, r_nil, r_false, r_true, r_void)?;
+
+        let fid = self
+            .builder
+            .push_function_checked(
+                asm,
+                FunctionSig {
+                    arg_types: vec![ValueType::I64, ValueType::I64],
+                    ret_types: vec![ValueType::Bool, ValueType::I64, ValueType::I64],
+                },
+            )
+            .map_err(|e| CompileError {
+                message: format!("scheme lambda build failed: {e}"),
+                range: Some(range.clone()),
+            })?;
+        let label = name
+            .map(|n| format!("scm_{n}"))
+            .unwrap_or_else(|| format!("scm_lambda_{}", fid.0));
+        let _ = self.builder.set_function_name(fid, &label);
+        self.lambda_funcs.push(fid);
+        for (pc, r) in fn_ranges {
+            self.all_mappings.push((fid, pc, r));
+        }
+        Ok(fid)
+    }
+
+    /// Emit `expr` in tail position inside a lambda: terminates the current block with `ret`!
+    #[allow(clippy::too_many_arguments)]
+    fn emit_tail_expr(
+        &mut self,
+        asm: &mut Asm,
+        ranges: &mut SpanMappings,
+        expr: &Expr,
+        r_env: Reg,
+        r_nil: Reg,
+        r_false: Reg,
+        r_true: Reg,
+        r_void: Reg,
+    ) -> Result<(), CompileError> {
+        match expr {
+            Expr::If {
+                test,
+                then_br,
+                else_br,
+                range,
+            } => {
+                note_span(ranges, asm.pc(), range);
+                let r_test =
+                    self.emit_expr(asm, ranges, test, r_env, r_nil, r_false, r_true, r_void)?;
+                let is_false = asm.alloc_register(ValueType::Bool);
+                let then_lbl = asm.label();
+                let else_lbl = asm.label();
+                asm.i64_eq(is_false, r_test, r_false);
+                asm.br(is_false, else_lbl, then_lbl);
+
+                asm.place(then_lbl).map_err(|e| CompileError {
+                    message: format!("label error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+                self.emit_tail_expr(asm, ranges, then_br, r_env, r_nil, r_false, r_true, r_void)?;
+
+                asm.place(else_lbl).map_err(|e| CompileError {
+                    message: format!("label error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+                self.emit_tail_expr(asm, ranges, else_br, r_env, r_nil, r_false, r_true, r_void)?;
+                Ok(())
+            }
+            Expr::Begin(xs, _) if !xs.is_empty() => {
+                for x in &xs[..xs.len() - 1] {
+                    self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
+                }
+                self.emit_tail_expr(
+                    asm,
+                    ranges,
+                    &xs[xs.len() - 1],
+                    r_env,
+                    r_nil,
+                    r_false,
+                    r_true,
+                    r_void,
+                )
+            }
+            Expr::Call {
+                callee,
+                args,
+                range,
+            } => {
+                // Proper tail call! Evaluate callee + args, then return `(true, r_fn, r_args)`
+                // directly to `scheme_apply`'s trampoline loop (constant VM stack!).
+                note_span(ranges, asm.pc(), range);
+                let r_fn =
+                    self.emit_expr(asm, ranges, callee, r_env, r_nil, r_false, r_true, r_void)?;
+                let r_args =
+                    self.emit_arg_list(asm, ranges, args, r_env, r_nil, r_false, r_true, r_void)?;
+                let b_true = asm.alloc_register(ValueType::Bool);
+                asm.const_bool(b_true, true);
+                asm.ret(Reg::EFFECT, &[b_true, r_fn, r_args]);
+                Ok(())
+            }
+            _ => {
+                let val =
+                    self.emit_expr(asm, ranges, expr, r_env, r_nil, r_false, r_true, r_void)?;
+                let b_false = asm.alloc_register(ValueType::Bool);
+                asm.const_bool(b_false, false);
+                asm.ret(Reg::EFFECT, &[b_false, val, r_nil]);
+                Ok(())
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_arg_list(
+        &mut self,
+        asm: &mut Asm,
+        ranges: &mut SpanMappings,
+        args: &[Expr],
+        r_env: Reg,
+        r_nil: Reg,
+        r_false: Reg,
+        r_true: Reg,
+        r_void: Reg,
+    ) -> Result<Reg, CompileError> {
+        let mut evaluated = Vec::with_capacity(args.len());
+        for a in args {
+            evaluated.push(self.emit_expr(asm, ranges, a, r_env, r_nil, r_false, r_true, r_void)?);
+        }
+        let mut acc = r_nil;
+        for r_val in evaluated.into_iter().rev() {
+            let next = asm.alloc_register(ValueType::I64);
+            asm.host_call(
+                Reg::EFFECT,
+                self.imports.cons,
+                Reg::EFFECT,
+                &[r_val, acc],
+                &[next],
+            );
+            acc = next;
+        }
+        Ok(acc)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_expr(
+        &mut self,
+        asm: &mut Asm,
+        ranges: &mut SpanMappings,
+        expr: &Expr,
+        r_env: Reg,
+        r_nil: Reg,
+        r_false: Reg,
+        r_true: Reg,
+        r_void: Reg,
+    ) -> Result<Reg, CompileError> {
+        match expr {
+            Expr::Const(d, range) | Expr::Quote(d, range) => {
+                note_span(ranges, asm.pc(), range);
+                Ok(self.emit_datum(asm, d, r_nil, r_false, r_true))
+            }
+            Expr::Quasiquote(d, range) => {
+                note_span(ranges, asm.pc(), range);
+                self.emit_quasiquote(asm, ranges, d, r_env, r_nil, r_false, r_true, r_void)
+            }
+            Expr::Var(name, range) => {
+                note_span(ranges, asm.pc(), range);
+                let sym = self.emit_intern(asm, name);
+                let out = asm.alloc_register(ValueType::I64);
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.env_lookup,
+                    Reg::EFFECT,
+                    &[r_env, sym],
+                    &[out],
+                );
+                Ok(out)
+            }
+            Expr::If {
+                test,
+                then_br,
+                else_br,
+                range,
+            } => {
+                note_span(ranges, asm.pc(), range);
+                let r_res = asm.alloc_register(ValueType::I64);
+                asm.mov(r_res, r_false);
+                let r_test =
+                    self.emit_expr(asm, ranges, test, r_env, r_nil, r_false, r_true, r_void)?;
+                let is_false = asm.alloc_register(ValueType::Bool);
+                let then_lbl = asm.label();
+                let else_lbl = asm.label();
+                let done_lbl = asm.label();
+                asm.i64_eq(is_false, r_test, r_false);
+                asm.br(is_false, else_lbl, then_lbl);
+
+                asm.place(then_lbl).map_err(|e| CompileError {
+                    message: format!("label error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+                let v_then =
+                    self.emit_expr(asm, ranges, then_br, r_env, r_nil, r_false, r_true, r_void)?;
+                asm.mov(r_res, v_then);
+                asm.jmp(done_lbl);
+
+                asm.place(else_lbl).map_err(|e| CompileError {
+                    message: format!("label error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+                let v_else =
+                    self.emit_expr(asm, ranges, else_br, r_env, r_nil, r_false, r_true, r_void)?;
+                asm.mov(r_res, v_else);
+                asm.jmp(done_lbl);
+
+                asm.place(done_lbl).map_err(|e| CompileError {
+                    message: format!("label error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+                Ok(r_res)
+            }
+            Expr::Begin(xs, range) => {
+                note_span(ranges, asm.pc(), range);
+                if xs.is_empty() {
+                    return Ok(r_void);
+                }
+                let mut last = r_void;
+                for x in xs {
+                    last = self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
+                }
+                Ok(last)
+            }
+            Expr::And(xs, range) => {
+                note_span(ranges, asm.pc(), range);
+                let r_res = asm.alloc_register(ValueType::I64);
+                asm.mov(r_res, r_true);
+                let done_lbl = asm.label();
+                for x in xs {
+                    let v = self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
+                    asm.mov(r_res, v);
+                    let is_false = asm.alloc_register(ValueType::Bool);
+                    let next_lbl = asm.label();
+                    asm.i64_eq(is_false, v, r_false);
+                    asm.br(is_false, done_lbl, next_lbl);
+                    asm.place(next_lbl).map_err(|e| CompileError {
+                        message: format!("label error: {e}"),
+                        range: Some(range.clone()),
+                    })?;
+                }
+                asm.jmp(done_lbl);
+                asm.place(done_lbl).map_err(|e| CompileError {
+                    message: format!("label error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+                Ok(r_res)
+            }
+            Expr::Or(xs, range) => {
+                note_span(ranges, asm.pc(), range);
+                let r_res = asm.alloc_register(ValueType::I64);
+                asm.mov(r_res, r_false);
+                let done_lbl = asm.label();
+                for x in xs {
+                    let v = self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
+                    asm.mov(r_res, v);
+                    let is_false = asm.alloc_register(ValueType::Bool);
+                    let next_lbl = asm.label();
+                    asm.i64_eq(is_false, v, r_false);
+                    asm.br(is_false, next_lbl, done_lbl);
+                    asm.place(next_lbl).map_err(|e| CompileError {
+                        message: format!("label error: {e}"),
+                        range: Some(range.clone()),
+                    })?;
+                }
+                asm.jmp(done_lbl);
+                asm.place(done_lbl).map_err(|e| CompileError {
+                    message: format!("label error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+                Ok(r_res)
+            }
+            Expr::Define { name, val, range } => {
+                note_span(ranges, asm.pc(), range);
+                let sym = self.emit_intern(asm, name);
+                let v = self.emit_expr(asm, ranges, val, r_env, r_nil, r_false, r_true, r_void)?;
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.env_define,
+                    Reg::EFFECT,
+                    &[r_env, sym, v],
+                    &[],
+                );
+                Ok(r_void)
+            }
+            Expr::Set { name, val, range } => {
+                note_span(ranges, asm.pc(), range);
+                let sym = self.emit_intern(asm, name);
+                let v = self.emit_expr(asm, ranges, val, r_env, r_nil, r_false, r_true, r_void)?;
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.env_set,
+                    Reg::EFFECT,
+                    &[r_env, sym, v],
+                    &[],
+                );
+                Ok(r_void)
+            }
+            Expr::Lambda {
+                name,
+                params,
+                rest_param,
+                body,
+                range,
+            } => {
+                note_span(ranges, asm.pc(), range);
+                let fid = self.compile_lambda(
+                    name.as_deref(),
+                    params,
+                    rest_param.as_deref(),
+                    body,
+                    range,
+                )?;
+                let r_fid = asm.alloc_register(ValueType::I64);
+                let r_clos = asm.alloc_register(ValueType::I64);
+                asm.const_i64(r_fid, i64::from(fid.0));
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.make_closure,
+                    Reg::EFFECT,
+                    &[r_fid, r_env],
+                    &[r_clos],
+                );
+                Ok(r_clos)
+            }
+            Expr::Call {
+                callee,
+                args,
+                range,
+            } => {
+                note_span(ranges, asm.pc(), range);
+                let r_fn =
+                    self.emit_expr(asm, ranges, callee, r_env, r_nil, r_false, r_true, r_void)?;
+                let r_args =
+                    self.emit_arg_list(asm, ranges, args, r_env, r_nil, r_false, r_true, r_void)?;
+                let r_out = asm.alloc_register(ValueType::I64);
+                asm.call(
+                    Reg::EFFECT,
+                    self.apply_fid,
+                    Reg::EFFECT,
+                    &[r_fn, r_args],
+                    &[r_out],
+                );
+                Ok(r_out)
+            }
+        }
+    }
+
+    /// Emit `scheme_apply(fn_val: I64, args_list: I64) -> I64` with a proper
+    /// tail-call trampoline loop!
+    fn emit_apply_trampoline(&mut self) -> Result<FuncId, CompileError> {
+        let mut asm = Asm::new();
+        asm.set_register_types(vec![ValueType::Unit, ValueType::I64, ValueType::I64]);
+        let r_fn = asm.alloc_register(ValueType::I64);
+        let r_args = asm.alloc_register(ValueType::I64);
+        asm.mov(r_fn, Reg(1));
+        asm.mov(r_args, Reg(2));
+
+        let loop_lbl = asm.label_named("tco_loop");
+        let prim_lbl = asm.label_named("dispatch_prim");
+        let apply_builtin_lbl = asm.label_named("dispatch_apply_builtin");
+        let closure_lbl = asm.label_named("dispatch_closure");
+        asm.jmp(loop_lbl);
+
+        asm.place(loop_lbl).map_err(|e| CompileError {
+            message: format!("label error: {e}"),
+            range: None,
+        })?;
+
+        let r_kind = asm.alloc_register(ValueType::I64);
+        let r_extra = asm.alloc_register(ValueType::I64);
+        asm.host_call(
+            Reg::EFFECT,
+            self.imports.call_dispatch,
+            Reg::EFFECT,
+            &[r_fn],
+            &[r_kind, r_extra],
+        );
+
+        // Check if primitive (`r_kind == DISPATCH_PRIMITIVE`)
+        let c_prim = asm.alloc_register(ValueType::I64);
+        let is_prim = asm.alloc_register(ValueType::Bool);
+        let check_apply_lbl = asm.label();
+        asm.const_i64(c_prim, DISPATCH_PRIMITIVE);
+        asm.i64_eq(is_prim, r_kind, c_prim);
+        asm.br(is_prim, prim_lbl, check_apply_lbl);
+
+        asm.place(prim_lbl).map_err(|e| CompileError {
+            message: format!("label error: {e}"),
+            range: None,
+        })?;
+        let r_prim_res = asm.alloc_register(ValueType::I64);
+        asm.host_call(
+            Reg::EFFECT,
+            self.imports.prim_apply,
+            Reg::EFFECT,
+            &[r_extra, r_args],
+            &[r_prim_res],
+        );
+        asm.ret(Reg::EFFECT, &[r_prim_res]);
+
+        // Check if built-in `(apply proc arg1 ... list)` (`r_kind == DISPATCH_APPLY_BUILTIN`)
+        asm.place(check_apply_lbl).map_err(|e| CompileError {
+            message: format!("label error: {e}"),
+            range: None,
+        })?;
+        let c_app = asm.alloc_register(ValueType::I64);
+        let is_app = asm.alloc_register(ValueType::Bool);
+        asm.const_i64(c_app, DISPATCH_APPLY_BUILTIN);
+        asm.i64_eq(is_app, r_kind, c_app);
+        asm.br(is_app, apply_builtin_lbl, closure_lbl);
+
+        asm.place(apply_builtin_lbl).map_err(|e| CompileError {
+            message: format!("label error: {e}"),
+            range: None,
+        })?;
+        let r_app_fn = asm.alloc_register(ValueType::I64);
+        let r_app_args = asm.alloc_register(ValueType::I64);
+        asm.host_call(
+            Reg::EFFECT,
+            self.imports.unpack_apply,
+            Reg::EFFECT,
+            &[r_args],
+            &[r_app_fn, r_app_args],
+        );
+        asm.mov(r_fn, r_app_fn);
+        asm.mov(r_args, r_app_args);
+        asm.jmp(loop_lbl);
+
+        // Closure dispatch (`r_kind == func_id`, `r_extra == captured_env`)
+        asm.place(closure_lbl).map_err(|e| CompileError {
+            message: format!("label error: {e}"),
+            range: None,
+        })?;
+
+        let r_is_tail = asm.alloc_register(ValueType::Bool);
+        let r_val_or_fn = asm.alloc_register(ValueType::I64);
+        let r_tail_args = asm.alloc_register(ValueType::I64);
+        let lambdas = self.lambda_funcs.clone();
+        for fid in lambdas {
+            let c_fid = asm.alloc_register(ValueType::I64);
+            let is_match = asm.alloc_register(ValueType::Bool);
+            let hit_lbl = asm.label();
+            let next_lbl = asm.label();
+            let done_ret_lbl = asm.label();
+            let tail_lbl = asm.label();
+            asm.const_i64(c_fid, i64::from(fid.0));
+            asm.i64_eq(is_match, r_kind, c_fid);
+            asm.br(is_match, hit_lbl, next_lbl);
+
+            asm.place(hit_lbl).map_err(|e| CompileError {
+                message: format!("label error: {e}"),
+                range: None,
+            })?;
+            asm.call(
+                Reg::EFFECT,
+                fid,
+                Reg::EFFECT,
+                &[r_extra, r_args],
+                &[r_is_tail, r_val_or_fn, r_tail_args],
+            );
+            asm.br(r_is_tail, tail_lbl, done_ret_lbl);
+
+            asm.place(tail_lbl).map_err(|e| CompileError {
+                message: format!("label error: {e}"),
+                range: None,
+            })?;
+            asm.mov(r_fn, r_val_or_fn);
+            asm.mov(r_args, r_tail_args);
+            asm.jmp(loop_lbl);
+
+            asm.place(done_ret_lbl).map_err(|e| CompileError {
+                message: format!("label error: {e}"),
+                range: None,
+            })?;
+            asm.ret(Reg::EFFECT, &[r_val_or_fn]);
+
+            asm.place(next_lbl).map_err(|e| CompileError {
+                message: format!("label error: {e}"),
+                range: None,
+            })?;
+        }
+        asm.trap(TRAP_SCHEME_ERROR);
+
+        let fid = self
+            .builder
+            .push_function_checked(
+                asm,
+                FunctionSig {
+                    arg_types: vec![ValueType::I64, ValueType::I64],
+                    ret_types: vec![ValueType::I64],
+                },
+            )
+            .map_err(|e| CompileError {
+                message: format!("scheme_apply build failed: {e}"),
+                range: None,
+            })?;
+        let _ = self.builder.set_function_name(fid, "scheme_apply");
+        Ok(fid)
+    }
+}
+
+fn note_span(ranges: &mut SpanMappings, pc: Pc, range: &Range<usize>) {
+    if let Some(last) = ranges.last_mut()
+        && last.0 == pc
+    {
+        last.1 = range.clone();
+        return;
+    }
+    ranges.push((pc, range.clone()));
+}
+
+fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
+    HostImports {
+        intern: builder.host_sig_for(
+            SYM_INTERN,
+            HostSig {
+                args: vec![ValueType::Str],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        int: builder.host_sig_for(
+            SYM_INT,
+            HostSig {
+                args: vec![ValueType::I64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        float: builder.host_sig_for(
+            SYM_FLOAT,
+            HostSig {
+                args: vec![ValueType::F64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        str_val: builder.host_sig_for(
+            SYM_STR,
+            HostSig {
+                args: vec![ValueType::Str],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        cons: builder.host_sig_for(
+            SYM_CONS,
+            HostSig {
+                args: vec![ValueType::I64, ValueType::I64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        append2: builder.host_sig_for(
+            SYM_APPEND2,
+            HostSig {
+                args: vec![ValueType::I64, ValueType::I64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        list_to_vec: builder.host_sig_for(
+            SYM_LIST_TO_VEC,
+            HostSig {
+                args: vec![ValueType::I64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        env_new: builder.host_sig_for(
+            SYM_ENV_NEW,
+            HostSig {
+                args: vec![],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        env_define: builder.host_sig_for(
+            SYM_ENV_DEFINE,
+            HostSig {
+                args: vec![ValueType::I64, ValueType::I64, ValueType::I64],
+                rets: vec![],
+            },
+        ),
+        env_set: builder.host_sig_for(
+            SYM_ENV_SET,
+            HostSig {
+                args: vec![ValueType::I64, ValueType::I64, ValueType::I64],
+                rets: vec![],
+            },
+        ),
+        env_lookup: builder.host_sig_for(
+            SYM_ENV_LOOKUP,
+            HostSig {
+                args: vec![ValueType::I64, ValueType::I64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        env_bind_params: builder.host_sig_for(
+            SYM_ENV_BIND_PARAMS,
+            HostSig {
+                args: vec![
+                    ValueType::I64,
+                    ValueType::I64,
+                    ValueType::I64,
+                    ValueType::I64,
+                ],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        make_closure: builder.host_sig_for(
+            SYM_MAKE_CLOSURE,
+            HostSig {
+                args: vec![ValueType::I64, ValueType::I64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        call_dispatch: builder.host_sig_for(
+            SYM_CALL_DISPATCH,
+            HostSig {
+                args: vec![ValueType::I64],
+                rets: vec![ValueType::I64, ValueType::I64],
+            },
+        ),
+        prim_apply: builder.host_sig_for(
+            SYM_PRIM_APPLY,
+            HostSig {
+                args: vec![ValueType::I64, ValueType::I64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        unpack_apply: builder.host_sig_for(
+            SYM_UNPACK_APPLY,
+            HostSig {
+                args: vec![ValueType::I64],
+                rets: vec![ValueType::I64, ValueType::I64],
+            },
+        ),
+    }
+}
+
+/// Compile top-level R7RS-small Scheme datums into verified `execution_tape` bytecode.
+/// Returns `(CompiledScheme, main_func_id)`.
+pub fn compile_program(
+    name: impl Into<String>,
+    source: impl Into<String>,
+    datums: &[Datum],
+) -> Result<(CompiledScheme, FuncId), CompileError> {
+    let name = name.into();
+    let source = source.into();
+
+    let exprs = datums.iter().map(desugar).collect::<Result<Vec<_>, _>>()?;
+    let total_lambdas: u32 = exprs.iter().map(count_lambdas).sum();
+    let apply_fid = FuncId(total_lambdas);
+    let mut mc = ModuleCompiler::new(&name, apply_fid);
+
+    let mut main_asm = Asm::new();
+    main_asm.set_register_types(vec![ValueType::Unit]);
+    let r_nil = main_asm.alloc_register(ValueType::I64);
+    let r_false = main_asm.alloc_register(ValueType::I64);
+    let r_true = main_asm.alloc_register(ValueType::I64);
+    let r_void = main_asm.alloc_register(ValueType::I64);
+    main_asm.const_i64(r_nil, VAL_NIL);
+    main_asm.const_i64(r_false, VAL_FALSE);
+    main_asm.const_i64(r_true, VAL_TRUE);
+    main_asm.const_i64(r_void, VAL_VOID);
+
+    let r_top_env = main_asm.alloc_register(ValueType::I64);
+    main_asm.host_call(
+        Reg::EFFECT,
+        mc.imports.env_new,
+        Reg::EFFECT,
+        &[],
+        &[r_top_env],
+    );
+
+    let mut main_ranges: SpanMappings = Vec::new();
+    let mut last = r_void;
+    for expr in &exprs {
+        last = mc.emit_expr(
+            &mut main_asm,
+            &mut main_ranges,
+            expr,
+            r_top_env,
+            r_nil,
+            r_false,
+            r_true,
+            r_void,
+        )?;
+    }
+    main_asm.ret(Reg::EFFECT, &[last]);
+
+    let actual_apply_fid = mc.emit_apply_trampoline()?;
+    debug_assert_eq!(actual_apply_fid, apply_fid);
+
+    let main_fid = mc
+        .builder
+        .push_function_checked(
+            main_asm,
+            FunctionSig {
+                arg_types: vec![],
+                ret_types: vec![ValueType::I64],
+            },
+        )
+        .map_err(|e| CompileError {
+            message: format!("main bytecode build failed: {e}"),
+            range: None,
+        })?;
+    let _ = mc.builder.set_function_name(main_fid, "main");
+    for (pc, r) in main_ranges {
+        mc.all_mappings.push((main_fid, pc, r));
+    }
+
+    let verified = mc.builder.build_verified().map_err(|e| CompileError {
+        message: format!("execution_tape verification failed: {e}"),
+        range: None,
+    })?;
+    let program = verified.program().clone();
+    let mappings = mc
+        .all_mappings
+        .into_iter()
+        .map(|(func, pc, range)| SourceMapping {
+            location: CodeLocation { func, pc },
+            document: SourceId(0),
+            range,
+        })
+        .collect();
+    let source_map = SourceMap::new(
+        &program,
+        vec![SourceDocument { name, text: source }],
+        mappings,
+        SourceLimits::default(),
+    )
+    .map_err(|e| CompileError {
+        message: format!("source map error: {e}"),
+        range: None,
+    })?;
+
+    Ok((
+        CompiledScheme {
+            program,
+            verified,
+            source_map,
+        },
+        main_fid,
+    ))
+}

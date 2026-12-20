@@ -1,0 +1,29 @@
+grammar tiny_lisp
+
+// Classic Lisp trivia: whitespace and `;` line comments.
+rule ws raw = [ \t\r\n]+
+rule comment raw = `;` [^\r\n]*
+rule lisp-trivia raw = ws | comment
+
+rule program = sexpr*
+
+// S-expressions: quoted shorthand, proper/dotted lists, integers, symbols
+rule sexpr = quote-expr #quote | list-expr #list | int-lit #int | symbol #symbol
+
+rule quote-expr = `'` inner:sexpr
+
+// Proper list `(a b c)` or dotted pair `(a . b)` or `(a b . c)` or `()`
+rule list-expr = `(` `)` #nil | `(` first:sexpr rest:sexpr* tail:dotted-tail? `)` #cons
+rule dotted-tail = dot-tok cdr:sexpr
+rule dot-tok = dot-tok-raw
+rule dot-tok-raw raw = `.` ![^ \t\r\n()]
+
+// Integers (optional leading `-`, terminated by whitespace or paren)
+rule int-lit = int-lit-raw
+rule int-lit-raw raw = `-`? [0-9]+ ![^ \t\r\n()]
+
+// Symbols (any non-whitespace, non-paren, non-quote, non-semicolon sequence, excluding bare `.`)
+rule symbol = !dot-tok symbol-raw
+rule symbol-raw raw = [^ \t\r\n()';]+
+
+end
