@@ -3,7 +3,7 @@
 //! (soon to be extracted as `arbeto`).
 
 use crate::ast::{
-    BasicProgram, BinOp, Expr, ExprKind, IfCond, InputItem, LValue, Line, PrintElem, RelOp, Stmt,
+    BasicProgram, BinOp, Expr, ExprKind, InputItem, LValue, Line, PrintElem, RelOp, Stmt,
 };
 use interloko_grammar::{
     CompiledGrammar, RuleNode, Span, TriviaPolicy, interpret_region_compiled,
@@ -269,25 +269,38 @@ fn lower_statement(node: &RuleNode<'_, '_>) -> Result<Stmt, ParseError> {
             if let Some(body) = child_by_rule(print_stmt, "print-body") {
                 let first = child_by_binding(body, "first")
                     .ok_or_else(|| err_at(body.span, "missing first PRINT item"))?;
-                let mut prev_was_width = first.alternative_name == Some("width");
+                let mut width_active = first.alternative_name == Some("width");
+                let mut prev_kind = first.alternative_name;
                 items.push(lower_print_item(first)?);
 
                 for tail in body.children.iter().filter(|c| c.is_rule("print-tail")) {
                     let sep = child_by_binding(tail, "sep")
                         .ok_or_else(|| err_at(tail.span, "missing PRINT separator"))?;
-                    // In PATB, `#n, expr` sets the field width for `expr` without
-                    // emitting a tab jump before it.
-                    if sep.alternative_name == Some("comma") && !prev_was_width {
-                        items.push(PrintElem::Tab);
-                    }
                     let next_item = child_by_binding(tail, "item")
                         .ok_or_else(|| err_at(tail.span, "missing PRINT item after separator"))?;
-                    prev_was_width = next_item.alternative_name == Some("width");
+                    let next_kind = next_item.alternative_name;
+                    // In PATB, strings print verbatim with `,`; emit a single space between
+                    // unformatted comma-separated numeric values (e.g. `PRINT 1, 2` or
+                    // `PRINT 'ok', A`), while `#n` width specs control exact alignment.
+                    if sep.alternative_name == Some("comma")
+                        && prev_kind != Some("width")
+                        && next_kind != Some("width")
+                        && !width_active
+                        && (prev_kind == Some("expr") || next_kind == Some("expr"))
+                    {
+                        items.push(PrintElem::Tab);
+                    }
+                    if next_kind == Some("width") {
+                        width_active = true;
+                    }
+                    prev_kind = next_kind;
                     items.push(lower_print_item(next_item)?);
                 }
 
                 if let Some(trailing) = child_by_binding(body, "trailing") {
-                    if trailing.alternative_name == Some("comma") {
+                    if trailing.alternative_name == Some("comma")
+                        && prev_kind == Some("expr")
+                    {
                         items.push(PrintElem::Tab);
                     }
                     newline = false;
@@ -298,40 +311,10 @@ fn lower_statement(node: &RuleNode<'_, '_>) -> Result<Stmt, ParseError> {
         Some("if") => {
             let if_stmt = child_by_rule(node, "if-stmt")
                 .ok_or_else(|| err_at(node.span, "missing IF body"))?;
-            let cond_node = child_by_binding(if_stmt, "cond")
-                .ok_or_else(|| err_at(if_stmt.span, "missing IF condition"))?;
-            let cond = match cond_node.alternative_name {
-                Some("rel") => {
-                    let lhs = lower_expr(
-                        child_by_binding(cond_node, "lhs")
-                            .ok_or_else(|| err_at(cond_node.span, "missing IF lhs"))?,
-                    )?;
-                    let op_node = child_by_binding(cond_node, "op")
-                        .ok_or_else(|| err_at(cond_node.span, "missing IF relational operator"))?;
-                    let op = match op_node.alternative_name {
-                        Some("eq") => RelOp::Eq,
-                        Some("ne" | "ne_rev" | "ne_hash") => RelOp::Ne,
-                        Some("lt") => RelOp::Lt,
-                        Some("le") => RelOp::Le,
-                        Some("gt") => RelOp::Gt,
-                        Some("ge") => RelOp::Ge,
-                        _ => return Err(err_at(op_node.span, "unknown relational operator")),
-                    };
-                    let rhs = lower_expr(
-                        child_by_binding(cond_node, "rhs")
-                            .ok_or_else(|| err_at(cond_node.span, "missing IF rhs"))?,
-                    )?;
-                    IfCond::Rel { lhs, op, rhs }
-                }
-                Some("nonzero") => {
-                    let expr = lower_expr(
-                        child_by_rule(cond_node, "expr")
-                            .ok_or_else(|| err_at(cond_node.span, "missing IF expr"))?,
-                    )?;
-                    IfCond::NonZero(expr)
-                }
-                _ => return Err(err_at(cond_node.span, "invalid IF condition")),
-            };
+            let cond = lower_expr(
+                child_by_binding(if_stmt, "cond")
+                    .ok_or_else(|| err_at(if_stmt.span, "missing IF condition"))?,
+            )?;
             let then_body = child_by_binding(if_stmt, "then_body")
                 .ok_or_else(|| err_at(if_stmt.span, "missing THEN statement"))?;
             let then_stmts = lower_stmt_list(then_body)?;
@@ -412,28 +395,12 @@ fn lower_statement(node: &RuleNode<'_, '_>) -> Result<Stmt, ParseError> {
         Some("let") => {
             let let_stmt = child_by_rule(node, "let-stmt")
                 .ok_or_else(|| err_at(node.span, "missing LET body"))?;
-            let target = lower_lvalue(
-                child_by_binding(let_stmt, "target")
-                    .ok_or_else(|| err_at(let_stmt.span, "missing target in LET"))?,
-            )?;
-            let expr = lower_expr(
-                child_by_binding(let_stmt, "value")
-                    .ok_or_else(|| err_at(let_stmt.span, "missing expression in LET"))?,
-            )?;
-            Ok(Stmt::Let { target, expr })
+            Ok(Stmt::Let(lower_assigns(let_stmt)?))
         }
         Some("implicit_let") => {
             let let_stmt = child_by_rule(node, "implicit-let-stmt")
                 .ok_or_else(|| err_at(node.span, "missing assignment body"))?;
-            let target = lower_lvalue(
-                child_by_binding(let_stmt, "target")
-                    .ok_or_else(|| err_at(let_stmt.span, "missing target in assignment"))?,
-            )?;
-            let expr = lower_expr(
-                child_by_binding(let_stmt, "value")
-                    .ok_or_else(|| err_at(let_stmt.span, "missing expression in assignment"))?,
-            )?;
-            Ok(Stmt::Let { target, expr })
+            Ok(Stmt::Let(lower_assigns(let_stmt)?))
         }
         Some("end") => Ok(Stmt::End),
         Some("stop") => Ok(Stmt::Stop),
@@ -460,7 +427,72 @@ fn lower_input_item(node: &RuleNode<'_, '_>) -> Result<InputItem, ParseError> {
     }
 }
 
+fn lower_assign(node: &RuleNode<'_, '_>) -> Result<(LValue, Expr), ParseError> {
+    let target = lower_lvalue(
+        child_by_binding(node, "target")
+            .ok_or_else(|| err_at(node.span, "missing target in assignment"))?,
+    )?;
+    let expr = lower_expr(
+        child_by_binding(node, "value")
+            .ok_or_else(|| err_at(node.span, "missing value in assignment"))?,
+    )?;
+    Ok((target, expr))
+}
+
+fn lower_assigns(node: &RuleNode<'_, '_>) -> Result<Vec<(LValue, Expr)>, ParseError> {
+    let mut out = Vec::new();
+    let first = child_by_binding(node, "first")
+        .ok_or_else(|| err_at(node.span, "missing first assignment"))?;
+    out.push(lower_assign(first)?);
+    for tail in node.children.iter().filter(|c| c.is_rule("assign-tail")) {
+        let a = child_by_binding(tail, "assign")
+            .ok_or_else(|| err_at(tail.span, "missing assignment after ','"))?;
+        out.push(lower_assign(a)?);
+    }
+    Ok(out)
+}
+
 fn lower_expr(node: &RuleNode<'_, '_>) -> Result<Expr, ParseError> {
+    match node.alternative_name {
+        Some("rel") => {
+            let lhs = lower_arith(
+                child_by_binding(node, "lhs")
+                    .ok_or_else(|| err_at(node.span, "missing lhs in relational expr"))?,
+            )?;
+            let op_node = child_by_binding(node, "op")
+                .ok_or_else(|| err_at(node.span, "missing relational operator"))?;
+            let op = match op_node.alternative_name {
+                Some("eq") => RelOp::Eq,
+                Some("ne" | "ne_rev" | "ne_hash") => RelOp::Ne,
+                Some("lt") => RelOp::Lt,
+                Some("le") => RelOp::Le,
+                Some("gt") => RelOp::Gt,
+                Some("ge") => RelOp::Ge,
+                _ => return Err(err_at(op_node.span, "unknown relational operator")),
+            };
+            let rhs = lower_arith(
+                child_by_binding(node, "rhs")
+                    .ok_or_else(|| err_at(node.span, "missing rhs in relational expr"))?,
+            )?;
+            Ok(Expr {
+                kind: ExprKind::Rel {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                range: node.span.start..node.span.end,
+            })
+        }
+        Some("arith") => {
+            let a = child_by_rule(node, "arith")
+                .ok_or_else(|| err_at(node.span, "missing arith in expr"))?;
+            lower_arith(a)
+        }
+        _ => Err(err_at(node.span, "invalid expression")),
+    }
+}
+
+fn lower_arith(node: &RuleNode<'_, '_>) -> Result<Expr, ParseError> {
     match node.alternative_name {
         Some("add") | Some("sub") => {
             let op = if node.alternative_name == Some("add") {
@@ -468,7 +500,7 @@ fn lower_expr(node: &RuleNode<'_, '_>) -> Result<Expr, ParseError> {
             } else {
                 BinOp::Sub
             };
-            let lhs = lower_expr(
+            let lhs = lower_arith(
                 child_by_binding(node, "lhs")
                     .ok_or_else(|| err_at(node.span, "missing lhs in binary expr"))?,
             )?;
@@ -516,7 +548,7 @@ fn lower_expr(node: &RuleNode<'_, '_>) -> Result<Expr, ParseError> {
                 .ok_or_else(|| err_at(node.span, "missing term in expr"))?;
             lower_term(t)
         }
-        _ => Err(err_at(node.span, "invalid expression")),
+        _ => Err(err_at(node.span, "invalid arithmetic expression")),
     }
 }
 

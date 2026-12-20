@@ -1,8 +1,8 @@
 //! Tiny BASIC AST supporting Dennis Allison's Tiny BASIC (DDJ Vol. 1 No. 1, 1976)
 //! and Li-Chen Wang's Palo Alto Tiny BASIC (DDJ Vol. 1 No. 5, 1976):
-//! computed GOTO/GOSUB, multi-statement lines, FOR/NEXT/STEP, `@(i)` array,
-//! RND/ABS/SIZE functions, PRINT `,`/`;`/`#width`/trailing-suppress, optional THEN,
-//! and STOP.
+//! relational expressions (`1`/`0`), multi-assignment LET, computed GOTO/GOSUB,
+//! multi-statement lines, FOR/NEXT/STEP, `@(i)` array, RND/ABS/SIZE functions,
+//! PRINT `,`/`;`/`#width`/trailing-suppress, optional THEN, and STOP.
 
 use std::ops::Range;
 
@@ -33,18 +33,19 @@ pub enum Stmt {
         items: Vec<PrintElem>,
         newline: bool,
     },
+    /// `IF <expr> [THEN] <stmts>` — executes `then_stmts` iff `<expr> != 0`.
+    /// (Relational operators `=`, `#`, `<>`, `><`, `<`, `<=`, `>`, `>=` are
+    /// first-class binary expressions evaluating to `1` or `0`, per PATB!)
     If {
-        cond: IfCond,
+        cond: Expr,
         then_stmts: Vec<Stmt>,
     },
     Goto(Expr),
     Gosub(Expr),
     Return,
     Input(Vec<InputItem>),
-    Let {
-        target: LValue,
-        expr: Expr,
-    },
+    /// One or more comma-separated assignments (`LET A=1, B=2` or `P=0, Q=1`).
+    Let(Vec<(LValue, Expr)>),
     For {
         var: u8,
         start: Expr,
@@ -55,13 +56,6 @@ pub enum Stmt {
     End,
     Stop,
     Rem(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IfCond {
-    Rel { lhs: Expr, op: RelOp, rhs: Expr },
-    /// Palo Alto Tiny BASIC: `IF <expr> ...` is true iff `<expr> != 0`.
-    NonZero(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +105,12 @@ pub enum ExprKind {
     Neg(Box<Expr>),
     Binary {
         op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// Relational comparison returning `1` (true) or `0` (false), per PATB.
+    Rel {
+        op: RelOp,
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },

@@ -4,14 +4,12 @@ grammar tiny_basic
 rule hspace raw = [ \t]+
 
 // Single numbered line (or bare line number that deletes a line).
-// Multiple statements per line may be separated by `;` or `:`.
-// (Note: PRINT parses its own internal `,` and `;` separators, so `;` inside
-// PRINT stays part of PRINT while `:` or `;` after any other statement starts
-// the next statement on the line.)
+// Multiple statements per line may be separated by `;` or `:`, with an optional
+// trailing `;` or `:` at end of line (as in PATB-test.txt line 160).
 rule line = number:line-number body:stmt-list?
 
 // One or more statements on a line (used by both numbered lines and REPL).
-rule stmt-list = first:statement rest:stmt-tail*
+rule stmt-list = first:statement rest:stmt-tail* stmt-sep?
 rule stmt-tail = stmt-sep stmt:statement
 rule stmt-sep = `:` | `;`
 
@@ -23,9 +21,8 @@ rule rem-stmt = kw-rem rem-rest
 rule rem-rest raw = [^\r\n]*
 
 // PRINT: `,` advances to tab zone, `;` prints immediately with no spacing,
-// trailing `,` or `;` suppresses the newline, and `#n` sets numeric field width.
-// Note: a `;` followed by a keyword-led statement (e.g. `PRINT "HI"; GOTO 20` or
-// `PRINT A; NEXT I`) ends PRINT rather than being consumed as a print separator!
+// trailing `,` or `;` suppresses the newline (including before `:`, `; <stmt>`, or EOL!),
+// and `#n` sets numeric field width.
 rule print-stmt = kw-print print-body?
 rule print-body = first:print-item tails:print-tail* trailing:print-trailing?
 rule print-tail = sep:print-sep item:print-item
@@ -37,9 +34,10 @@ rule width-item = `#` width:expr
 // Lookahead helper: true at the start of a statement after `;` on a multi-statement line
 rule statement-start = kw-rem | kw-print | kw-if | kw-for | kw-next | kw-goto | kw-gosub | kw-return | kw-input | kw-let | kw-end | kw-stop | lvalue `=`
 
-// IF <cond> [THEN] <stmt-list>  (PATB allows omitting THEN and supports non-zero expr tests)
-rule if-stmt = kw-if cond:if-cond kw-then? then_body:stmt-list
-rule if-cond = lhs:expr op:relop rhs:expr #rel | expr #nonzero
+// IF <expr> [THEN] <stmt-list>
+// Because relational ops are part of `expr` (evaluating to 1/0), this handles
+// `IF A=1 THEN ...`, `IF A#B PRINT ...`, `IF (I#3)*(I#6) GOTO 1050`, and `IF A PRINT ...`!
+rule if-stmt = kw-if cond:expr kw-then? then_body:stmt-list
 
 // FOR <var> = <start> TO <limit> [STEP <step>] / NEXT <var>
 rule for-stmt = kw-for var `=` start:expr kw-to limit:expr step:for-step?
@@ -51,15 +49,18 @@ rule goto-stmt = kw-goto target:expr
 rule gosub-stmt = kw-gosub target:expr
 rule return-stmt = kw-return
 
-// INPUT with optional prompt strings and scalar or @(i) targets
+// INPUT: supports optional prompt strings directly adjacent to target (`INPUT "X?"X`)
+// as well as `,` / `;` separators (`INPUT "(ENTER 1,2,3)",'1='A,"2="B,C`)
 rule input-stmt = kw-input first:input-item rest:input-tail*
-rule input-tail = input-sep item:input-item
+rule input-tail = input-sep? item:input-item
 rule input-sep = `,` | `;`
 rule input-item = string-literal #prompt | lvalue #target
 
-// LET / implicit assignment to scalar var or @(expr)
-rule let-stmt = kw-let target:lvalue `=` value:expr
-rule implicit-let-stmt = target:lvalue `=` value:expr
+// LET / implicit assignment: supports PATB comma-separated multi-assignment (`P=0,Q=1`)
+rule let-stmt = kw-let first:assign rest:assign-tail*
+rule implicit-let-stmt = first:assign rest:assign-tail*
+rule assign-tail = `,` assign:assign
+rule assign = target:lvalue `=` value:expr
 rule lvalue = array-access #array | var #var
 
 rule end-stmt = kw-end
@@ -68,8 +69,12 @@ rule stop-stmt = kw-stop
 // Relational operators (longest match first; PATB also uses `#` for not-equal)
 rule relop = `<=` #le | `<>` #ne | `><` #ne_rev | `>=` #ge | `=` #eq | `<` #lt | `>` #gt | `#` #ne_hash
 
-// Expressions: direct left recursion for + / - and * / /
-rule expr = lhs:expr `+` rhs:term #add | lhs:expr `-` rhs:term #sub | unary-expr #unary | term #term
+// Expressions:
+// Lowest precedence: relational comparison (`expr` -> `arith relop arith` returning 1 or 0)
+// Next: `+`/`-`, then `*`/`/`, then primary factors (`(expr)` allows relational ops anywhere,
+// e.g. `C=(2>1)+(2>=2)` and `IF (@(2)=1)*(@(1)=0) GOTO 181`!)
+rule expr = lhs:arith op:relop rhs:arith #rel | arith #arith
+rule arith = lhs:arith `+` rhs:term #add | lhs:arith `-` rhs:term #sub | unary-expr #unary | term #term
 rule unary-expr = `-` value:term #neg | `+` value:term #pos
 rule term = lhs:term `*` rhs:factor #mul | lhs:term `/` rhs:factor #div | factor #factor
 rule factor = `(` inner:expr `)` #paren | array-access #array | rnd-call #rnd | abs-call #abs | kw-size #size | number #number | var #var

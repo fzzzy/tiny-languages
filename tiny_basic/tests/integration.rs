@@ -169,7 +169,7 @@ fn grammar_parser_edge_cases_and_immediate_statements() {
     // Case-insensitive keywords & implicit LET shorthand
     let src = "10 a = 7\n20 print 'ok', a + 3\n30 rem ignore everything here\n40 end\n";
     let out = run_source_captured(src, []).unwrap();
-    assert_eq!(out, "ok            10\n");
+    assert_eq!(out, "ok 10\n");
 
     // Immediate statement parsing (used by REPL)
     let stmt = parse_statement("  print 2 + 3 * 4  ").unwrap();
@@ -266,4 +266,50 @@ fn next_without_for_traps() {
     let state = BasicHostState::new(std::io::empty(), Vec::<u8>::new());
     let err = run_compiled(&compiled, state, Default::default()).unwrap_err();
     assert!(matches!(err.trap, Trap::TrapCode(TRAP_BAD_NEXT)));
+}
+
+#[test]
+fn real_patb_test_suite_passes() {
+    let src = include_str!("../examples/patb/PATB-test.txt");
+    let parsed = parse_program(src).unwrap();
+    let compiled = compile_program("PATB-test.txt", src, &parsed).unwrap();
+    assert!(compiled.source_map.bind(&compiled.program).is_ok());
+
+    let out = run_source_captured(src, [1, 2, 3]).unwrap();
+    assert!(out.contains("GOSUB & RETURN WORKED."), "output was:\n{out}");
+    assert!(out.contains("LIFTOFF!"), "output was:\n{out}");
+    assert!(out.contains("T+1, T+2, T+3, "), "output was:\n{out}");
+    assert!(out.contains("T+10"), "output was:\n{out}");
+    assert!(!out.contains("GOTO FAILED"), "output was:\n{out}");
+    assert!(!out.contains("A>B"), "output was:\n{out}");
+}
+
+#[test]
+fn real_patb_games_compile_and_run_scripted_sessions() {
+    // 1. REVERSE.BAS (rules=0, reverse=0 to quit, try again=0)
+    let rev_src = include_str!("../examples/patb/REVERSE.BAS");
+    let rev_parsed = parse_program(rev_src).unwrap();
+    let rev_compiled = compile_program("REVERSE.BAS", rev_src, &rev_parsed).unwrap();
+    assert!(rev_compiled.source_map.bind(&rev_compiled.program).is_ok());
+    let rev_out = run_source_captured(rev_src, [0, 0, 0]).unwrap();
+    assert!(rev_out.contains("REVERSE -- A GAME OF SKILL"));
+    assert!(rev_out.contains("O.K. HOPE YOU HAD FUN!!"));
+
+    // 2. BATNUM.BAS (enter pile size = -1 to exit cleanly)
+    let bat_src = include_str!("../examples/patb/BATNUM.BAS");
+    let bat_parsed = parse_program(bat_src).unwrap();
+    let bat_compiled = compile_program("BATNUM.BAS", bat_src, &bat_parsed).unwrap();
+    assert!(bat_compiled.source_map.bind(&bat_compiled.program).is_ok());
+    let bat_out = run_source_captured(bat_src, [-1]).unwrap();
+    assert!(bat_out.contains("BATTLE OF NUMBERS"));
+
+    // 3. TICTAC.BAS (choose X=1, then move 5, then move 0 to quit)
+    let ttt_src = include_str!("../examples/patb/TICTAC.BAS");
+    let ttt_parsed = parse_program(ttt_src).unwrap();
+    let ttt_compiled = compile_program("TICTAC.BAS", ttt_src, &ttt_parsed).unwrap();
+    assert!(ttt_compiled.source_map.bind(&ttt_compiled.program).is_ok());
+    let ttt_out = run_source_captured(ttt_src, [1, 5, 0]).unwrap();
+    assert!(ttt_out.contains("TIC-TAC-TOE"));
+    assert!(ttt_out.contains("THE COMPUTER MOVES TO..."));
+    assert!(ttt_out.contains("THANKS FOR THE GAME."));
 }

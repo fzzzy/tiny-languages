@@ -16,10 +16,6 @@ use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 
-/// Classic Tiny BASIC print zone width (comma advances to next 14-col stop,
-/// matching Dennis Allison's `SPC` behavior).
-const PRINT_ZONE: usize = 14;
-
 /// Maximum nested GOSUB depth.
 const MAX_GOSUB_DEPTH: usize = 256;
 
@@ -163,15 +159,12 @@ fn host_print_spc<R, W: Write>(
     _rets: &mut [Value],
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
-    let pad = PRINT_ZONE - (state.col % PRINT_ZONE);
-    for _ in 0..pad {
-        state
-            .writer
-            .write_all(b" ")
-            .map_err(|_| HostError::Failed)?;
-    }
+    state
+        .writer
+        .write_all(b" ")
+        .map_err(|_| HostError::Failed)?;
     let _ = state.writer.flush();
-    state.col += pad;
+    state.col += 1;
     Ok(0)
 }
 

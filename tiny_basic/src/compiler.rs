@@ -18,7 +18,7 @@
 //!   all use narrow typed host calls, keeping every run deterministic and replayable!
 
 use crate::ast::{
-    BasicProgram, BinOp, Expr, ExprKind, IfCond, InputItem, LValue, Line, PrintElem, RelOp, Stmt,
+    BasicProgram, BinOp, Expr, ExprKind, InputItem, LValue, Line, PrintElem, RelOp, Stmt,
 };
 use execution_tape::asm::{Asm, FunctionSig, Label, ProgramBuilder, Reg};
 use execution_tape::host::HostSig;
@@ -291,7 +291,14 @@ impl Compiler {
     }
 
     fn note_span(&mut self, range: &Range<usize>) {
-        self.ranges.push((self.asm.pc(), range.clone()));
+        let pc = self.asm.pc();
+        if let Some(last) = self.ranges.last_mut()
+            && last.0 == pc
+        {
+            last.1 = range.clone();
+            return;
+        }
+        self.ranges.push((pc, range.clone()));
     }
 
     /// Sign-extend the low 16 bits of an `I32` register to emulate exact 16-bit
@@ -385,6 +392,15 @@ impl Compiler {
                     }
                 }
                 self.wrap_i16(raw)
+            }
+            ExprKind::Rel { op, lhs, rhs } => {
+                let a = self.emit_expr(lhs);
+                let b = self.emit_expr(rhs);
+                self.note_span(&expr.range);
+                let cond = self.emit_relop(a, *op, b);
+                let out = self.asm.alloc_register(ValueType::I32);
+                self.asm.select(out, cond, self.r_one, self.r_zero);
+                out
             }
         }
     }
@@ -545,9 +561,11 @@ impl Compiler {
                 }
                 Ok(true)
             }
-            Stmt::Let { target, expr } => {
-                let val = self.emit_expr(expr);
-                self.emit_store_lvalue(target, val, range);
+            Stmt::Let(assigns) => {
+                for (target, expr) in assigns {
+                    let val = self.emit_expr(expr);
+                    self.emit_store_lvalue(target, val, range);
+                }
                 Ok(true)
             }
             Stmt::Input(items) => {
@@ -756,15 +774,15 @@ impl Compiler {
                 Ok(false)
             }
             Stmt::If { cond, then_stmts } => {
-                let cond_reg = match cond {
-                    IfCond::Rel { lhs, op, rhs } => {
+                let cond_reg = match &cond.kind {
+                    ExprKind::Rel { lhs, op, rhs } => {
                         let a = self.emit_expr(lhs);
                         let b = self.emit_expr(rhs);
                         self.note_span(range);
                         self.emit_relop(a, *op, b)
                     }
-                    IfCond::NonZero(expr) => {
-                        let v = self.emit_expr(expr);
+                    _ => {
+                        let v = self.emit_expr(cond);
                         self.note_span(range);
                         self.emit_relop(v, RelOp::Ne, self.r_zero)
                     }
