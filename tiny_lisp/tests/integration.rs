@@ -61,3 +61,42 @@ fn mccarthy_1960_metacircular_eval_and_source_map() {
 
     assert!(compiled_grammar().validate().is_empty());
 }
+
+#[test]
+fn lisp15_1962_wang_propositional_theorem_prover() {
+    let src = include_str!("../examples/wang_prover.lisp");
+    let exprs = parse_program(src).unwrap();
+    let (compiled, _) = compile_program("wang_prover.lisp", src, &exprs).unwrap();
+    assert!(compiled.source_map.bind(&compiled.program).is_ok());
+
+    let (out, last) = run_source_captured(src).unwrap();
+    assert_eq!(out, "T\nT\nNIL\nT\n");
+    assert_eq!(last, "T");
+}
+
+#[test]
+fn mccarthy_1960_symbolic_differentiation() {
+    let src = include_str!("../examples/diff.lisp");
+    let exprs = parse_program(src).unwrap();
+    let (compiled, _) = compile_program("diff.lisp", src, &exprs).unwrap();
+    assert!(compiled.source_map.bind(&compiled.program).is_ok());
+
+    let (out, last) = run_source_captured(src).unwrap();
+    assert_eq!(out, "(PLUS (PLUS X X) 3)\n");
+    assert_eq!(last, "(PLUS (PLUS X X) 3)");
+}
+
+#[test]
+fn mccarthy_1960_classics_ff_subst_flatten_quicksort() {
+    let src = include_str!("../examples/classic_1960.lisp");
+    let exprs = parse_program(src).unwrap();
+    let (compiled, _) = compile_program("classic_1960.lisp", src, &exprs).unwrap();
+    assert!(compiled.source_map.bind(&compiled.program).is_ok());
+
+    let (out, last) = run_source_captured(src).unwrap();
+    assert_eq!(
+        out,
+        "A\n(A ((X . Y) C) (X . Y))\n(1 2 3 4 5)\n(1 2 3 4 5 6 7 8 9)\n"
+    );
+    assert_eq!(last, "(1 2 3 4 5 6 7 8 9)");
+}

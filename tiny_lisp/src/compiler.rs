@@ -142,6 +142,7 @@ pub const PRIM_CADDAR: i64 = 29;
 pub const PRIM_APPEND: i64 = 30;
 pub const PRIM_REVERSE: i64 = 31;
 pub const PRIM_LENGTH: i64 = 32;
+pub const PRIM_MEMBER: i64 = 33;
 
 pub(crate) fn builtin_prim_id(name: &str) -> Option<i64> {
     match name {
@@ -177,6 +178,7 @@ pub(crate) fn builtin_prim_id(name: &str) -> Option<i64> {
         "APPEND" => Some(PRIM_APPEND),
         "REVERSE" => Some(PRIM_REVERSE),
         "LENGTH" => Some(PRIM_LENGTH),
+        "MEMBER" => Some(PRIM_MEMBER),
         _ => None,
     }
 }

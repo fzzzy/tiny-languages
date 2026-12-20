@@ -4,7 +4,7 @@
 use crate::compiler::{
     CompiledLisp, PRIM_ADD1, PRIM_APPEND, PRIM_ATOM, PRIM_CAAR, PRIM_CADAR, PRIM_CADDAR,
     PRIM_CADDR, PRIM_CADR, PRIM_CAR, PRIM_CDAR, PRIM_CDDR, PRIM_CDR, PRIM_CONS, PRIM_DIFFERENCE,
-    PRIM_EQ, PRIM_EQUAL, PRIM_GREATERP, PRIM_LENGTH, PRIM_LESSP, PRIM_LIST, PRIM_NOT, PRIM_NULL,
+    PRIM_EQ, PRIM_EQUAL, PRIM_GREATERP, PRIM_LENGTH, PRIM_LESSP, PRIM_MEMBER, PRIM_LIST, PRIM_NOT, PRIM_NULL,
     PRIM_NUMBERP, PRIM_PLUS, PRIM_PRINT, PRIM_QUOTIENT, PRIM_REMAINDER, PRIM_REVERSE, PRIM_SUB1,
     PRIM_TERPRI, PRIM_TIMES, PRIM_ZEROP, SYM_ATOM, SYM_CAR, SYM_CDR, SYM_CLOSURE_PARTS, SYM_CONS,
     SYM_ENV_EXTEND, SYM_ENV_LOOKUP, SYM_EQ, SYM_EQUAL, SYM_GLOBAL_DEF, SYM_INT,
@@ -574,6 +574,27 @@ fn h_prim_apply<W: Write>(
             };
             let n = s.unpack_list(*a)?.len() as i64;
             s.alloc(LispVal::Int(n))
+        }
+        PRIM_MEMBER => {
+            let [x, lst] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let mut cur = *lst;
+            let mut found = VAL_NIL;
+            loop {
+                match s.get(cur)? {
+                    LispVal::Nil => break,
+                    LispVal::Cons(a, d) => {
+                        if s.val_equal(*x, *a) {
+                            found = VAL_T;
+                            break;
+                        }
+                        cur = *d;
+                    }
+                    _ => return Err(HostError::Failed),
+                }
+            }
+            found
         }
         PRIM_PLUS => {
             let mut sum = 0i64;
