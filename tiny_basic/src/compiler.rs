@@ -1,21 +1,25 @@
-//! Compiles Tiny BASIC (literal and computed expression GOTO/GOSUB) directly to verified `execution_tape`
-//! bytecode with exact `SourceMap` spans and narrow typed host calls for I/O.
+//! Compiles Tiny BASIC (Dennis Allison + Li-Chen Wang's Palo Alto Tiny BASIC)
+//! directly to verified `execution_tape` bytecode with exact `SourceMap` spans
+//! and narrow typed host calls for I/O, array `@(i)`, `RND`, `GOSUB`, and `FOR`/`NEXT`.
 //!
 //! Architecture:
 //! - Variables A..Z live in VM computation globals 0..26 (`I32`, wrapped to 16-bit
-//!   signed two's complement after every arithmetic op so classic Tiny BASIC
-//!   `±32767` semantics hold identically across platforms).
+//!   signed two's complement after every arithmetic op).
 //! - Literal `GOTO N` compiles directly to a verified `jmp` to line `N`'s label.
-//! - Literal `GOSUB N` / `RETURN` compiles via a small return-site ID stack kept
-//!   on the host (`tb.push_ret` / `tb.pop_ret`), with a shared `RETURN` dispatch
-//!   ladder in the compiled function — so arbitrary BASIC subroutines (including
-//!   falling through across line numbers, nested `GOSUB`s, and `IF ... THEN RETURN`)
-//!   verify cleanly as a single SSA-valid `execution_tape` CFG!
-//! - I/O (`PRINT`, `INPUT`) uses narrow typed host calls (`tb.print_str`,
-//!   `tb.print_num`, `tb.print_spc`, `tb.print_nl`, `tb.input_num`), making every
-//!   Tiny BASIC run deterministically recordable and replayable!
+//! - Computed `GOTO <expr>` / `GOSUB <expr>` stores the evaluated target in VM
+//!   global 26 and jumps through a shared SSA-valid `line_dispatch` ladder.
+//! - `GOSUB` / `RETURN` uses a host-managed return-site ID stack (`tb.push_ret` /
+//!   `tb.pop_ret`) with a shared `RETURN` dispatch ladder.
+//! - `FOR var = start TO limit [STEP step]` / `NEXT var` uses a host-managed loop
+//!   stack (`tb.for_push` / `tb.for_step`) keyed by `(var, loop_site_id)` with a
+//!   shared `next_dispatch` ladder — so arbitrary nested loops, multi-line bodies,
+//!   and early `GOTO` exits verify cleanly as a single SSA-valid `execution_tape` CFG!
+//! - Array `@(expr)`, `RND(expr)`, `SIZE`, and `PRINT` formatting (`#width`, `,`, `;`)
+//!   all use narrow typed host calls, keeping every run deterministic and replayable!
 
-use crate::ast::{BasicProgram, BinOp, Expr, ExprKind, Line, PrintItem, RelOp, Stmt};
+use crate::ast::{
+    BasicProgram, BinOp, Expr, ExprKind, IfCond, InputItem, LValue, Line, PrintElem, RelOp, Stmt,
+};
 use execution_tape::asm::{Asm, FunctionSig, Label, ProgramBuilder, Reg};
 use execution_tape::host::HostSig;
 use execution_tape::program::{HostSigId, Pc, Program, ValueType};
@@ -31,14 +35,23 @@ pub const SYM_PRINT_STR: &str = "tb.print_str";
 pub const SYM_PRINT_NUM: &str = "tb.print_num";
 pub const SYM_PRINT_SPC: &str = "tb.print_spc";
 pub const SYM_PRINT_NL: &str = "tb.print_nl";
+pub const SYM_PRINT_SET_WIDTH: &str = "tb.print_set_width";
 pub const SYM_INPUT_NUM: &str = "tb.input_num";
 pub const SYM_PUSH_RET: &str = "tb.push_ret";
 pub const SYM_POP_RET: &str = "tb.pop_ret";
+pub const SYM_ARR_GET: &str = "tb.arr_get";
+pub const SYM_ARR_SET: &str = "tb.arr_set";
+pub const SYM_RND: &str = "tb.rnd";
+pub const SYM_SIZE: &str = "tb.size";
+pub const SYM_FOR_PUSH: &str = "tb.for_push";
+pub const SYM_FOR_STEP: &str = "tb.for_step";
 
 /// Trap code raised if `RETURN` executes with an empty GOSUB stack or unknown site.
 pub const TRAP_BAD_RETURN: u32 = 1;
 /// Trap code raised if a computed `GOTO`/`GOSUB` evaluates to a nonexistent line number.
 pub const TRAP_BAD_TARGET: u32 = 2;
+/// Trap code raised if `NEXT <var>` has no matching active `FOR <var>` loop.
+pub const TRAP_BAD_NEXT: u32 = 3;
 
 /// Reserved VM global slot holding the dynamic target line number for computed GOTO/GOSUB.
 const GLOBAL_DISPATCH_TARGET: u32 = 26;
@@ -77,9 +90,16 @@ struct HostImports {
     print_num: HostSigId,
     print_spc: HostSigId,
     print_nl: HostSigId,
+    print_set_width: HostSigId,
     input_num: HostSigId,
     push_ret: HostSigId,
     pop_ret: HostSigId,
+    arr_get: HostSigId,
+    arr_set: HostSigId,
+    rnd: HostSigId,
+    size: HostSigId,
+    for_push: HostSigId,
+    for_step: HostSigId,
 }
 
 struct Compiler {
@@ -88,9 +108,9 @@ struct Compiler {
     asm: Asm,
     /// Map of BASIC line number -> Label in `asm`.
     line_labels: HashMap<u16, Label>,
-    /// Label jumped to by `END` (or falling off the last line).
+    /// Label jumped to by `END` / `STOP` (or falling off the last line).
     end_label: Label,
-    /// Shared `RETURN` dispatch label (emitted once if any `RETURN` or `GOSUB` exists).
+    /// Shared `RETURN` dispatch label.
     return_label: Label,
     /// Shared dynamic target dispatch label for computed `GOTO <expr>` / `GOSUB <expr>`.
     dispatch_label: Label,
@@ -100,11 +120,14 @@ struct Compiler {
     ordered_lines: Vec<(u16, Label)>,
     /// Each `GOSUB` registers `(return_site_id, resume_label)` for the `RETURN` ladder.
     gosub_returns: Vec<(i32, Label)>,
+    /// Each `FOR` registers `(loop_site_id, body_start_label)` for `NEXT` loop-back dispatch.
+    for_loops: Vec<(i32, Label)>,
     /// Recorded `(pc, byte_range)` pairs for building the `SourceMap`.
     ranges: Vec<(Pc, Range<usize>)>,
     /// Preallocated constant registers initialized in the entry prelude.
     r_shift16: Reg,
     r_zero: Reg,
+    r_one: Reg,
 }
 
 impl Compiler {
@@ -141,6 +164,13 @@ impl Compiler {
                     rets: vec![],
                 },
             ),
+            print_set_width: builder.host_sig_for(
+                SYM_PRINT_SET_WIDTH,
+                HostSig {
+                    args: vec![ValueType::I32],
+                    rets: vec![],
+                },
+            ),
             input_num: builder.host_sig_for(
                 SYM_INPUT_NUM,
                 HostSig {
@@ -162,6 +192,55 @@ impl Compiler {
                     rets: vec![ValueType::I32],
                 },
             ),
+            arr_get: builder.host_sig_for(
+                SYM_ARR_GET,
+                HostSig {
+                    args: vec![ValueType::I32],
+                    rets: vec![ValueType::I32],
+                },
+            ),
+            arr_set: builder.host_sig_for(
+                SYM_ARR_SET,
+                HostSig {
+                    args: vec![ValueType::I32, ValueType::I32],
+                    rets: vec![],
+                },
+            ),
+            rnd: builder.host_sig_for(
+                SYM_RND,
+                HostSig {
+                    args: vec![ValueType::I32],
+                    rets: vec![ValueType::I32],
+                },
+            ),
+            size: builder.host_sig_for(
+                SYM_SIZE,
+                HostSig {
+                    args: vec![],
+                    rets: vec![ValueType::I32],
+                },
+            ),
+            // tb.for_push(var_idx, limit, step, site_id)
+            for_push: builder.host_sig_for(
+                SYM_FOR_PUSH,
+                HostSig {
+                    args: vec![
+                        ValueType::I32,
+                        ValueType::I32,
+                        ValueType::I32,
+                        ValueType::I32,
+                    ],
+                    rets: vec![],
+                },
+            ),
+            // tb.for_step(var_idx, current_val) -> (new_val, site_id_or_0_if_done_or_neg1_if_err)
+            for_step: builder.host_sig_for(
+                SYM_FOR_STEP,
+                HostSig {
+                    args: vec![ValueType::I32, ValueType::I32],
+                    rets: vec![ValueType::I32, ValueType::I32],
+                },
+            ),
         };
 
         let mut asm = Asm::new();
@@ -169,8 +248,10 @@ impl Compiler {
         asm.set_register_types(vec![ValueType::Unit]);
 
         let r_zero = asm.alloc_register(ValueType::I32);
+        let r_one = asm.alloc_register(ValueType::I32);
         let r_shift16 = asm.alloc_register(ValueType::I32);
         asm.const_i32(r_zero, 0);
+        asm.const_i32(r_one, 1);
         asm.const_i32(r_shift16, 16);
 
         // Initialize all 26 Tiny BASIC variables A..Z (globals 0..26) plus the
@@ -201,9 +282,11 @@ impl Compiler {
             uses_computed_dispatch: false,
             ordered_lines,
             gosub_returns: Vec::new(),
+            for_loops: Vec::new(),
             ranges: Vec::new(),
             r_shift16,
             r_zero,
+            r_one,
         })
     }
 
@@ -233,6 +316,46 @@ impl Compiler {
                 let dst = self.asm.alloc_register(ValueType::I32);
                 self.note_span(&expr.range);
                 self.asm.global_get(dst, u32::from(*v));
+                dst
+            }
+            ExprKind::Array(idx_expr) => {
+                let idx = self.emit_expr(idx_expr);
+                let dst = self.asm.alloc_register(ValueType::I32);
+                self.note_span(&expr.range);
+                self.asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.arr_get,
+                    Reg::EFFECT,
+                    &[idx],
+                    &[dst],
+                );
+                dst
+            }
+            ExprKind::Rnd(arg_expr) => {
+                let arg = self.emit_expr(arg_expr);
+                let dst = self.asm.alloc_register(ValueType::I32);
+                self.note_span(&expr.range);
+                self.asm
+                    .host_call(Reg::EFFECT, self.imports.rnd, Reg::EFFECT, &[arg], &[dst]);
+                dst
+            }
+            ExprKind::Abs(arg_expr) => {
+                let v = self.emit_expr(arg_expr);
+                let is_neg = self.asm.alloc_register(ValueType::Bool);
+                let neg_v = self.asm.alloc_register(ValueType::I32);
+                let out = self.asm.alloc_register(ValueType::I32);
+                self.note_span(&expr.range);
+                self.asm.i32_lt(is_neg, v, self.r_zero);
+                self.asm.i32_sub(neg_v, self.r_zero, v);
+                let wrapped_neg = self.wrap_i16(neg_v);
+                self.asm.select(out, is_neg, wrapped_neg, v);
+                out
+            }
+            ExprKind::Size => {
+                let dst = self.asm.alloc_register(ValueType::I32);
+                self.note_span(&expr.range);
+                self.asm
+                    .host_call(Reg::EFFECT, self.imports.size, Reg::EFFECT, &[], &[dst]);
                 dst
             }
             ExprKind::Neg(inner) => {
@@ -298,6 +421,56 @@ impl Compiler {
         }
     }
 
+    fn emit_store_lvalue(&mut self, target: &LValue, val: Reg, range: &Range<usize>) {
+        match target {
+            LValue::Var(v) => {
+                self.note_span(range);
+                self.asm.global_set(u32::from(*v), val);
+            }
+            LValue::Array(idx_expr) => {
+                let idx = self.emit_expr(idx_expr);
+                self.note_span(range);
+                self.asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.arr_set,
+                    Reg::EFFECT,
+                    &[idx, val],
+                    &[],
+                );
+            }
+        }
+    }
+
+    /// Emit a slice of statements in sequence; returns `true` if control can fall through to `next_label`.
+    fn emit_stmt_seq(
+        &mut self,
+        stmts: &[Stmt],
+        range: &Range<usize>,
+        next_label: Label,
+    ) -> Result<bool, CompileError> {
+        for (i, stmt) in stmts.iter().enumerate() {
+            let is_last = i + 1 == stmts.len();
+            let after_lbl = if is_last {
+                next_label
+            } else {
+                self.asm.label()
+            };
+            let falls = self.emit_stmt(stmt, range, after_lbl)?;
+            if !is_last {
+                if falls {
+                    self.asm.jmp(after_lbl);
+                }
+                self.asm.place(after_lbl).map_err(|e| CompileError {
+                    message: format!("label placement error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+            } else {
+                return Ok(falls);
+            }
+        }
+        Ok(true)
+    }
+
     /// Emit `stmt`. Returns `true` if control can fall through to `next_label`.
     fn emit_stmt(
         &mut self,
@@ -307,20 +480,39 @@ impl Compiler {
     ) -> Result<bool, CompileError> {
         match stmt {
             Stmt::Rem(_) => Ok(true),
-            Stmt::Print(items) => {
-                for (idx, item) in items.iter().enumerate() {
-                    if idx > 0 {
-                        self.note_span(range);
-                        self.asm.host_call(
-                            Reg::EFFECT,
-                            self.imports.print_spc,
-                            Reg::EFFECT,
-                            &[],
-                            &[],
-                        );
-                    }
+            Stmt::Print { items, newline } => {
+                // Reset numeric field width to 0 at start of each PRINT statement
+                self.asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.print_set_width,
+                    Reg::EFFECT,
+                    &[self.r_zero],
+                    &[],
+                );
+                for item in items {
                     match item {
-                        PrintItem::Str(s) => {
+                        PrintElem::Tab => {
+                            self.note_span(range);
+                            self.asm.host_call(
+                                Reg::EFFECT,
+                                self.imports.print_spc,
+                                Reg::EFFECT,
+                                &[],
+                                &[],
+                            );
+                        }
+                        PrintElem::Width(w_expr) => {
+                            let w = self.emit_expr(w_expr);
+                            self.note_span(&w_expr.range);
+                            self.asm.host_call(
+                                Reg::EFFECT,
+                                self.imports.print_set_width,
+                                Reg::EFFECT,
+                                &[w],
+                                &[],
+                            );
+                        }
+                        PrintElem::Str(s) => {
                             let cid = self.builder.const_str(s);
                             let r = self.asm.alloc_register(ValueType::Str);
                             self.note_span(range);
@@ -333,7 +525,7 @@ impl Compiler {
                                 &[],
                             );
                         }
-                        PrintItem::Expr(e) => {
+                        PrintElem::Expr(e) => {
                             let r = self.emit_expr(e);
                             self.note_span(&e.range);
                             self.asm.host_call(
@@ -346,32 +538,138 @@ impl Compiler {
                         }
                     }
                 }
-                self.note_span(range);
-                self.asm
-                    .host_call(Reg::EFFECT, self.imports.print_nl, Reg::EFFECT, &[], &[]);
-                Ok(true)
-            }
-            Stmt::Let { var, expr } => {
-                let val = self.emit_expr(expr);
-                self.note_span(range);
-                self.asm.global_set(u32::from(*var), val);
-                Ok(true)
-            }
-            Stmt::Input(vars) => {
-                for &v in vars {
-                    let raw = self.asm.alloc_register(ValueType::I32);
+                if *newline {
                     self.note_span(range);
-                    self.asm.host_call(
-                        Reg::EFFECT,
-                        self.imports.input_num,
-                        Reg::EFFECT,
-                        &[],
-                        &[raw],
-                    );
-                    let wrapped = self.wrap_i16(raw);
-                    self.asm.global_set(u32::from(v), wrapped);
+                    self.asm
+                        .host_call(Reg::EFFECT, self.imports.print_nl, Reg::EFFECT, &[], &[]);
                 }
                 Ok(true)
+            }
+            Stmt::Let { target, expr } => {
+                let val = self.emit_expr(expr);
+                self.emit_store_lvalue(target, val, range);
+                Ok(true)
+            }
+            Stmt::Input(items) => {
+                for item in items {
+                    match item {
+                        InputItem::Prompt(s) => {
+                            let cid = self.builder.const_str(s);
+                            let r = self.asm.alloc_register(ValueType::Str);
+                            self.note_span(range);
+                            self.asm.const_pool(r, cid);
+                            self.asm.host_call(
+                                Reg::EFFECT,
+                                self.imports.print_str,
+                                Reg::EFFECT,
+                                &[r],
+                                &[],
+                            );
+                        }
+                        InputItem::Target(lv) => {
+                            let raw = self.asm.alloc_register(ValueType::I32);
+                            self.note_span(range);
+                            self.asm.host_call(
+                                Reg::EFFECT,
+                                self.imports.input_num,
+                                Reg::EFFECT,
+                                &[],
+                                &[raw],
+                            );
+                            let wrapped = self.wrap_i16(raw);
+                            self.emit_store_lvalue(lv, wrapped, range);
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            Stmt::For {
+                var,
+                start,
+                limit,
+                step,
+            } => {
+                let r_start = self.emit_expr(start);
+                let r_limit = self.emit_expr(limit);
+                let r_step = if let Some(step_expr) = step {
+                    self.emit_expr(step_expr)
+                } else {
+                    self.r_one
+                };
+                self.note_span(range);
+                self.asm.global_set(u32::from(*var), r_start);
+
+                let site_id = i32::try_from(self.for_loops.len() + 1).map_err(|_| CompileError {
+                    message: "too many FOR loops".into(),
+                    range: Some(range.clone()),
+                })?;
+                let body_lbl = self.asm.label_named(&format!("for_body_{site_id}"));
+                self.for_loops.push((site_id, body_lbl));
+
+                let r_var = self.asm.alloc_register(ValueType::I32);
+                let r_site = self.asm.alloc_register(ValueType::I32);
+                self.asm.const_i32(r_var, i32::from(*var));
+                self.asm.const_i32(r_site, site_id);
+                self.asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.for_push,
+                    Reg::EFFECT,
+                    &[r_var, r_limit, r_step, r_site],
+                    &[],
+                );
+                // Fall into the first iteration body right after FOR
+                self.asm.jmp(body_lbl);
+                self.asm.place(body_lbl).map_err(|e| CompileError {
+                    message: format!("label placement error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+                Ok(true)
+            }
+            Stmt::Next(var) => {
+                let r_var = self.asm.alloc_register(ValueType::I32);
+                let r_cur = self.asm.alloc_register(ValueType::I32);
+                let r_new = self.asm.alloc_register(ValueType::I32);
+                let r_site = self.asm.alloc_register(ValueType::I32);
+                self.note_span(range);
+                self.asm.const_i32(r_var, i32::from(*var));
+                self.asm.global_get(r_cur, u32::from(*var));
+                self.asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.for_step,
+                    Reg::EFFECT,
+                    &[r_var, r_cur],
+                    &[r_new, r_site],
+                );
+                // Update loop variable
+                self.asm.global_set(u32::from(*var), r_new);
+
+                // If site == 0: loop finished, continue to next_label.
+                // If site < 0: no matching FOR loop -> TRAP_BAD_NEXT.
+                // If site > 0: jump back to matching FOR body label!
+                let is_done = self.asm.alloc_register(ValueType::Bool);
+                let not_done_lbl = self.asm.label();
+                self.asm.i32_eq(is_done, r_site, self.r_zero);
+                self.asm.br(is_done, next_label, not_done_lbl);
+                self.asm.place(not_done_lbl).map_err(|e| CompileError {
+                    message: format!("label placement error: {e}"),
+                    range: Some(range.clone()),
+                })?;
+
+                let loops = self.for_loops.clone();
+                for (site_id, body_lbl) in loops {
+                    let c_id = self.asm.alloc_register(ValueType::I32);
+                    let is_match = self.asm.alloc_register(ValueType::Bool);
+                    let next_check = self.asm.label();
+                    self.asm.const_i32(c_id, site_id);
+                    self.asm.i32_eq(is_match, r_site, c_id);
+                    self.asm.br(is_match, body_lbl, next_check);
+                    self.asm.place(next_check).map_err(|e| CompileError {
+                        message: format!("label placement error: {e}"),
+                        range: Some(range.clone()),
+                    })?;
+                }
+                self.asm.trap(TRAP_BAD_NEXT);
+                Ok(false)
             }
             Stmt::Goto(target_expr) => {
                 if let ExprKind::Number(n) = target_expr.kind {
@@ -394,7 +692,6 @@ impl Compiler {
                 Ok(false)
             }
             Stmt::Gosub(target_expr) => {
-                // Fast-path compile-time check for constant literal targets
                 let direct_lbl = if let ExprKind::Number(n) = target_expr.kind {
                     let target = u16::try_from(n).ok();
                     let Some(lbl) = target.and_then(|t| self.line_labels.get(&t).copied()) else {
@@ -416,8 +713,6 @@ impl Compiler {
                 let resume_lbl = self.asm.label_named(&format!("gosub_ret_{site_id}"));
                 self.gosub_returns.push((site_id, resume_lbl));
 
-                // Evaluate computed target BEFORE pushing the return site (so if
-                // target evaluation itself traps, e.g. divide by zero, stack stays clean)
                 let computed_reg = if direct_lbl.is_none() {
                     Some(self.emit_expr(target_expr))
                 } else {
@@ -444,7 +739,6 @@ impl Compiler {
                     self.asm.jmp(self.dispatch_label);
                 }
 
-                // Resume point after the matching RETURN transfers back here
                 self.asm.place(resume_lbl).map_err(|e| CompileError {
                     message: format!("label placement error: {e}"),
                     range: Some(range.clone()),
@@ -456,28 +750,32 @@ impl Compiler {
                 self.asm.jmp(self.return_label);
                 Ok(false)
             }
-            Stmt::End => {
+            Stmt::End | Stmt::Stop => {
                 self.note_span(range);
                 self.asm.jmp(self.end_label);
                 Ok(false)
             }
-            Stmt::If {
-                lhs,
-                op,
-                rhs,
-                then_stmt,
-            } => {
-                let a = self.emit_expr(lhs);
-                let b = self.emit_expr(rhs);
-                self.note_span(range);
-                let cond = self.emit_relop(a, *op, b);
+            Stmt::If { cond, then_stmts } => {
+                let cond_reg = match cond {
+                    IfCond::Rel { lhs, op, rhs } => {
+                        let a = self.emit_expr(lhs);
+                        let b = self.emit_expr(rhs);
+                        self.note_span(range);
+                        self.emit_relop(a, *op, b)
+                    }
+                    IfCond::NonZero(expr) => {
+                        let v = self.emit_expr(expr);
+                        self.note_span(range);
+                        self.emit_relop(v, RelOp::Ne, self.r_zero)
+                    }
+                };
                 let then_lbl = self.asm.label();
-                self.asm.br(cond, then_lbl, next_label);
+                self.asm.br(cond_reg, then_lbl, next_label);
                 self.asm.place(then_lbl).map_err(|e| CompileError {
                     message: format!("label placement error: {e}"),
                     range: Some(range.clone()),
                 })?;
-                let falls = self.emit_stmt(then_stmt, range, next_label)?;
+                let falls = self.emit_stmt_seq(then_stmts, range, next_label)?;
                 if falls {
                     self.asm.jmp(next_label);
                 }
@@ -505,13 +803,13 @@ impl Compiler {
                 message: format!("label placement error: {e}"),
                 range: Some(line.range.clone()),
             })?;
-            let falls = self.emit_stmt(&line.stmt, &line.range, next_lbl)?;
+            let falls = self.emit_stmt_seq(&line.stmts, &line.range, next_lbl)?;
             if falls {
                 self.asm.jmp(next_lbl);
             }
         }
 
-        // Emit shared RETURN dispatch block (only reachable if RETURN was emitted)
+        // Emit shared RETURN dispatch block
         self.asm
             .place(self.return_label)
             .map_err(|e| CompileError {

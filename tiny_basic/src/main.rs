@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use tiny_basic::compiler::compile_program;
-use tiny_basic::parser::{parse_program, parse_statement};
+use tiny_basic::parser::{parse_program, parse_statements};
 use tiny_basic::runtime::{BasicHostState, run_compiled};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -102,7 +102,7 @@ fn run_repl() -> Result<(), Box<dyn std::error::Error>> {
                 program_lines.remove(&num);
             } else {
                 // Validate syntax immediately on entry
-                match parse_statement(rest) {
+                match parse_statements(rest) {
                     Ok(_) => {
                         program_lines.insert(num, rest.to_string());
                     }

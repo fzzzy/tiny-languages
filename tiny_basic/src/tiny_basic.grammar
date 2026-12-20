@@ -4,40 +4,79 @@ grammar tiny_basic
 rule hspace raw = [ \t]+
 
 // Single numbered line (or bare line number that deletes a line).
-rule line = number:line-number body:statement?
+// Multiple statements per line may be separated by `;` or `:`.
+// (Note: PRINT parses its own internal `,` and `;` separators, so `;` inside
+// PRINT stays part of PRINT while `:` or `;` after any other statement starts
+// the next statement on the line.)
+rule line = number:line-number body:stmt-list?
 
-// Unnumbered statement (also used by the REPL for immediate execution).
-rule statement = rem-stmt #rem | print-stmt #print | if-stmt #if | goto-stmt #goto | gosub-stmt #gosub | return-stmt #return | input-stmt #input | let-stmt #let | end-stmt #end | implicit-let-stmt #implicit_let
+// One or more statements on a line (used by both numbered lines and REPL).
+rule stmt-list = first:statement rest:stmt-tail*
+rule stmt-tail = stmt-sep stmt:statement
+rule stmt-sep = `:` | `;`
+
+// Unnumbered statement
+rule statement = rem-stmt #rem | print-stmt #print | if-stmt #if | for-stmt #for | next-stmt #next | goto-stmt #goto | gosub-stmt #gosub | return-stmt #return | input-stmt #input | let-stmt #let | end-stmt #end | stop-stmt #stop | implicit-let-stmt #implicit_let
 
 // Statements
 rule rem-stmt = kw-rem rem-rest
 rule rem-rest raw = [^\r\n]*
 
-rule print-stmt = kw-print print-list?
-rule print-list = print-item (`,` print-item)*
-rule print-item = string-literal #string | expr #expr
+// PRINT: `,` advances to tab zone, `;` prints immediately with no spacing,
+// trailing `,` or `;` suppresses the newline, and `#n` sets numeric field width.
+// Note: a `;` followed by a keyword-led statement (e.g. `PRINT "HI"; GOTO 20` or
+// `PRINT A; NEXT I`) ends PRINT rather than being consumed as a print separator!
+rule print-stmt = kw-print print-body?
+rule print-body = first:print-item tails:print-tail* trailing:print-trailing?
+rule print-tail = sep:print-sep item:print-item
+rule print-trailing = `,` #comma | `;` !statement-start #semi
+rule print-sep = `,` #comma | `;` !statement-start #semi
+rule print-item = width-item #width | string-literal #string | expr #expr
+rule width-item = `#` width:expr
 
-rule if-stmt = kw-if lhs:expr op:relop rhs:expr kw-then then_stmt:statement
+// Lookahead helper: true at the start of a statement after `;` on a multi-statement line
+rule statement-start = kw-rem | kw-print | kw-if | kw-for | kw-next | kw-goto | kw-gosub | kw-return | kw-input | kw-let | kw-end | kw-stop | lvalue `=`
 
+// IF <cond> [THEN] <stmt-list>  (PATB allows omitting THEN and supports non-zero expr tests)
+rule if-stmt = kw-if cond:if-cond kw-then? then_body:stmt-list
+rule if-cond = lhs:expr op:relop rhs:expr #rel | expr #nonzero
+
+// FOR <var> = <start> TO <limit> [STEP <step>] / NEXT <var>
+rule for-stmt = kw-for var `=` start:expr kw-to limit:expr step:for-step?
+rule for-step = kw-step value:expr
+rule next-stmt = kw-next var
+
+// Computed GOTO / GOSUB (literal or arbitrary expression)
 rule goto-stmt = kw-goto target:expr
 rule gosub-stmt = kw-gosub target:expr
 rule return-stmt = kw-return
 
-rule input-stmt = kw-input var (`,` var)*
+// INPUT with optional prompt strings and scalar or @(i) targets
+rule input-stmt = kw-input first:input-item rest:input-tail*
+rule input-tail = input-sep item:input-item
+rule input-sep = `,` | `;`
+rule input-item = string-literal #prompt | lvalue #target
 
-rule let-stmt = kw-let var `=` value:expr
-rule implicit-let-stmt = var `=` value:expr
+// LET / implicit assignment to scalar var or @(expr)
+rule let-stmt = kw-let target:lvalue `=` value:expr
+rule implicit-let-stmt = target:lvalue `=` value:expr
+rule lvalue = array-access #array | var #var
 
 rule end-stmt = kw-end
+rule stop-stmt = kw-stop
 
-// Relational operators (longest match first)
-rule relop = `<=` #le | `<>` #ne | `><` #ne_rev | `>=` #ge | `=` #eq | `<` #lt | `>` #gt
+// Relational operators (longest match first; PATB also uses `#` for not-equal)
+rule relop = `<=` #le | `<>` #ne | `><` #ne_rev | `>=` #ge | `=` #eq | `<` #lt | `>` #gt | `#` #ne_hash
 
 // Expressions: direct left recursion for + / - and * / /
 rule expr = lhs:expr `+` rhs:term #add | lhs:expr `-` rhs:term #sub | unary-expr #unary | term #term
 rule unary-expr = `-` value:term #neg | `+` value:term #pos
 rule term = lhs:term `*` rhs:factor #mul | lhs:term `/` rhs:factor #div | factor #factor
-rule factor = `(` inner:expr `)` #paren | number #number | var #var
+rule factor = `(` inner:expr `)` #paren | array-access #array | rnd-call #rnd | abs-call #abs | kw-size #size | number #number | var #var
+
+rule array-access = `@` `(` index:expr `)`
+rule rnd-call = kw-rnd `(` arg:expr `)`
+rule abs-call = kw-abs `(` arg:expr `)`
 
 // Non-raw token wrappers skip leading horizontal trivia while their inner `raw`
 // rules keep characters contiguous (no spaces inside tokens or keywords).
@@ -48,32 +87,66 @@ rule number = number-raw
 rule number-raw raw = [0-9]+
 
 rule var = var-raw
-rule var-raw raw = [A-Za-z] ![A-Za-z]
+rule var-raw raw = [A-Za-z] ![A-Za-z.]
 
 rule string-literal = string-double #double | string-single #single
 rule string-double raw = `"` [^"\r\n]* `"`
 rule string-single raw = `'` [^'\r\n]* `'`
 
-// Uppercase or lowercase keywords with non-letter word boundary
+// Uppercase or lowercase keywords (plus classic PATB `.` abbreviations),
+// rejecting mixed case like `PrInT`.
 rule kw-rem = kw-rem-raw
 rule kw-rem-raw raw = (`REM` | `rem`) ![A-Za-z]
+
 rule kw-print = kw-print-raw
-rule kw-print-raw raw = (`PRINT` | `print`) ![A-Za-z]
+rule kw-print-raw raw = (`PRINT` | `print`) ![A-Za-z] | `PR.` | `pr.` | `P.` | `p.`
+
 rule kw-if = kw-if-raw
 rule kw-if-raw raw = (`IF` | `if`) ![A-Za-z]
+
 rule kw-then = kw-then-raw
 rule kw-then-raw raw = (`THEN` | `then`) ![A-Za-z]
+
+rule kw-for = kw-for-raw
+rule kw-for-raw raw = (`FOR` | `for`) ![A-Za-z] | `F.` | `f.`
+
+rule kw-to = kw-to-raw
+rule kw-to-raw raw = (`TO` | `to`) ![A-Za-z]
+
+rule kw-step = kw-step-raw
+rule kw-step-raw raw = (`STEP` | `step`) ![A-Za-z]
+
+rule kw-next = kw-next-raw
+rule kw-next-raw raw = (`NEXT` | `next`) ![A-Za-z] | `N.` | `n.`
+
 rule kw-goto = kw-goto-raw
-rule kw-goto-raw raw = (`GOTO` | `goto`) ![A-Za-z]
+rule kw-goto-raw raw = (`GOTO` | `goto`) ![A-Za-z] | `G.` | `g.`
+
 rule kw-gosub = kw-gosub-raw
-rule kw-gosub-raw raw = (`GOSUB` | `gosub`) ![A-Za-z]
+rule kw-gosub-raw raw = (`GOSUB` | `gosub`) ![A-Za-z] | `GOS.` | `gos.`
+
 rule kw-return = kw-return-raw
-rule kw-return-raw raw = (`RETURN` | `return`) ![A-Za-z]
+rule kw-return-raw raw = (`RETURN` | `return`) ![A-Za-z] | `RET.` | `ret.` | `R.` | `r.`
+
 rule kw-input = kw-input-raw
-rule kw-input-raw raw = (`INPUT` | `input`) ![A-Za-z]
+rule kw-input-raw raw = (`INPUT` | `input`) ![A-Za-z] | `IN.` | `in.`
+
 rule kw-let = kw-let-raw
-rule kw-let-raw raw = (`LET` | `let`) ![A-Za-z]
+rule kw-let-raw raw = (`LET` | `let`) ![A-Za-z] | `L.` | `l.`
+
 rule kw-end = kw-end-raw
 rule kw-end-raw raw = (`END` | `end`) ![A-Za-z]
+
+rule kw-stop = kw-stop-raw
+rule kw-stop-raw raw = (`STOP` | `stop`) ![A-Za-z] | `S.` | `s.`
+
+rule kw-rnd = kw-rnd-raw
+rule kw-rnd-raw raw = (`RND` | `rnd`) ![A-Za-z]
+
+rule kw-abs = kw-abs-raw
+rule kw-abs-raw raw = (`ABS` | `abs`) ![A-Za-z]
+
+rule kw-size = kw-size-raw
+rule kw-size-raw raw = (`SIZE` | `size`) ![A-Za-z]
 
 end

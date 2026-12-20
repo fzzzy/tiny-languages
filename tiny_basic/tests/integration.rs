@@ -1,5 +1,5 @@
 use execution_tape::vm::Trap;
-use tiny_basic::compiler::{TRAP_BAD_RETURN, TRAP_BAD_TARGET, compile_program};
+use tiny_basic::compiler::{TRAP_BAD_NEXT, TRAP_BAD_RETURN, TRAP_BAD_TARGET, compile_program};
 use tiny_basic::parser::parse_program;
 use tiny_basic::runtime::{BasicHostState, run_compiled, run_source_captured};
 
@@ -163,7 +163,7 @@ fn fibonacci_example_runs_and_has_source_map() {
 
 #[test]
 fn grammar_parser_edge_cases_and_immediate_statements() {
-    use tiny_basic::ast::{BinOp, ExprKind, PrintItem, Stmt};
+    use tiny_basic::ast::{BinOp, ExprKind, PrintElem, Stmt};
     use tiny_basic::parser::{compiled_grammar, parse_statement};
 
     // Case-insensitive keywords & implicit LET shorthand
@@ -174,10 +174,11 @@ fn grammar_parser_edge_cases_and_immediate_statements() {
     // Immediate statement parsing (used by REPL)
     let stmt = parse_statement("  print 2 + 3 * 4  ").unwrap();
     match stmt {
-        Stmt::Print(items) => {
+        Stmt::Print { items, newline } => {
+            assert!(newline);
             assert_eq!(items.len(), 1);
             match &items[0] {
-                PrintItem::Expr(e) => {
+                PrintElem::Expr(e) => {
                     assert!(matches!(e.kind, ExprKind::Binary { op: BinOp::Add, .. }));
                 }
                 _ => panic!("expected expr"),
@@ -196,4 +197,73 @@ fn grammar_parser_edge_cases_and_immediate_statements() {
     assert!(g.effective_rule("statement").is_some());
     assert!(g.effective_rule("expr").is_some());
     assert!(g.validate().is_empty());
+}
+
+#[test]
+fn palo_alto_for_next_step_and_nested_loops() {
+    let src = "\
+10 FOR I = 1 TO 3
+20 FOR J = 10 TO 2 STEP -4
+30 PRINT I; ':'; J; ' ';
+40 NEXT J
+50 PRINT
+60 NEXT I
+70 STOP
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "1:10 1:6 1:2 \n2:10 2:6 2:2 \n3:10 3:6 3:2 \n");
+}
+
+#[test]
+fn palo_alto_array_at_abs_rnd_and_size() {
+    let src = "\
+10 FOR I = 0 TO 4
+20 @(I) = (I - 2) * 10
+30 NEXT I
+40 FOR I = 0 TO 4
+50 PRINT ABS(@(I)); ' ';
+60 NEXT I
+70 PRINT
+80 R = RND(6)
+90 IF R >= 1 IF R <= 6 PRINT 'RND_OK'
+100 IF SIZE > 0 PRINT 'SIZE_OK'
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "20 10 0 10 20 \nRND_OK\nSIZE_OK\n");
+}
+
+#[test]
+fn palo_alto_multi_stmt_abbreviations_print_width_and_if_forms() {
+    let src = "\
+10 A = 5; B = 12; P. #4, A; #4, B
+20 IF A # B P. 'HASH_NE'
+30 IF A P. 'TRUTHY'
+40 IF A - 5 P. 'SHOULD_NOT_PRINT'
+50 F. I = 1 TO 3; P. I;; N. I
+60 P.
+70 S.
+80 P. 'UNREACHABLE'
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "   5  12\nHASH_NE\nTRUTHY\n123\n");
+}
+
+#[test]
+fn palo_alto_input_prompt_and_array_target() {
+    let src = "\
+10 INPUT 'N=', @(3)
+20 PRINT @(3) * 2
+";
+    let out = run_source_captured(src, [21]).unwrap();
+    assert_eq!(out, "N=42\n");
+}
+
+#[test]
+fn next_without_for_traps() {
+    let src = "10 NEXT I\n";
+    let parsed = parse_program(src).unwrap();
+    let compiled = compile_program("bad_next.bas", src, &parsed).unwrap();
+    let state = BasicHostState::new(std::io::empty(), Vec::<u8>::new());
+    let err = run_compiled(&compiled, state, Default::default()).unwrap_err();
+    assert!(matches!(err.trap, Trap::TrapCode(TRAP_BAD_NEXT)));
 }
