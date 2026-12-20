@@ -3,7 +3,7 @@
 
 use crate::compiler::{
     CELL_BYTES, CompiledForth, SYM_2DROP, SYM_2DUP, SYM_2OVER, SYM_2SWAP, SYM_ABORT, SYM_ALLOC_STR,
-    SYM_ALLOC_VAR, SYM_ALLOT, SYM_CFETCH, SYM_COMMA, SYM_CR, SYM_CSTORE, SYM_DEPTH, SYM_DO_I,
+    SYM_ALIGN, SYM_ALLOC_VAR, SYM_ALLOT, SYM_C_COMMA, SYM_CFETCH, SYM_COMMA, SYM_FILL, SYM_FM_DIV_MOD, SYM_M_STAR, SYM_MOVE, SYM_SM_DIV_REM, SYM_STAR_SLASH, SYM_STAR_SLASH_MOD, SYM_UM_DIV_MOD, SYM_UM_STAR, SYM_CR, SYM_CSTORE, SYM_DEPTH, SYM_DO_I,
     SYM_DO_J, SYM_DO_PUSH, SYM_DO_STEP, SYM_DO_UNLOOP, SYM_DOT, SYM_DOT_S, SYM_DROP, SYM_DUP,
     SYM_EMIT, SYM_FETCH, SYM_FROM_R, SYM_HERE, SYM_KEY, SYM_NIP, SYM_OVER, SYM_PICK, SYM_POP,
     SYM_PRINT_STR, SYM_PUSH, SYM_QDUP, SYM_R_FETCH, SYM_ROT, SYM_SET_BASE, SYM_STORE, SYM_SWAP,
@@ -760,6 +760,218 @@ fn h_abort<R, W>(
     Ok(0)
 }
 
+
+fn h_c_comma<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let val = s.pop()?;
+    let a = s.alloc_bytes(1)?;
+    s.memory[a] = (val & 0xFF) as u8;
+    Ok(0)
+}
+
+fn h_align<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    s.align_here();
+    if s.here > s.memory.len() {
+        return Err(HostError::Failed);
+    }
+    Ok(0)
+}
+
+fn h_fill<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( c-addr u char -- )
+    let ch = (s.pop()? & 0xFF) as u8;
+    let u = s.pop()?;
+    let addr = s.pop()?;
+    if u <= 0 {
+        return Ok(0);
+    }
+    if addr < 0 {
+        return Err(HostError::Failed);
+    }
+    let a = addr as usize;
+    let end = a.checked_add(u as usize).ok_or(HostError::Failed)?;
+    if end > s.memory.len() {
+        return Err(HostError::Failed);
+    }
+    s.memory[a..end].fill(ch);
+    Ok(0)
+}
+
+fn h_move<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( addr1 addr2 u -- ) copy u bytes from addr1 to addr2 (overlap-safe!)
+    let u = s.pop()?;
+    let dst = s.pop()?;
+    let src = s.pop()?;
+    if u <= 0 {
+        return Ok(0);
+    }
+    if src < 0 || dst < 0 {
+        return Err(HostError::Failed);
+    }
+    let sa = src as usize;
+    let da = dst as usize;
+    let len = u as usize;
+    let send = sa.checked_add(len).ok_or(HostError::Failed)?;
+    let dend = da.checked_add(len).ok_or(HostError::Failed)?;
+    if send > s.memory.len() || dend > s.memory.len() {
+        return Err(HostError::Failed);
+    }
+    s.memory.copy_within(sa..send, da);
+    Ok(0)
+}
+
+fn h_m_star<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( n1 n2 -- d_lo d_hi ) signed 64x64 -> 128-bit double cell
+    let n2 = i128::from(s.pop()?);
+    let n1 = i128::from(s.pop()?);
+    let prod = n1 * n2;
+    s.push(prod as i64)?;
+    s.push((prod >> 64) as i64)?;
+    Ok(0)
+}
+
+fn h_um_star<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( u1 u2 -- ud_lo ud_hi ) unsigned 64x64 -> 128-bit unsigned double cell
+    let u2 = u128::from(s.pop()? as u64);
+    let u1 = u128::from(s.pop()? as u64);
+    let prod = u1 * u2;
+    s.push((prod as u64) as i64)?;
+    s.push(((prod >> 64) as u64) as i64)?;
+    Ok(0)
+}
+
+fn h_fm_div_mod<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( d_lo d_hi n1 -- rem quot ) floored signed 128/64 division
+    let d = i128::from(s.pop()?);
+    if d == 0 {
+        return Err(HostError::Failed);
+    }
+    let hi = i128::from(s.pop()?);
+    let lo = u128::from(s.pop()? as u64) as i128;
+    let num = (hi << 64) | lo;
+    let mut q = num / d;
+    let mut r = num % d;
+    if r != 0 && (r < 0) != (d < 0) {
+        q -= 1;
+        r += d;
+    }
+    s.push(r as i64)?;
+    s.push(q as i64)?;
+    Ok(0)
+}
+
+fn h_sm_div_rem<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( d_lo d_hi n1 -- rem quot ) symmetric signed 128/64 division
+    let d = i128::from(s.pop()?);
+    if d == 0 {
+        return Err(HostError::Failed);
+    }
+    let hi = i128::from(s.pop()?);
+    let lo = u128::from(s.pop()? as u64) as i128;
+    let num = (hi << 64) | lo;
+    let q = num / d;
+    let r = num % d;
+    s.push(r as i64)?;
+    s.push(q as i64)?;
+    Ok(0)
+}
+
+fn h_um_div_mod<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( ud_lo ud_hi u1 -- u_rem u_quot ) unsigned 128/64 division
+    let d = u128::from(s.pop()? as u64);
+    if d == 0 {
+        return Err(HostError::Failed);
+    }
+    let hi = u128::from(s.pop()? as u64);
+    let lo = u128::from(s.pop()? as u64);
+    let num = (hi << 64) | lo;
+    let q = (num / d) as u64;
+    let r = (num % d) as u64;
+    s.push(r as i64)?;
+    s.push(q as i64)?;
+    Ok(0)
+}
+
+fn h_star_slash<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( n1 n2 n3 -- quot ) with 128-bit intermediate product (symmetric division)
+    let n3 = i128::from(s.pop()?);
+    if n3 == 0 {
+        return Err(HostError::Failed);
+    }
+    let n2 = i128::from(s.pop()?);
+    let n1 = i128::from(s.pop()?);
+    s.push(((n1 * n2) / n3) as i64)?;
+    Ok(0)
+}
+
+fn h_star_slash_mod<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( n1 n2 n3 -- rem quot ) with 128-bit intermediate product (symmetric division)
+    let n3 = i128::from(s.pop()?);
+    if n3 == 0 {
+        return Err(HostError::Failed);
+    }
+    let n2 = i128::from(s.pop()?);
+    let n1 = i128::from(s.pop()?);
+    let prod = n1 * n2;
+    s.push((prod % n3) as i64)?;
+    s.push((prod / n3) as i64)?;
+    Ok(0)
+}
+
 /// Build the `HostFunctions` registry for Forth-2012 tapes.
 pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
 -> HostFunctions<ForthHostState<R, W>> {
@@ -831,6 +1043,17 @@ pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
     f.register(SYM_HERE, void_sig(), h_here).expect("here");
     f.register(SYM_ALLOT, void_sig(), h_allot).expect("allot");
     f.register(SYM_COMMA, void_sig(), h_comma).expect("comma");
+    f.register(SYM_C_COMMA, void_sig(), h_c_comma).expect("c_comma");
+    f.register(SYM_ALIGN, void_sig(), h_align).expect("align");
+    f.register(SYM_FILL, void_sig(), h_fill).expect("fill");
+    f.register(SYM_MOVE, void_sig(), h_move).expect("move");
+    f.register(SYM_M_STAR, void_sig(), h_m_star).expect("m_star");
+    f.register(SYM_UM_STAR, void_sig(), h_um_star).expect("um_star");
+    f.register(SYM_FM_DIV_MOD, void_sig(), h_fm_div_mod).expect("fm_div_mod");
+    f.register(SYM_SM_DIV_REM, void_sig(), h_sm_div_rem).expect("sm_div_rem");
+    f.register(SYM_UM_DIV_MOD, void_sig(), h_um_div_mod).expect("um_div_mod");
+    f.register(SYM_STAR_SLASH, void_sig(), h_star_slash).expect("star_slash");
+    f.register(SYM_STAR_SLASH_MOD, void_sig(), h_star_slash_mod).expect("star_slash_mod");
     f.register(
         SYM_ALLOC_VAR,
         HostSig {

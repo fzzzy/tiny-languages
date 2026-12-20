@@ -121,12 +121,12 @@ CHAR A EMIT BL EMIT [CHAR] Z EMIT
 fn return_stack_hex_and_key_io() {
     let src = "\
 10 20 >R 30 R@ + R> + + .
-HEX 255 . DECIMAL 255 .
-$FF .
+255 HEX . DECIMAL 255 .
+HEX FF DECIMAL . $FF .
 KEY EMIT KEY EMIT
 ";
     let (out, stack) = run_source_captured(src, *b"OK").unwrap();
-    assert_eq!(out, "80 FF 255 255 OK");
+    assert_eq!(out, "80 FF 255 255 255 OK");
     assert!(stack.is_empty());
 }
 

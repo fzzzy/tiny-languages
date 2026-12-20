@@ -153,6 +153,16 @@ fn lower_top_item(node: &RuleNode<'_, '_>) -> Result<TopItem, ParseError> {
                 range: decl.span.start..decl.span.end,
             })
         }
+        Some("create") => {
+            let decl = child_by_rule(node, "create-decl")
+                .ok_or_else(|| err_at(node.span, "missing CREATE declaration"))?;
+            let name_node = child_by_binding(decl, "name")
+                .ok_or_else(|| err_at(decl.span, "missing name after CREATE"))?;
+            Ok(TopItem::Create {
+                name: normalize_word(name_node.text),
+                range: decl.span.start..decl.span.end,
+            })
+        }
         Some("body") => {
             let b = child_by_rule(node, "body-item")
                 .ok_or_else(|| err_at(node.span, "missing body item"))?;
@@ -247,18 +257,7 @@ fn lower_body_item(node: &RuleNode<'_, '_>) -> Result<Node, ParseError> {
                 .ok_or_else(|| err_at(ch_node.span, "empty CHAR literal"))?;
             NodeKind::Number(i64::from(ch as u32))
         }
-        Some("number") => {
-            let nl = child_by_rule(node, "number-lit")
-                .ok_or_else(|| err_at(node.span, "missing number literal"))?;
-            let raw = nl.text;
-            let val = if let Some(hex) = raw.strip_prefix('$') {
-                i64::from_str_radix(hex, 16)
-            } else {
-                raw.parse::<i64>()
-            }
-            .map_err(|_| err_at(nl.span, format!("integer literal '{raw}' out of range")))?;
-            NodeKind::Number(val)
-        }
+
         Some("word") => {
             let wc = child_by_rule(node, "word-call")
                 .ok_or_else(|| err_at(node.span, "missing word"))?;

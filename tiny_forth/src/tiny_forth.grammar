@@ -1,7 +1,6 @@
 grammar tiny_forth
 
 // Forth trivia: spaces, tabs, newlines, line comments (`\ ...`), and paren comments (`( ... )`).
-// Note: in Forth, `\` and `(` are whitespace-delimited words!
 rule ws raw = [ \t\r\n]+
 rule line-comment raw = `\` ![^ \t\r\n] [^\r\n]*
 rule paren-comment raw = `(` [ \t\r\n] [^)]* `)`
@@ -9,17 +8,18 @@ rule forth-trivia raw = ws | line-comment | paren-comment
 
 // Top-level program: sequence of top-level items (definitions or executable forms).
 rule program = item*
-rule item = colon-def #colon_def | variable-decl #variable | constant-decl #constant | body-item #body
+rule item = colon-def #colon_def | variable-decl #variable | constant-decl #constant | create-decl #create | body-item #body
 
 // Colon word definition: `: NAME body... ;`
 rule colon-def = kw-colon name:word-name body:body-item* kw-semi
 
-// Data declarations: `VARIABLE NAME` and `CONSTANT NAME`
+// Data declarations: `VARIABLE NAME`, `CONSTANT NAME`, `CREATE NAME`
 rule variable-decl = kw-variable name:word-name
 rule constant-decl = kw-constant name:word-name
+rule create-decl = kw-create name:word-name
 
 // Executable body items (used inside colon definitions AND at top level)
-rule body-item = if-block #if | begin-block #begin | do-block #do | dot-quote #dot_quote | s-quote #s_quote | char-lit #char_lit | number-lit #number | word-call #word
+rule body-item = if-block #if | begin-block #begin | do-block #do | dot-quote #dot_quote | s-quote #s_quote | char-lit #char_lit | word-call #word
 
 // Structured control flow (Forth-2012 Core)
 rule if-block = kw-if then_body:body-item* else_part:else-branch? kw-then
@@ -41,14 +41,7 @@ rule s-quote-raw raw = (`S"` | `s"`) [ \t] [^"]* `"`
 // Character literal: `CHAR X` or `[CHAR] X`
 rule char-lit = (kw-char | kw-bchar) ch:word-name
 
-// Integer literal (decimal optional leading `-`, or `0x`/`$` hex, with whitespace boundary)
-rule number-lit = number-lit-raw
-rule number-lit-raw raw = (`$` [0-9A-Fa-f]+ | `-`? [0-9]+) ![^ \t\r\n]
-
-// General Forth word name (any run of non-whitespace characters)
-// Inside `body-item`, structural delimiters (`;`, `ELSE`, `THEN`, `UNTIL`, `WHILE`,
-// `REPEAT`, `AGAIN`, `LOOP`, `+LOOP`) are excluded via negative lookahead so blocks
-// terminate cleanly!
+// General Forth word/number token (any run of non-whitespace characters, excluding block delimiters)
 rule word-name = word-name-raw
 rule word-name-raw raw = [^ \t\r\n]+
 
@@ -68,6 +61,9 @@ rule kw-variable-raw raw = (`VARIABLE` | `variable`) ![^ \t\r\n]
 
 rule kw-constant = kw-constant-raw
 rule kw-constant-raw raw = (`CONSTANT` | `constant`) ![^ \t\r\n]
+
+rule kw-create = kw-create-raw
+rule kw-create-raw raw = (`CREATE` | `create`) ![^ \t\r\n]
 
 rule kw-if = kw-if-raw
 rule kw-if-raw raw = (`IF` | `if`) ![^ \t\r\n]

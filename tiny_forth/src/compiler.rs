@@ -63,6 +63,17 @@ pub const SYM_ALLOT: &str = "f.allot";
 pub const SYM_COMMA: &str = "f.comma";
 pub const SYM_ALLOC_VAR: &str = "f.alloc_var";
 pub const SYM_ALLOC_STR: &str = "f.alloc_str";
+pub const SYM_C_COMMA: &str = "f.c_comma";
+pub const SYM_ALIGN: &str = "f.align";
+pub const SYM_FILL: &str = "f.fill";
+pub const SYM_MOVE: &str = "f.move";
+pub const SYM_M_STAR: &str = "f.m_star";
+pub const SYM_UM_STAR: &str = "f.um_star";
+pub const SYM_FM_DIV_MOD: &str = "f.fm_div_mod";
+pub const SYM_SM_DIV_REM: &str = "f.sm_div_rem";
+pub const SYM_UM_DIV_MOD: &str = "f.um_div_mod";
+pub const SYM_STAR_SLASH: &str = "f.star_slash";
+pub const SYM_STAR_SLASH_MOD: &str = "f.star_slash_mod";
 
 pub const SYM_DOT: &str = "f.dot";
 pub const SYM_UDOT: &str = "f.udot";
@@ -147,6 +158,17 @@ struct HostImports {
     comma: HostSigId,
     alloc_var: HostSigId,
     alloc_str: HostSigId,
+    c_comma: HostSigId,
+    align: HostSigId,
+    fill: HostSigId,
+    mem_move: HostSigId,
+    m_star: HostSigId,
+    um_star: HostSigId,
+    fm_div_mod: HostSigId,
+    sm_div_rem: HostSigId,
+    um_div_mod: HostSigId,
+    star_slash: HostSigId,
+    star_slash_mod: HostSigId,
     dot: HostSigId,
     udot: HostSigId,
     dot_s: HostSigId,
@@ -177,6 +199,8 @@ struct FunctionEmitter<'a> {
     current_func: Option<FuncId>,
     /// Stack of active `DO ... LOOP` exit labels for `LEAVE`.
     do_exit_labels: Vec<Label>,
+    /// Active compile-time numeric radix (10 for DECIMAL, 16 for HEX).
+    base: u32,
     /// Recorded `(pc, byte_range)` pairs within this function.
     ranges: SpanMappings,
     r_zero: Reg,
@@ -189,6 +213,7 @@ impl<'a> FunctionEmitter<'a> {
         builder: &'a mut ProgramBuilder,
         imports: HostImports,
         current_func: Option<FuncId>,
+        base: u32,
     ) -> Self {
         let mut asm = Asm::new();
         asm.set_register_types(vec![ValueType::Unit]);
@@ -204,6 +229,7 @@ impl<'a> FunctionEmitter<'a> {
             asm,
             current_func,
             do_exit_labels: Vec::new(),
+            base,
             ranges: Vec::new(),
             r_zero,
             r_one,
@@ -530,16 +556,22 @@ impl<'a> FunctionEmitter<'a> {
                 self.push_reg(rem);
                 self.push_reg(quot);
             }
-            "*/" => {
-                let c = self.pop_reg();
-                let b = self.pop_reg();
+            "*/" => self.call_void(self.imports.star_slash, &[]),
+            "*/MOD" => self.call_void(self.imports.star_slash_mod, &[]),
+            "S>D" => {
                 let a = self.pop_reg();
-                let prod = self.asm.alloc_register(ValueType::I64);
-                let quot = self.asm.alloc_register(ValueType::I64);
-                self.asm.i64_mul(prod, a, b);
-                self.asm.i64_div(quot, prod, c);
-                self.push_reg(quot);
+                let is_neg = self.asm.alloc_register(ValueType::Bool);
+                let hi = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_lt(is_neg, a, self.r_zero);
+                self.asm.select(hi, is_neg, self.r_neg_one, self.r_zero);
+                self.push_reg(a);
+                self.push_reg(hi);
             }
+            "M*" => self.call_void(self.imports.m_star, &[]),
+            "UM*" => self.call_void(self.imports.um_star, &[]),
+            "FM/MOD" => self.call_void(self.imports.fm_div_mod, &[]),
+            "SM/REM" => self.call_void(self.imports.sm_div_rem, &[]),
+            "UM/MOD" => self.call_void(self.imports.um_div_mod, &[]),
             "NEGATE" => {
                 let a = self.pop_reg();
                 let dst = self.asm.alloc_register(ValueType::I64);
@@ -637,8 +669,14 @@ impl<'a> FunctionEmitter<'a> {
             "RSHIFT" => {
                 let b = self.pop_reg();
                 let a = self.pop_reg();
+                let ua = self.asm.alloc_register(ValueType::U64);
+                let ub = self.asm.alloc_register(ValueType::U64);
+                let ures = self.asm.alloc_register(ValueType::U64);
                 let dst = self.asm.alloc_register(ValueType::I64);
-                self.asm.i64_shr(dst, a, b);
+                self.asm.i64_to_u64_wrap(ua, a);
+                self.asm.i64_to_u64_wrap(ub, b);
+                self.asm.u64_shr(ures, ua, ub);
+                self.asm.u64_to_i64_wrap(dst, ures);
                 self.push_reg(dst);
             }
 
@@ -756,9 +794,54 @@ impl<'a> FunctionEmitter<'a> {
             }
             "C@" => self.call_void(self.imports.cfetch, &[]),
             "C!" => self.call_void(self.imports.cstore, &[]),
+            "2@" => {
+                // ( a-addr -- x2 x1 ) where x1 is at a-addr and x2 is at a-addr+cell
+                let addr = self.pop_reg();
+                let c = self.asm.alloc_register(ValueType::I64);
+                let addr2 = self.asm.alloc_register(ValueType::I64);
+                self.asm.const_i64(c, CELL_BYTES);
+                self.asm.i64_add(addr2, addr, c);
+                self.push_reg(addr2);
+                self.call_void(self.imports.fetch, &[]);
+                self.push_reg(addr);
+                self.call_void(self.imports.fetch, &[]);
+            }
+            "2!" => {
+                // ( x1 x2 a-addr -- ) stores x2 at a-addr and x1 at a-addr+cell
+                let addr = self.pop_reg();
+                let x2 = self.pop_reg();
+                let x1 = self.pop_reg();
+                let c = self.asm.alloc_register(ValueType::I64);
+                let addr2 = self.asm.alloc_register(ValueType::I64);
+                self.asm.const_i64(c, CELL_BYTES);
+                self.asm.i64_add(addr2, addr, c);
+                self.push_reg(x2);
+                self.push_reg(addr);
+                self.call_void(self.imports.store, &[]);
+                self.push_reg(x1);
+                self.push_reg(addr2);
+                self.call_void(self.imports.store, &[]);
+            }
             "HERE" => self.call_void(self.imports.here, &[]),
             "ALLOT" => self.call_void(self.imports.allot, &[]),
             "," => self.call_void(self.imports.comma, &[]),
+            "C," => self.call_void(self.imports.c_comma, &[]),
+            "ALIGN" => self.call_void(self.imports.align, &[]),
+            "ALIGNED" => {
+                // ( addr -- a-addr ) round up to multiple of CELL_BYTES (8)
+                let a = self.pop_reg();
+                let c7 = self.asm.alloc_register(ValueType::I64);
+                let cmask = self.asm.alloc_register(ValueType::I64);
+                let sum = self.asm.alloc_register(ValueType::I64);
+                let out = self.asm.alloc_register(ValueType::I64);
+                self.asm.const_i64(c7, CELL_BYTES - 1);
+                self.asm.const_i64(cmask, !(CELL_BYTES - 1));
+                self.asm.i64_add(sum, a, c7);
+                self.asm.i64_and(out, sum, cmask);
+                self.push_reg(out);
+            }
+            "FILL" => self.call_void(self.imports.fill, &[]),
+            "MOVE" => self.call_void(self.imports.mem_move, &[]),
             "CELLS" => {
                 let n = self.pop_reg();
                 let c = self.asm.alloc_register(ValueType::I64);
@@ -836,10 +919,14 @@ impl<'a> FunctionEmitter<'a> {
             }
 
             _ => {
-                return Err(CompileError {
-                    message: format!("undefined Forth word '{word}'"),
-                    range: Some(range.clone()),
-                });
+                if let Some(n) = parse_forth_number(word, self.base) {
+                    self.push_const(n);
+                } else {
+                    return Err(CompileError {
+                        message: format!("undefined Forth word '{word}'"),
+                        range: Some(range.clone()),
+                    });
+                }
             }
         }
         Ok(())
@@ -947,6 +1034,17 @@ fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
                 rets: vec![ValueType::I64, ValueType::I64],
             },
         ),
+        c_comma: builder.host_sig_for(SYM_C_COMMA, void_sig()),
+        align: builder.host_sig_for(SYM_ALIGN, void_sig()),
+        fill: builder.host_sig_for(SYM_FILL, void_sig()),
+        mem_move: builder.host_sig_for(SYM_MOVE, void_sig()),
+        m_star: builder.host_sig_for(SYM_M_STAR, void_sig()),
+        um_star: builder.host_sig_for(SYM_UM_STAR, void_sig()),
+        fm_div_mod: builder.host_sig_for(SYM_FM_DIV_MOD, void_sig()),
+        sm_div_rem: builder.host_sig_for(SYM_SM_DIV_REM, void_sig()),
+        um_div_mod: builder.host_sig_for(SYM_UM_DIV_MOD, void_sig()),
+        star_slash: builder.host_sig_for(SYM_STAR_SLASH, void_sig()),
+        star_slash_mod: builder.host_sig_for(SYM_STAR_SLASH_MOD, void_sig()),
         dot: builder.host_sig_for(SYM_DOT, void_sig()),
         udot: builder.host_sig_for(SYM_UDOT, void_sig()),
         dot_s: builder.host_sig_for(SYM_DOT_S, void_sig()),
@@ -999,20 +1097,19 @@ pub fn compile_program(
     enum MainStep<'p> {
         AllocVar { gidx: u32, range: Range<usize> },
         BindConst { gidx: u32, range: Range<usize> },
-        Exec { node: &'p Node, dict: HashMap<String, WordEntry> },
+        BindCreate { gidx: u32, range: Range<usize> },
+        Exec { node: &'p Node, dict: HashMap<String, WordEntry>, base: u32 },
     }
     let mut main_steps: Vec<MainStep<'_>> = Vec::new();
+    let mut compile_base: u32 = 10;
 
     for item in &program.items {
         match item {
             TopItem::ColonDef { name, body, range } => {
-                // Pre-assign FuncId for RECURSE (while NOT putting `name` into `dict`
-                // until AFTER compiling the body — classic Forth: a redefinition like
-                // `: DUP DUP DUP ;` calls the PREVIOUS `DUP`, while `RECURSE` calls itself!).
                 let my_fid = FuncId(next_func_index);
                 next_func_index += 1;
 
-                let mut emitter = FunctionEmitter::new(&mut builder, imports, Some(my_fid));
+                let mut emitter = FunctionEmitter::new(&mut builder, imports, Some(my_fid), compile_base);
                 emitter.note_span(range);
                 emitter.emit_nodes(body, &dict)?;
                 let (actual_fid, ranges) = emitter.finish(Some(name))?;
@@ -1040,17 +1137,34 @@ pub fn compile_program(
                     range: range.clone(),
                 });
             }
+            TopItem::Create { name, range } => {
+                let gidx = next_global;
+                next_global += 1;
+                dict.insert(name.clone(), WordEntry::Variable(gidx));
+                main_steps.push(MainStep::BindCreate {
+                    gidx,
+                    range: range.clone(),
+                });
+            }
             TopItem::Exec(node) => {
+                if let NodeKind::Word(w) = &node.kind {
+                    if w == "HEX" {
+                        compile_base = 16;
+                    } else if w == "DECIMAL" {
+                        compile_base = 10;
+                    }
+                }
                 main_steps.push(MainStep::Exec {
                     node,
                     dict: dict.clone(),
+                    base: compile_base,
                 });
             }
         }
     }
 
     // Emit top-level `main` function
-    let mut main_em = FunctionEmitter::new(&mut builder, imports, None);
+    let mut main_em = FunctionEmitter::new(&mut builder, imports, None, 10);
     for step in main_steps {
         match step {
             MainStep::AllocVar { gidx, range } => {
@@ -1070,7 +1184,16 @@ pub fn compile_program(
                 let val = main_em.pop_reg();
                 main_em.asm.global_set(gidx, val);
             }
-            MainStep::Exec { node, dict } => {
+            MainStep::BindCreate { gidx, range } => {
+                // CREATE aligns HERE and binds the name to that aligned address without allocating bytes
+                main_em.note_span(&range);
+                main_em.call_void(imports.align, &[]);
+                main_em.call_void(imports.here, &[]);
+                let addr = main_em.pop_reg();
+                main_em.asm.global_set(gidx, addr);
+            }
+            MainStep::Exec { node, dict, base } => {
+                main_em.base = base;
                 main_em.emit_node(node, &dict)?;
             }
         }
@@ -1112,4 +1235,25 @@ pub fn compile_program(
         },
         main_fid,
     ))
+}
+
+fn parse_forth_number(word: &str, base: u32) -> Option<i64> {
+    if let Some(hex) = word.strip_prefix('$') {
+        return i64::from_str_radix(hex, 16).ok();
+    }
+    if let Some(dec) = word.strip_prefix('#') {
+        return dec.parse::<i64>().ok();
+    }
+    if let Some(bin) = word.strip_prefix('%') {
+        return i64::from_str_radix(bin, 2).ok();
+    }
+    if let Some(rest) = word.strip_prefix('-') {
+        if rest.is_empty() {
+            return None;
+        }
+        return u64::from_str_radix(rest, base)
+            .ok()
+            .map(|u| (u as i64).wrapping_neg());
+    }
+    u64::from_str_radix(word, base).ok().map(|u| u as i64)
 }

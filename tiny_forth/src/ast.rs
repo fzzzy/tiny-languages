@@ -24,6 +24,10 @@ pub enum TopItem {
         name: String,
         range: Range<usize>,
     },
+    Create {
+        name: String,
+        range: Range<usize>,
+    },
     Exec(Node),
 }
 
