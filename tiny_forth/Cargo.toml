@@ -1,0 +1,9 @@
+[package]
+name = "tiny_forth"
+version.workspace = true
+edition.workspace = true
+description = "Forth-2012 Core subset parsed with interloko_grammar and compiled to execution_tape"
+
+[dependencies]
+execution_tape.workspace = true
+interloko_grammar.workspace = true

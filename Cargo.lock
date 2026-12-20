@@ -35,3 +35,11 @@ dependencies = [
  "execution_tape",
  "interloko_grammar",
 ]
+
+[[package]]
+name = "tiny_forth"
+version = "0.1.0"
+dependencies = [
+ "execution_tape",
+ "interloko_grammar",
+]

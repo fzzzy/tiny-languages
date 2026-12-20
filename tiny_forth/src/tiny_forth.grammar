@@ -1,0 +1,111 @@
+grammar tiny_forth
+
+// Forth trivia: spaces, tabs, newlines, line comments (`\ ...`), and paren comments (`( ... )`).
+// Note: in Forth, `\` and `(` are whitespace-delimited words!
+rule ws raw = [ \t\r\n]+
+rule line-comment raw = `\` ![^ \t\r\n] [^\r\n]*
+rule paren-comment raw = `(` [ \t\r\n] [^)]* `)`
+rule forth-trivia raw = ws | line-comment | paren-comment
+
+// Top-level program: sequence of top-level items (definitions or executable forms).
+rule program = item*
+rule item = colon-def #colon_def | variable-decl #variable | constant-decl #constant | body-item #body
+
+// Colon word definition: `: NAME body... ;`
+rule colon-def = kw-colon name:word-name body:body-item* kw-semi
+
+// Data declarations: `VARIABLE NAME` and `CONSTANT NAME`
+rule variable-decl = kw-variable name:word-name
+rule constant-decl = kw-constant name:word-name
+
+// Executable body items (used inside colon definitions AND at top level)
+rule body-item = if-block #if | begin-block #begin | do-block #do | dot-quote #dot_quote | s-quote #s_quote | char-lit #char_lit | number-lit #number | word-call #word
+
+// Structured control flow (Forth-2012 Core)
+rule if-block = kw-if then_body:body-item* else_part:else-branch? kw-then
+rule else-branch = kw-else body:body-item*
+
+rule begin-block = kw-begin head:body-item* tail:begin-tail
+rule begin-tail = kw-while body:body-item* kw-repeat #while_repeat | kw-until #until | kw-again #again
+
+rule do-block = kw-do body:body-item* end_kw:do-end
+rule do-end = kw-plus-loop #plus_loop | kw-loop #loop
+
+// String literals: `." text"` and `S" text"` (space after opening word per Forth-2012)
+rule dot-quote = dot-quote-raw
+rule dot-quote-raw raw = `."` [ \t] [^"]* `"`
+
+rule s-quote = s-quote-raw
+rule s-quote-raw raw = (`S"` | `s"`) [ \t] [^"]* `"`
+
+// Character literal: `CHAR X` or `[CHAR] X`
+rule char-lit = (kw-char | kw-bchar) ch:word-name
+
+// Integer literal (decimal optional leading `-`, or `0x`/`$` hex, with whitespace boundary)
+rule number-lit = number-lit-raw
+rule number-lit-raw raw = (`$` [0-9A-Fa-f]+ | `-`? [0-9]+) ![^ \t\r\n]
+
+// General Forth word name (any run of non-whitespace characters)
+// Inside `body-item`, structural delimiters (`;`, `ELSE`, `THEN`, `UNTIL`, `WHILE`,
+// `REPEAT`, `AGAIN`, `LOOP`, `+LOOP`) are excluded via negative lookahead so blocks
+// terminate cleanly!
+rule word-name = word-name-raw
+rule word-name-raw raw = [^ \t\r\n]+
+
+rule word-call = !block-delimiter word-name
+
+rule block-delimiter = kw-semi | kw-else | kw-then | kw-until | kw-while | kw-repeat | kw-again | kw-loop | kw-plus-loop
+
+// Structural keywords (all uppercase or all lowercase, whitespace-delimited)
+rule kw-colon = kw-colon-raw
+rule kw-colon-raw raw = `:` ![^ \t\r\n]
+
+rule kw-semi = kw-semi-raw
+rule kw-semi-raw raw = `;` ![^ \t\r\n]
+
+rule kw-variable = kw-variable-raw
+rule kw-variable-raw raw = (`VARIABLE` | `variable`) ![^ \t\r\n]
+
+rule kw-constant = kw-constant-raw
+rule kw-constant-raw raw = (`CONSTANT` | `constant`) ![^ \t\r\n]
+
+rule kw-if = kw-if-raw
+rule kw-if-raw raw = (`IF` | `if`) ![^ \t\r\n]
+
+rule kw-else = kw-else-raw
+rule kw-else-raw raw = (`ELSE` | `else`) ![^ \t\r\n]
+
+rule kw-then = kw-then-raw
+rule kw-then-raw raw = (`THEN` | `then`) ![^ \t\r\n]
+
+rule kw-begin = kw-begin-raw
+rule kw-begin-raw raw = (`BEGIN` | `begin`) ![^ \t\r\n]
+
+rule kw-while = kw-while-raw
+rule kw-while-raw raw = (`WHILE` | `while`) ![^ \t\r\n]
+
+rule kw-repeat = kw-repeat-raw
+rule kw-repeat-raw raw = (`REPEAT` | `repeat`) ![^ \t\r\n]
+
+rule kw-until = kw-until-raw
+rule kw-until-raw raw = (`UNTIL` | `until`) ![^ \t\r\n]
+
+rule kw-again = kw-again-raw
+rule kw-again-raw raw = (`AGAIN` | `again`) ![^ \t\r\n]
+
+rule kw-do = kw-do-raw
+rule kw-do-raw raw = (`DO` | `do`) ![^ \t\r\n]
+
+rule kw-loop = kw-loop-raw
+rule kw-loop-raw raw = (`LOOP` | `loop`) ![^ \t\r\n]
+
+rule kw-plus-loop = kw-plus-loop-raw
+rule kw-plus-loop-raw raw = (`+LOOP` | `+loop`) ![^ \t\r\n]
+
+rule kw-char = kw-char-raw
+rule kw-char-raw raw = (`CHAR` | `char`) ![^ \t\r\n]
+
+rule kw-bchar = kw-bchar-raw
+rule kw-bchar-raw raw = (`[CHAR]` | `[char]`) ![^ \t\r\n]
+
+end

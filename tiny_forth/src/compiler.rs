@@ -1,0 +1,1115 @@
+//! Compiles a Forth-2012 Core subset directly to verified `execution_tape` bytecode
+//! with exact `SourceMap` spans.
+//!
+//! Architecture:
+//! - Every Forth cell is a 64-bit signed integer (`ValueType::I64`), matching
+//!   modern 64-bit Forth-2012 (`TRUE = -1`, `FALSE = 0`, 8-byte `CELLS`).
+//! - Every colon definition (`: NAME ... ;`) compiles to its own `execution_tape`
+//!   function (`FuncId`), and the top-level script compiles to `FuncId(0)` (`main`)!
+//!   Calling a user word or `RECURSE` emits a native `execution_tape` `call`!
+//! - Data stack (`f.push` / `f.pop` / stack ops), return stack (`>R`, `R>`, `R@`),
+//!   DO/LOOP frame stack (`I`, `J`, `UNLOOP`, `LEAVE`), and linear byte/cell memory
+//!   (`@`, `!`, `C@`, `C!`, `HERE`, `ALLOT`, `,`, `VARIABLE`, `S"`, `TYPE`) live on
+//!   the host behind narrow typed ABI calls, while all arithmetic, bitwise logic,
+//!   comparisons, and control-flow branches execute natively as verified `execution_tape`
+//!   SSA instructions!
+
+use crate::ast::{ForthProgram, Node, NodeKind, TopItem};
+use execution_tape::asm::{Asm, FunctionSig, Label, ProgramBuilder, Reg};
+use execution_tape::host::HostSig;
+use execution_tape::program::{HostSigId, Pc, Program, ValueType};
+use execution_tape::source::{SourceDocument, SourceId, SourceLimits, SourceMap, SourceMapping};
+use execution_tape::trace::CodeLocation;
+use execution_tape::value::FuncId;
+use execution_tape::verifier::VerifiedProgram;
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::Range;
+
+/// Host ABI symbols used by compiled Forth tapes.
+pub const SYM_PUSH: &str = "f.push";
+pub const SYM_POP: &str = "f.pop";
+pub const SYM_DUP: &str = "f.dup";
+pub const SYM_QDUP: &str = "f.qdup";
+pub const SYM_DROP: &str = "f.drop";
+pub const SYM_SWAP: &str = "f.swap";
+pub const SYM_OVER: &str = "f.over";
+pub const SYM_ROT: &str = "f.rot";
+pub const SYM_NIP: &str = "f.nip";
+pub const SYM_TUCK: &str = "f.tuck";
+pub const SYM_PICK: &str = "f.pick";
+pub const SYM_2DUP: &str = "f.2dup";
+pub const SYM_2DROP: &str = "f.2drop";
+pub const SYM_2SWAP: &str = "f.2swap";
+pub const SYM_2OVER: &str = "f.2over";
+pub const SYM_DEPTH: &str = "f.depth";
+
+pub const SYM_TO_R: &str = "f.to_r";
+pub const SYM_FROM_R: &str = "f.from_r";
+pub const SYM_R_FETCH: &str = "f.r_fetch";
+
+pub const SYM_DO_PUSH: &str = "f.do_push";
+pub const SYM_DO_STEP: &str = "f.do_step";
+pub const SYM_DO_I: &str = "f.do_i";
+pub const SYM_DO_J: &str = "f.do_j";
+pub const SYM_DO_UNLOOP: &str = "f.do_unloop";
+
+pub const SYM_FETCH: &str = "f.fetch";
+pub const SYM_STORE: &str = "f.store";
+pub const SYM_CFETCH: &str = "f.cfetch";
+pub const SYM_CSTORE: &str = "f.cstore";
+pub const SYM_HERE: &str = "f.here";
+pub const SYM_ALLOT: &str = "f.allot";
+pub const SYM_COMMA: &str = "f.comma";
+pub const SYM_ALLOC_VAR: &str = "f.alloc_var";
+pub const SYM_ALLOC_STR: &str = "f.alloc_str";
+
+pub const SYM_DOT: &str = "f.dot";
+pub const SYM_UDOT: &str = "f.udot";
+pub const SYM_DOT_S: &str = "f.dot_s";
+pub const SYM_EMIT: &str = "f.emit";
+pub const SYM_CR: &str = "f.cr";
+pub const SYM_PRINT_STR: &str = "f.print_str";
+pub const SYM_TYPE: &str = "f.type";
+pub const SYM_KEY: &str = "f.key";
+pub const SYM_SET_BASE: &str = "f.set_base";
+pub const SYM_ABORT: &str = "f.abort";
+
+/// Trap code raised by `ABORT`.
+pub const TRAP_ABORT: u32 = 1;
+
+/// Size of a Forth cell in bytes (64-bit).
+pub const CELL_BYTES: i64 = 8;
+
+type SpanMappings = Vec<(Pc, Range<usize>)>;
+
+#[derive(Debug)]
+pub struct CompileError {
+    pub message: String,
+    pub range: Option<Range<usize>>,
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(r) = &self.range {
+            write!(
+                f,
+                "compile error at bytes {}..{}: {}",
+                r.start, r.end, self.message
+            )
+        } else {
+            write!(f, "compile error: {}", self.message)
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// A compiled and statically verified Forth tape + its exact source map.
+pub struct CompiledForth {
+    pub program: Program,
+    pub verified: VerifiedProgram,
+    pub source_map: SourceMap,
+}
+
+#[derive(Clone, Copy)]
+struct HostImports {
+    push: HostSigId,
+    pop: HostSigId,
+    dup: HostSigId,
+    qdup: HostSigId,
+    drop: HostSigId,
+    swap: HostSigId,
+    over: HostSigId,
+    rot: HostSigId,
+    nip: HostSigId,
+    tuck: HostSigId,
+    pick: HostSigId,
+    two_dup: HostSigId,
+    two_drop: HostSigId,
+    two_swap: HostSigId,
+    two_over: HostSigId,
+    depth: HostSigId,
+    to_r: HostSigId,
+    from_r: HostSigId,
+    r_fetch: HostSigId,
+    do_push: HostSigId,
+    do_step: HostSigId,
+    do_i: HostSigId,
+    do_j: HostSigId,
+    do_unloop: HostSigId,
+    fetch: HostSigId,
+    store: HostSigId,
+    cfetch: HostSigId,
+    cstore: HostSigId,
+    here: HostSigId,
+    allot: HostSigId,
+    comma: HostSigId,
+    alloc_var: HostSigId,
+    alloc_str: HostSigId,
+    dot: HostSigId,
+    udot: HostSigId,
+    dot_s: HostSigId,
+    emit: HostSigId,
+    cr: HostSigId,
+    print_str: HostSigId,
+    type_str: HostSigId,
+    key: HostSigId,
+    set_base: HostSigId,
+    abort: HostSigId,
+}
+
+/// Dictionary entry visible during compilation.
+#[derive(Clone, Copy, Debug)]
+enum WordEntry {
+    /// Compiled colon definition -> `execution_tape` `FuncId`.
+    Colon(FuncId),
+    /// `VARIABLE` -> VM global index storing its memory address (`I64`).
+    Variable(u32),
+    /// `CONSTANT` -> VM global index storing its immutable value (`I64`).
+    Constant(u32),
+}
+
+struct FunctionEmitter<'a> {
+    builder: &'a mut ProgramBuilder,
+    imports: HostImports,
+    asm: Asm,
+    current_func: Option<FuncId>,
+    /// Stack of active `DO ... LOOP` exit labels for `LEAVE`.
+    do_exit_labels: Vec<Label>,
+    /// Recorded `(pc, byte_range)` pairs within this function.
+    ranges: SpanMappings,
+    r_zero: Reg,
+    r_one: Reg,
+    r_neg_one: Reg,
+}
+
+impl<'a> FunctionEmitter<'a> {
+    fn new(
+        builder: &'a mut ProgramBuilder,
+        imports: HostImports,
+        current_func: Option<FuncId>,
+    ) -> Self {
+        let mut asm = Asm::new();
+        asm.set_register_types(vec![ValueType::Unit]);
+        let r_zero = asm.alloc_register(ValueType::I64);
+        let r_one = asm.alloc_register(ValueType::I64);
+        let r_neg_one = asm.alloc_register(ValueType::I64);
+        asm.const_i64(r_zero, 0);
+        asm.const_i64(r_one, 1);
+        asm.const_i64(r_neg_one, -1);
+        Self {
+            builder,
+            imports,
+            asm,
+            current_func,
+            do_exit_labels: Vec::new(),
+            ranges: Vec::new(),
+            r_zero,
+            r_one,
+            r_neg_one,
+        }
+    }
+
+    fn note_span(&mut self, range: &Range<usize>) {
+        let pc = self.asm.pc();
+        if let Some(last) = self.ranges.last_mut()
+            && last.0 == pc
+        {
+            last.1 = range.clone();
+            return;
+        }
+        self.ranges.push((pc, range.clone()));
+    }
+
+    fn call_void(&mut self, sym: HostSigId, args: &[Reg]) {
+        self.asm
+            .host_call(Reg::EFFECT, sym, Reg::EFFECT, args, &[]);
+    }
+
+    fn push_reg(&mut self, r: Reg) {
+        self.call_void(self.imports.push, &[r]);
+    }
+
+    fn push_const(&mut self, val: i64) {
+        let r = self.asm.alloc_register(ValueType::I64);
+        self.asm.const_i64(r, val);
+        self.push_reg(r);
+    }
+
+    fn pop_reg(&mut self) -> Reg {
+        let r = self.asm.alloc_register(ValueType::I64);
+        self.asm
+            .host_call(Reg::EFFECT, self.imports.pop, Reg::EFFECT, &[], &[r]);
+        r
+    }
+
+    /// Convert a `Bool` register to a Forth-2012 flag (`-1` for true, `0` for false) and push it.
+    fn push_flag(&mut self, cond: Reg) {
+        let out = self.asm.alloc_register(ValueType::I64);
+        self.asm.select(out, cond, self.r_neg_one, self.r_zero);
+        self.push_reg(out);
+    }
+
+    fn emit_nodes(
+        &mut self,
+        nodes: &[Node],
+        dict: &HashMap<String, WordEntry>,
+    ) -> Result<(), CompileError> {
+        for node in nodes {
+            self.emit_node(node, dict)?;
+        }
+        Ok(())
+    }
+
+    fn emit_node(
+        &mut self,
+        node: &Node,
+        dict: &HashMap<String, WordEntry>,
+    ) -> Result<(), CompileError> {
+        self.note_span(&node.range);
+        match &node.kind {
+            NodeKind::Number(n) => {
+                self.push_const(*n);
+                Ok(())
+            }
+            NodeKind::DotQuote(s) => {
+                let cid = self.builder.const_str(s);
+                let r = self.asm.alloc_register(ValueType::Str);
+                self.asm.const_pool(r, cid);
+                self.call_void(self.imports.print_str, &[r]);
+                Ok(())
+            }
+            NodeKind::SQuote(s) => {
+                let cid = self.builder.const_str(s);
+                let r = self.asm.alloc_register(ValueType::Str);
+                let addr = self.asm.alloc_register(ValueType::I64);
+                let len = self.asm.alloc_register(ValueType::I64);
+                self.asm.const_pool(r, cid);
+                self.asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.alloc_str,
+                    Reg::EFFECT,
+                    &[r],
+                    &[addr, len],
+                );
+                self.push_reg(addr);
+                self.push_reg(len);
+                Ok(())
+            }
+            NodeKind::If {
+                then_body,
+                else_body,
+            } => {
+                let flag = self.pop_reg();
+                let is_zero = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(is_zero, flag, self.r_zero);
+
+                let then_lbl = self.asm.label();
+                let else_lbl = self.asm.label();
+                let end_lbl = self.asm.label();
+
+                if else_body.is_empty() {
+                    self.asm.br(is_zero, end_lbl, then_lbl);
+                    self.place(then_lbl, &node.range)?;
+                    self.emit_nodes(then_body, dict)?;
+                    self.asm.jmp(end_lbl);
+                    self.place(end_lbl, &node.range)?;
+                } else {
+                    self.asm.br(is_zero, else_lbl, then_lbl);
+                    self.place(then_lbl, &node.range)?;
+                    self.emit_nodes(then_body, dict)?;
+                    self.asm.jmp(end_lbl);
+                    self.place(else_lbl, &node.range)?;
+                    self.emit_nodes(else_body, dict)?;
+                    self.asm.jmp(end_lbl);
+                    self.place(end_lbl, &node.range)?;
+                }
+                Ok(())
+            }
+            NodeKind::BeginUntil { body } => {
+                let top_lbl = self.asm.label();
+                let end_lbl = self.asm.label();
+                self.asm.jmp(top_lbl);
+                self.place(top_lbl, &node.range)?;
+                self.emit_nodes(body, dict)?;
+                let flag = self.pop_reg();
+                let is_zero = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(is_zero, flag, self.r_zero);
+                // UNTIL exits when flag != 0, repeats when flag == 0
+                self.asm.br(is_zero, top_lbl, end_lbl);
+                self.place(end_lbl, &node.range)?;
+                Ok(())
+            }
+            NodeKind::BeginAgain { body } => {
+                let top_lbl = self.asm.label();
+                let dead_lbl = self.asm.label();
+                self.asm.jmp(top_lbl);
+                self.place(top_lbl, &node.range)?;
+                self.emit_nodes(body, dict)?;
+                self.asm.jmp(top_lbl);
+                // Place an unreachable continuation label so subsequent nodes (if any) stay valid
+                self.place(dead_lbl, &node.range)?;
+                Ok(())
+            }
+            NodeKind::BeginWhileRepeat { cond, body } => {
+                let top_lbl = self.asm.label();
+                let body_lbl = self.asm.label();
+                let end_lbl = self.asm.label();
+                self.asm.jmp(top_lbl);
+                self.place(top_lbl, &node.range)?;
+                self.emit_nodes(cond, dict)?;
+                let flag = self.pop_reg();
+                let is_zero = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(is_zero, flag, self.r_zero);
+                // WHILE continues into body when flag != 0, exits when flag == 0
+                self.asm.br(is_zero, end_lbl, body_lbl);
+                self.place(body_lbl, &node.range)?;
+                self.emit_nodes(body, dict)?;
+                self.asm.jmp(top_lbl);
+                self.place(end_lbl, &node.range)?;
+                Ok(())
+            }
+            NodeKind::DoLoop { body, plus } => {
+                // DO consumes ( limit start -- )
+                let start = self.pop_reg();
+                let limit = self.pop_reg();
+                self.call_void(self.imports.do_push, &[limit, start]);
+
+                let top_lbl = self.asm.label();
+                let end_lbl = self.asm.label();
+                self.asm.jmp(top_lbl);
+                self.place(top_lbl, &node.range)?;
+
+                self.do_exit_labels.push(end_lbl);
+                let res = self.emit_nodes(body, dict);
+                self.do_exit_labels.pop();
+                res?;
+
+                let step = if *plus { self.pop_reg() } else { self.r_one };
+                let keep_going = self.asm.alloc_register(ValueType::Bool);
+                self.asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.do_step,
+                    Reg::EFFECT,
+                    &[step],
+                    &[keep_going],
+                );
+                self.asm.br(keep_going, top_lbl, end_lbl);
+                self.place(end_lbl, &node.range)?;
+                Ok(())
+            }
+            NodeKind::Word(word) => self.emit_word(word, &node.range, dict),
+        }
+    }
+
+    fn emit_word(
+        &mut self,
+        word: &str,
+        range: &Range<usize>,
+        dict: &HashMap<String, WordEntry>,
+    ) -> Result<(), CompileError> {
+        // User-defined dictionary entries shadow primitives (standard Forth rule!)
+        if let Some(entry) = dict.get(word) {
+            match *entry {
+                WordEntry::Colon(fid) => {
+                    self.asm.call(Reg::EFFECT, fid, Reg::EFFECT, &[], &[]);
+                }
+                WordEntry::Variable(gidx) | WordEntry::Constant(gidx) => {
+                    let r = self.asm.alloc_register(ValueType::I64);
+                    self.asm.global_get(r, gidx);
+                    self.push_reg(r);
+                }
+            }
+            return Ok(());
+        }
+
+        // Control words valid inside colon definitions / loops
+        match word {
+            "RECURSE" => {
+                let Some(fid) = self.current_func else {
+                    return Err(CompileError {
+                        message: "RECURSE is only valid inside a colon definition".into(),
+                        range: Some(range.clone()),
+                    });
+                };
+                self.asm.call(Reg::EFFECT, fid, Reg::EFFECT, &[], &[]);
+                return Ok(());
+            }
+            "EXIT" => {
+                self.asm.ret(Reg::EFFECT, &[]);
+                let after = self.asm.label();
+                self.place(after, range)?;
+                return Ok(());
+            }
+            "LEAVE" => {
+                let Some(&exit_lbl) = self.do_exit_labels.last() else {
+                    return Err(CompileError {
+                        message: "LEAVE is only valid inside a DO ... LOOP".into(),
+                        range: Some(range.clone()),
+                    });
+                };
+                self.call_void(self.imports.do_unloop, &[]);
+                self.asm.jmp(exit_lbl);
+                let after = self.asm.label();
+                self.place(after, range)?;
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        // Built-in Forth-2012 Core + Core Ext primitives
+        match word {
+            // --- Stack manipulation ---
+            "DUP" => self.call_void(self.imports.dup, &[]),
+            "?DUP" => self.call_void(self.imports.qdup, &[]),
+            "DROP" => self.call_void(self.imports.drop, &[]),
+            "SWAP" => self.call_void(self.imports.swap, &[]),
+            "OVER" => self.call_void(self.imports.over, &[]),
+            "ROT" => self.call_void(self.imports.rot, &[]),
+            "NIP" => self.call_void(self.imports.nip, &[]),
+            "TUCK" => self.call_void(self.imports.tuck, &[]),
+            "PICK" => self.call_void(self.imports.pick, &[]),
+            "2DUP" => self.call_void(self.imports.two_dup, &[]),
+            "2DROP" => self.call_void(self.imports.two_drop, &[]),
+            "2SWAP" => self.call_void(self.imports.two_swap, &[]),
+            "2OVER" => self.call_void(self.imports.two_over, &[]),
+            "DEPTH" => self.call_void(self.imports.depth, &[]),
+
+            // --- Return stack & loop indices ---
+            ">R" => self.call_void(self.imports.to_r, &[]),
+            "R>" => self.call_void(self.imports.from_r, &[]),
+            "R@" => self.call_void(self.imports.r_fetch, &[]),
+            "I" => self.call_void(self.imports.do_i, &[]),
+            "J" => self.call_void(self.imports.do_j, &[]),
+            "UNLOOP" => self.call_void(self.imports.do_unloop, &[]),
+
+            // --- Arithmetic (native execution_tape i64 SSA ops!) ---
+            "+" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_add(dst, a, b);
+                self.push_reg(dst);
+            }
+            "-" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_sub(dst, a, b);
+                self.push_reg(dst);
+            }
+            "*" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_mul(dst, a, b);
+                self.push_reg(dst);
+            }
+            "/" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_div(dst, a, b);
+                self.push_reg(dst);
+            }
+            "MOD" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_rem(dst, a, b);
+                self.push_reg(dst);
+            }
+            "/MOD" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let rem = self.asm.alloc_register(ValueType::I64);
+                let quot = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_rem(rem, a, b);
+                self.asm.i64_div(quot, a, b);
+                self.push_reg(rem);
+                self.push_reg(quot);
+            }
+            "*/" => {
+                let c = self.pop_reg();
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let prod = self.asm.alloc_register(ValueType::I64);
+                let quot = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_mul(prod, a, b);
+                self.asm.i64_div(quot, prod, c);
+                self.push_reg(quot);
+            }
+            "NEGATE" => {
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_sub(dst, self.r_zero, a);
+                self.push_reg(dst);
+            }
+            "ABS" => {
+                let a = self.pop_reg();
+                let is_neg = self.asm.alloc_register(ValueType::Bool);
+                let neg_a = self.asm.alloc_register(ValueType::I64);
+                let out = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_lt(is_neg, a, self.r_zero);
+                self.asm.i64_sub(neg_a, self.r_zero, a);
+                self.asm.select(out, is_neg, neg_a, a);
+                self.push_reg(out);
+            }
+            "MIN" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let lt = self.asm.alloc_register(ValueType::Bool);
+                let out = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_lt(lt, a, b);
+                self.asm.select(out, lt, a, b);
+                self.push_reg(out);
+            }
+            "MAX" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let gt = self.asm.alloc_register(ValueType::Bool);
+                let out = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_gt(gt, a, b);
+                self.asm.select(out, gt, a, b);
+                self.push_reg(out);
+            }
+            "1+" => {
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_add(dst, a, self.r_one);
+                self.push_reg(dst);
+            }
+            "1-" => {
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_sub(dst, a, self.r_one);
+                self.push_reg(dst);
+            }
+            "2*" => {
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_shl(dst, a, self.r_one);
+                self.push_reg(dst);
+            }
+            "2/" => {
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_shr(dst, a, self.r_one);
+                self.push_reg(dst);
+            }
+
+            // --- Bitwise logic & shifts ---
+            "AND" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_and(dst, a, b);
+                self.push_reg(dst);
+            }
+            "OR" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_or(dst, a, b);
+                self.push_reg(dst);
+            }
+            "XOR" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_xor(dst, a, b);
+                self.push_reg(dst);
+            }
+            "INVERT" => {
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_xor(dst, a, self.r_neg_one);
+                self.push_reg(dst);
+            }
+            "LSHIFT" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_shl(dst, a, b);
+                self.push_reg(dst);
+            }
+            "RSHIFT" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_shr(dst, a, b);
+                self.push_reg(dst);
+            }
+
+            // --- Comparisons (Forth-2012: TRUE = -1, FALSE = 0) ---
+            "=" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(cond, a, b);
+                self.push_flag(cond);
+            }
+            "<>" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let eq = self.asm.alloc_register(ValueType::Bool);
+                let ne = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(eq, a, b);
+                self.asm.bool_not(ne, eq);
+                self.push_flag(ne);
+            }
+            "<" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_lt(cond, a, b);
+                self.push_flag(cond);
+            }
+            ">" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_gt(cond, a, b);
+                self.push_flag(cond);
+            }
+            "<=" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_le(cond, a, b);
+                self.push_flag(cond);
+            }
+            ">=" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_ge(cond, a, b);
+                self.push_flag(cond);
+            }
+            "0=" => {
+                let a = self.pop_reg();
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(cond, a, self.r_zero);
+                self.push_flag(cond);
+            }
+            "0<>" => {
+                let a = self.pop_reg();
+                let eq = self.asm.alloc_register(ValueType::Bool);
+                let ne = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(eq, a, self.r_zero);
+                self.asm.bool_not(ne, eq);
+                self.push_flag(ne);
+            }
+            "0<" => {
+                let a = self.pop_reg();
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_lt(cond, a, self.r_zero);
+                self.push_flag(cond);
+            }
+            "0>" => {
+                let a = self.pop_reg();
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_gt(cond, a, self.r_zero);
+                self.push_flag(cond);
+            }
+            "U<" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let ua = self.asm.alloc_register(ValueType::U64);
+                let ub = self.asm.alloc_register(ValueType::U64);
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_to_u64_wrap(ua, a);
+                self.asm.i64_to_u64_wrap(ub, b);
+                self.asm.u64_lt(cond, ua, ub);
+                self.push_flag(cond);
+            }
+            "U>" => {
+                let b = self.pop_reg();
+                let a = self.pop_reg();
+                let ua = self.asm.alloc_register(ValueType::U64);
+                let ub = self.asm.alloc_register(ValueType::U64);
+                let cond = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_to_u64_wrap(ua, a);
+                self.asm.i64_to_u64_wrap(ub, b);
+                self.asm.u64_gt(cond, ua, ub);
+                self.push_flag(cond);
+            }
+            "TRUE" => self.push_reg(self.r_neg_one),
+            "FALSE" => self.push_reg(self.r_zero),
+
+            // --- Memory & cells ---
+            "@" => self.call_void(self.imports.fetch, &[]),
+            "!" => self.call_void(self.imports.store, &[]),
+            "+!" => {
+                // ( n addr -- )  add n to cell at addr
+                let addr = self.pop_reg();
+                let delta = self.pop_reg();
+                self.push_reg(addr);
+                self.call_void(self.imports.fetch, &[]);
+                let cur = self.pop_reg();
+                let next = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_add(next, cur, delta);
+                self.push_reg(next);
+                self.push_reg(addr);
+                self.call_void(self.imports.store, &[]);
+            }
+            "C@" => self.call_void(self.imports.cfetch, &[]),
+            "C!" => self.call_void(self.imports.cstore, &[]),
+            "HERE" => self.call_void(self.imports.here, &[]),
+            "ALLOT" => self.call_void(self.imports.allot, &[]),
+            "," => self.call_void(self.imports.comma, &[]),
+            "CELLS" => {
+                let n = self.pop_reg();
+                let c = self.asm.alloc_register(ValueType::I64);
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.const_i64(c, CELL_BYTES);
+                self.asm.i64_mul(dst, n, c);
+                self.push_reg(dst);
+            }
+            "CELL+" => {
+                let a = self.pop_reg();
+                let c = self.asm.alloc_register(ValueType::I64);
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.const_i64(c, CELL_BYTES);
+                self.asm.i64_add(dst, a, c);
+                self.push_reg(dst);
+            }
+            "CHARS" => { /* 1 byte per char: no-op */ }
+            "CHAR+" => {
+                let a = self.pop_reg();
+                let dst = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_add(dst, a, self.r_one);
+                self.push_reg(dst);
+            }
+            "BL" => self.push_const(32),
+
+            // --- I/O & base ---
+            "." => self.call_void(self.imports.dot, &[]),
+            "U." => self.call_void(self.imports.udot, &[]),
+            ".S" => self.call_void(self.imports.dot_s, &[]),
+            "EMIT" => self.call_void(self.imports.emit, &[]),
+            "CR" => self.call_void(self.imports.cr, &[]),
+            "SPACE" => {
+                self.push_const(32);
+                self.call_void(self.imports.emit, &[]);
+            }
+            "SPACES" => {
+                let n = self.pop_reg();
+                let loop_lbl = self.asm.label();
+                let body_lbl = self.asm.label();
+                let done_lbl = self.asm.label();
+                // Simple loop using data stack counter so SSA registers stay clean
+                self.push_reg(n);
+                self.asm.jmp(loop_lbl);
+                self.place(loop_lbl, range)?;
+                let cur = self.pop_reg();
+                let gt0 = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_gt(gt0, cur, self.r_zero);
+                self.asm.br(gt0, body_lbl, done_lbl);
+                self.place(body_lbl, range)?;
+                self.push_const(32);
+                self.call_void(self.imports.emit, &[]);
+                let dec = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_sub(dec, cur, self.r_one);
+                self.push_reg(dec);
+                self.asm.jmp(loop_lbl);
+                self.place(done_lbl, range)?;
+            }
+            "TYPE" => self.call_void(self.imports.type_str, &[]),
+            "KEY" => self.call_void(self.imports.key, &[]),
+            "DECIMAL" => {
+                let b = self.asm.alloc_register(ValueType::I64);
+                self.asm.const_i64(b, 10);
+                self.call_void(self.imports.set_base, &[b]);
+            }
+            "HEX" => {
+                let b = self.asm.alloc_register(ValueType::I64);
+                self.asm.const_i64(b, 16);
+                self.call_void(self.imports.set_base, &[b]);
+            }
+            "ABORT" => {
+                self.call_void(self.imports.abort, &[]);
+                self.asm.trap(TRAP_ABORT);
+                let after = self.asm.label();
+                self.place(after, range)?;
+            }
+
+            _ => {
+                return Err(CompileError {
+                    message: format!("undefined Forth word '{word}'"),
+                    range: Some(range.clone()),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, lbl: Label, range: &Range<usize>) -> Result<(), CompileError> {
+        self.asm.place(lbl).map_err(|e| CompileError {
+            message: format!("label placement error: {e}"),
+            range: Some(range.clone()),
+        })
+    }
+
+    fn finish(mut self, name: Option<&str>) -> Result<(FuncId, SpanMappings), CompileError> {
+        self.asm.ret(Reg::EFFECT, &[]);
+        let fid = self
+            .builder
+            .push_function_checked(
+                self.asm,
+                FunctionSig {
+                    arg_types: vec![],
+                    ret_types: vec![],
+                },
+            )
+            .map_err(|e| CompileError {
+                message: format!("bytecode build failed: {e}"),
+                range: None,
+            })?;
+        if let Some(n) = name {
+            let _ = self.builder.set_function_name(fid, n);
+        }
+        Ok((fid, self.ranges))
+    }
+}
+
+fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
+    let void_sig = || HostSig {
+        args: vec![],
+        rets: vec![],
+    };
+    let one_i64 = || HostSig {
+        args: vec![ValueType::I64],
+        rets: vec![],
+    };
+    HostImports {
+        push: builder.host_sig_for(SYM_PUSH, one_i64()),
+        pop: builder.host_sig_for(
+            SYM_POP,
+            HostSig {
+                args: vec![],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        dup: builder.host_sig_for(SYM_DUP, void_sig()),
+        qdup: builder.host_sig_for(SYM_QDUP, void_sig()),
+        drop: builder.host_sig_for(SYM_DROP, void_sig()),
+        swap: builder.host_sig_for(SYM_SWAP, void_sig()),
+        over: builder.host_sig_for(SYM_OVER, void_sig()),
+        rot: builder.host_sig_for(SYM_ROT, void_sig()),
+        nip: builder.host_sig_for(SYM_NIP, void_sig()),
+        tuck: builder.host_sig_for(SYM_TUCK, void_sig()),
+        pick: builder.host_sig_for(SYM_PICK, void_sig()),
+        two_dup: builder.host_sig_for(SYM_2DUP, void_sig()),
+        two_drop: builder.host_sig_for(SYM_2DROP, void_sig()),
+        two_swap: builder.host_sig_for(SYM_2SWAP, void_sig()),
+        two_over: builder.host_sig_for(SYM_2OVER, void_sig()),
+        depth: builder.host_sig_for(SYM_DEPTH, void_sig()),
+        to_r: builder.host_sig_for(SYM_TO_R, void_sig()),
+        from_r: builder.host_sig_for(SYM_FROM_R, void_sig()),
+        r_fetch: builder.host_sig_for(SYM_R_FETCH, void_sig()),
+        do_push: builder.host_sig_for(
+            SYM_DO_PUSH,
+            HostSig {
+                args: vec![ValueType::I64, ValueType::I64],
+                rets: vec![],
+            },
+        ),
+        do_step: builder.host_sig_for(
+            SYM_DO_STEP,
+            HostSig {
+                args: vec![ValueType::I64],
+                rets: vec![ValueType::Bool],
+            },
+        ),
+        do_i: builder.host_sig_for(SYM_DO_I, void_sig()),
+        do_j: builder.host_sig_for(SYM_DO_J, void_sig()),
+        do_unloop: builder.host_sig_for(SYM_DO_UNLOOP, void_sig()),
+        fetch: builder.host_sig_for(SYM_FETCH, void_sig()),
+        store: builder.host_sig_for(SYM_STORE, void_sig()),
+        cfetch: builder.host_sig_for(SYM_CFETCH, void_sig()),
+        cstore: builder.host_sig_for(SYM_CSTORE, void_sig()),
+        here: builder.host_sig_for(SYM_HERE, void_sig()),
+        allot: builder.host_sig_for(SYM_ALLOT, void_sig()),
+        comma: builder.host_sig_for(SYM_COMMA, void_sig()),
+        alloc_var: builder.host_sig_for(
+            SYM_ALLOC_VAR,
+            HostSig {
+                args: vec![],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        alloc_str: builder.host_sig_for(
+            SYM_ALLOC_STR,
+            HostSig {
+                args: vec![ValueType::Str],
+                rets: vec![ValueType::I64, ValueType::I64],
+            },
+        ),
+        dot: builder.host_sig_for(SYM_DOT, void_sig()),
+        udot: builder.host_sig_for(SYM_UDOT, void_sig()),
+        dot_s: builder.host_sig_for(SYM_DOT_S, void_sig()),
+        emit: builder.host_sig_for(SYM_EMIT, void_sig()),
+        cr: builder.host_sig_for(SYM_CR, void_sig()),
+        print_str: builder.host_sig_for(
+            SYM_PRINT_STR,
+            HostSig {
+                args: vec![ValueType::Str],
+                rets: vec![],
+            },
+        ),
+        type_str: builder.host_sig_for(SYM_TYPE, void_sig()),
+        key: builder.host_sig_for(SYM_KEY, void_sig()),
+        set_base: builder.host_sig_for(SYM_SET_BASE, one_i64()),
+        abort: builder.host_sig_for(SYM_ABORT, void_sig()),
+    }
+}
+
+/// Compile a parsed `ForthProgram` into verified `execution_tape` bytecode.
+///
+/// Function layout in the resulting tape:
+/// - Each colon definition is pushed first as `FuncId(0..N-1)` in source order,
+///   with Forth's standard sequential visibility (redefining a word shadows
+///   earlier definitions for subsequent words while earlier words keep calling
+///   what was defined before them!).
+/// - The top-level entry point `main` is pushed LAST as `FuncId(N)`, and
+///   executes all top-level `VARIABLE` / `CONSTANT` initializations and
+///   top-level expressions in exact source order.
+pub fn compile_program(
+    name: impl Into<String>,
+    source: impl Into<String>,
+    program: &ForthProgram,
+) -> Result<(CompiledForth, FuncId), CompileError> {
+    let name = name.into();
+    let source = source.into();
+
+    let mut builder = ProgramBuilder::new();
+    builder.set_program_name(&name);
+    let imports = declare_imports(&mut builder);
+
+    let mut dict: HashMap<String, WordEntry> = HashMap::new();
+    let mut next_global: u32 = 0;
+    let mut next_func_index: u32 = 0;
+    let mut all_mappings: Vec<(FuncId, Pc, Range<usize>)> = Vec::new();
+
+    // First compile every colon word in source order while recording top-level
+    // actions (VARIABLE/CONSTANT initializations and Exec nodes) in order,
+    // using the exact dictionary snapshot visible at each top-level point!
+    enum MainStep<'p> {
+        AllocVar { gidx: u32, range: Range<usize> },
+        BindConst { gidx: u32, range: Range<usize> },
+        Exec { node: &'p Node, dict: HashMap<String, WordEntry> },
+    }
+    let mut main_steps: Vec<MainStep<'_>> = Vec::new();
+
+    for item in &program.items {
+        match item {
+            TopItem::ColonDef { name, body, range } => {
+                // Pre-assign FuncId for RECURSE (while NOT putting `name` into `dict`
+                // until AFTER compiling the body — classic Forth: a redefinition like
+                // `: DUP DUP DUP ;` calls the PREVIOUS `DUP`, while `RECURSE` calls itself!).
+                let my_fid = FuncId(next_func_index);
+                next_func_index += 1;
+
+                let mut emitter = FunctionEmitter::new(&mut builder, imports, Some(my_fid));
+                emitter.note_span(range);
+                emitter.emit_nodes(body, &dict)?;
+                let (actual_fid, ranges) = emitter.finish(Some(name))?;
+                debug_assert_eq!(actual_fid, my_fid);
+                for (pc, r) in ranges {
+                    all_mappings.push((actual_fid, pc, r));
+                }
+                dict.insert(name.clone(), WordEntry::Colon(actual_fid));
+            }
+            TopItem::Variable { name, range } => {
+                let gidx = next_global;
+                next_global += 1;
+                dict.insert(name.clone(), WordEntry::Variable(gidx));
+                main_steps.push(MainStep::AllocVar {
+                    gidx,
+                    range: range.clone(),
+                });
+            }
+            TopItem::Constant { name, range } => {
+                let gidx = next_global;
+                next_global += 1;
+                dict.insert(name.clone(), WordEntry::Constant(gidx));
+                main_steps.push(MainStep::BindConst {
+                    gidx,
+                    range: range.clone(),
+                });
+            }
+            TopItem::Exec(node) => {
+                main_steps.push(MainStep::Exec {
+                    node,
+                    dict: dict.clone(),
+                });
+            }
+        }
+    }
+
+    // Emit top-level `main` function
+    let mut main_em = FunctionEmitter::new(&mut builder, imports, None);
+    for step in main_steps {
+        match step {
+            MainStep::AllocVar { gidx, range } => {
+                main_em.note_span(&range);
+                let addr = main_em.asm.alloc_register(ValueType::I64);
+                main_em.asm.host_call(
+                    Reg::EFFECT,
+                    imports.alloc_var,
+                    Reg::EFFECT,
+                    &[],
+                    &[addr],
+                );
+                main_em.asm.global_set(gidx, addr);
+            }
+            MainStep::BindConst { gidx, range } => {
+                main_em.note_span(&range);
+                let val = main_em.pop_reg();
+                main_em.asm.global_set(gidx, val);
+            }
+            MainStep::Exec { node, dict } => {
+                main_em.emit_node(node, &dict)?;
+            }
+        }
+    }
+    let (main_fid, main_ranges) = main_em.finish(Some("main"))?;
+    for (pc, r) in main_ranges {
+        all_mappings.push((main_fid, pc, r));
+    }
+
+    let verified = builder.build_verified().map_err(|e| CompileError {
+        message: format!("execution_tape verification failed: {e}"),
+        range: None,
+    })?;
+    let program_out = verified.program().clone();
+    let mappings = all_mappings
+        .into_iter()
+        .map(|(func, pc, range)| SourceMapping {
+            location: CodeLocation { func, pc },
+            document: SourceId(0),
+            range,
+        })
+        .collect();
+    let source_map = SourceMap::new(
+        &program_out,
+        vec![SourceDocument { name, text: source }],
+        mappings,
+        SourceLimits::default(),
+    )
+    .map_err(|e| CompileError {
+        message: format!("source map error: {e}"),
+        range: None,
+    })?;
+
+    Ok((
+        CompiledForth {
+            program: program_out,
+            verified,
+            source_map,
+        },
+        main_fid,
+    ))
+}

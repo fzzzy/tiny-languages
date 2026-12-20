@@ -1,0 +1,157 @@
+use execution_tape::vm::Trap;
+use tiny_forth::compiler::{TRAP_ABORT, compile_program};
+use tiny_forth::parser::{compiled_grammar, parse_program};
+use tiny_forth::runtime::{ForthHostState, run_compiled, run_source_captured};
+
+#[test]
+fn arithmetic_and_stack_words() {
+    let src = "\
+( Classic stack manipulation and arithmetic )
+3 4 + 2 * .
+10 3 /MOD . .
+-7 ABS 5 MIN 9 MAX .
+1 2 3 ROT . . .
+10 20 OVER NIP . .
+";
+    let (out, stack) = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "14 3 1 9 1 3 2 10 10 ");
+    assert!(stack.is_empty());
+}
+
+#[test]
+fn colon_definitions_recursion_and_redefinition() {
+    let src = "\
+: SQUARE DUP * ;
+: FACT ( n -- n! )
+  DUP 2 < IF DROP 1 EXIT THEN
+  DUP 1- RECURSE * ;
+: DOUBLE DUP + ;
+\\ Redefining DOUBLE calls the earlier DOUBLE inside its body!
+: DOUBLE DOUBLE DOUBLE ;
+7 SQUARE .
+6 FACT .
+5 DOUBLE .
+";
+    let (out, stack) = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "49 720 20 ");
+    assert!(stack.is_empty());
+}
+
+#[test]
+fn if_else_then_and_forth2012_flags() {
+    let src = "\
+: SIGN-LABEL ( n -- )
+  DUP 0< IF
+    DROP .\" neg \"
+  ELSE
+    0= IF .\" zero \" ELSE .\" pos \" THEN
+  THEN ;
+-5 SIGN-LABEL
+0 SIGN-LABEL
+8 SIGN-LABEL
+TRUE . FALSE .
+3 3 = . 3 4 = .
+";
+    let (out, _) = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "neg zero pos -1 0 -1 0 ");
+}
+
+#[test]
+fn begin_until_and_while_repeat_loops() {
+    let src = "\
+: COUNTDOWN ( n -- )
+  BEGIN DUP . 1- DUP 0= UNTIL DROP ;
+: SUM-TO ( n -- sum )
+  0 SWAP
+  BEGIN DUP 0> WHILE
+    DUP ROT + SWAP 1-
+  REPEAT
+  DROP ;
+4 COUNTDOWN
+10 SUM-TO .
+";
+    let (out, stack) = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "4 3 2 1 55 ");
+    assert!(stack.is_empty());
+}
+
+#[test]
+fn do_loop_plus_loop_nested_j_and_leave() {
+    let src = "\
+5 0 DO I . LOOP
+10 0 DO I . 3 +LOOP
+\\ Nested DO loops with I and J
+3 1 DO
+  2 0 DO J 10 * I + . LOOP
+LOOP
+\\ LEAVE exits loop cleanly
+10 0 DO
+  I 3 = IF LEAVE THEN
+  I .
+LOOP
+";
+    let (out, stack) = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "0 1 2 3 4 0 3 6 9 10 11 20 21 0 1 2 ");
+    assert!(stack.is_empty());
+}
+
+#[test]
+fn variables_constants_memory_and_strings() {
+    let src = "\
+42 CONSTANT ANSWER
+VARIABLE COUNTER
+10 COUNTER !
+5 COUNTER +!
+ANSWER .
+COUNTER @ .
+\\ Linear memory with HERE / ALLOT / C! / C@ and S\" / TYPE
+HERE 3 CELLS ALLOT CONSTANT BUF
+111 BUF !
+222 BUF CELL+ !
+BUF @ . BUF CELL+ @ .
+S\" hello forth\" TYPE CR
+CHAR A EMIT BL EMIT [CHAR] Z EMIT
+";
+    let (out, stack) = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "42 15 111 222 hello forth\nA Z");
+    assert!(stack.is_empty());
+}
+
+#[test]
+fn return_stack_hex_and_key_io() {
+    let src = "\
+10 20 >R 30 R@ + R> + + .
+HEX 255 . DECIMAL 255 .
+$FF .
+KEY EMIT KEY EMIT
+";
+    let (out, stack) = run_source_captured(src, *b"OK").unwrap();
+    assert_eq!(out, "80 FF 255 255 OK");
+    assert!(stack.is_empty());
+}
+
+#[test]
+fn abort_traps_and_source_map_binds() {
+    let src = include_str!("../examples/fibonacci.fs");
+    let parsed = parse_program(src).unwrap();
+    let (compiled, _) = compile_program("fibonacci.fs", src, &parsed).unwrap();
+    assert!(compiled.source_map.bind(&compiled.program).is_ok());
+
+    let (out, stack) = run_source_captured(src, []).unwrap();
+    assert_eq!(
+        out,
+        "Fibonacci 0..10:\n0 1 1 2 3 5 8 13 21 34 55 \n10! = 3628800 \n"
+    );
+    assert!(stack.is_empty());
+
+    // ABORT traps cleanly with TRAP_ABORT
+    let bad = parse_program("1 2 ABORT").unwrap();
+    let (c_bad, entry) = compile_program("abort.fs", "1 2 ABORT", &bad).unwrap();
+    let state = ForthHostState::new(std::io::empty(), Vec::<u8>::new());
+    let err = run_compiled(&c_bad, entry, state, Default::default()).unwrap_err();
+    assert!(matches!(err.trap, Trap::TrapCode(TRAP_ABORT)));
+
+    // Grammar validates cleanly
+    let g = compiled_grammar();
+    assert!(g.validate().is_empty());
+}

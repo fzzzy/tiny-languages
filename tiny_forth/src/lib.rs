@@ -1,0 +1,7 @@
+//! Forth-2012 Core subset parsed with `interloko_grammar` (soon `arbeto`)
+//! and compiled directly to verified `execution_tape` bytecode.
+
+pub mod ast;
+pub mod compiler;
+pub mod parser;
+pub mod runtime;
