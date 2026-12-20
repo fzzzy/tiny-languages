@@ -1,4 +1,4 @@
-//! Compiles Tiny BASIC (literal GOTO/GOSUB) directly to verified `execution_tape`
+//! Compiles Tiny BASIC (literal and computed expression GOTO/GOSUB) directly to verified `execution_tape`
 //! bytecode with exact `SourceMap` spans and narrow typed host calls for I/O.
 //!
 //! Architecture:
@@ -37,6 +37,11 @@ pub const SYM_POP_RET: &str = "tb.pop_ret";
 
 /// Trap code raised if `RETURN` executes with an empty GOSUB stack or unknown site.
 pub const TRAP_BAD_RETURN: u32 = 1;
+/// Trap code raised if a computed `GOTO`/`GOSUB` evaluates to a nonexistent line number.
+pub const TRAP_BAD_TARGET: u32 = 2;
+
+/// Reserved VM global slot holding the dynamic target line number for computed GOTO/GOSUB.
+const GLOBAL_DISPATCH_TARGET: u32 = 26;
 
 #[derive(Debug)]
 pub struct CompileError {
@@ -87,6 +92,12 @@ struct Compiler {
     end_label: Label,
     /// Shared `RETURN` dispatch label (emitted once if any `RETURN` or `GOSUB` exists).
     return_label: Label,
+    /// Shared dynamic target dispatch label for computed `GOTO <expr>` / `GOSUB <expr>`.
+    dispatch_label: Label,
+    /// Whether any statement jumped through `dispatch_label`.
+    uses_computed_dispatch: bool,
+    /// Ordered `(line_number, label)` pairs for the computed target dispatch ladder.
+    ordered_lines: Vec<(u16, Label)>,
     /// Each `GOSUB` registers `(return_site_id, resume_label)` for the `RETURN` ladder.
     gosub_returns: Vec<(i32, Label)>,
     /// Recorded `(pc, byte_range)` pairs for building the `SourceMap`.
@@ -162,18 +173,22 @@ impl Compiler {
         asm.const_i32(r_zero, 0);
         asm.const_i32(r_shift16, 16);
 
-        // Initialize all 26 Tiny BASIC variables A..Z (globals 0..26) to 0.
-        for var in 0..26u32 {
+        // Initialize all 26 Tiny BASIC variables A..Z (globals 0..26) plus the
+        // computed GOTO/GOSUB dispatch slot (global 26) to 0.
+        for var in 0..=GLOBAL_DISPATCH_TARGET {
             asm.global_set(var, r_zero);
         }
 
         let mut line_labels = HashMap::new();
+        let mut ordered_lines = Vec::with_capacity(program.lines.len());
         for line in &program.lines {
             let lbl = asm.label_named(&format!("line_{}", line.number));
             line_labels.insert(line.number, lbl);
+            ordered_lines.push((line.number, lbl));
         }
         let end_label = asm.label_named("end");
         let return_label = asm.label_named("return_dispatch");
+        let dispatch_label = asm.label_named("line_dispatch");
 
         Ok(Self {
             builder,
@@ -182,6 +197,9 @@ impl Compiler {
             line_labels,
             end_label,
             return_label,
+            dispatch_label,
+            uses_computed_dispatch: false,
+            ordered_lines,
             gosub_returns: Vec::new(),
             ranges: Vec::new(),
             r_shift16,
@@ -355,24 +373,41 @@ impl Compiler {
                 }
                 Ok(true)
             }
-            Stmt::Goto(target) => {
-                let Some(&lbl) = self.line_labels.get(target) else {
-                    return Err(CompileError {
-                        message: format!("GOTO target line {target} does not exist"),
-                        range: Some(range.clone()),
-                    });
-                };
-                self.note_span(range);
-                self.asm.jmp(lbl);
+            Stmt::Goto(target_expr) => {
+                if let ExprKind::Number(n) = target_expr.kind {
+                    let target = u16::try_from(n).ok();
+                    let Some(lbl) = target.and_then(|t| self.line_labels.get(&t).copied()) else {
+                        return Err(CompileError {
+                            message: format!("GOTO target line {n} does not exist"),
+                            range: Some(range.clone()),
+                        });
+                    };
+                    self.note_span(range);
+                    self.asm.jmp(lbl);
+                } else {
+                    let r_target = self.emit_expr(target_expr);
+                    self.note_span(range);
+                    self.asm.global_set(GLOBAL_DISPATCH_TARGET, r_target);
+                    self.uses_computed_dispatch = true;
+                    self.asm.jmp(self.dispatch_label);
+                }
                 Ok(false)
             }
-            Stmt::Gosub(target) => {
-                let Some(&lbl) = self.line_labels.get(target) else {
-                    return Err(CompileError {
-                        message: format!("GOSUB target line {target} does not exist"),
-                        range: Some(range.clone()),
-                    });
+            Stmt::Gosub(target_expr) => {
+                // Fast-path compile-time check for constant literal targets
+                let direct_lbl = if let ExprKind::Number(n) = target_expr.kind {
+                    let target = u16::try_from(n).ok();
+                    let Some(lbl) = target.and_then(|t| self.line_labels.get(&t).copied()) else {
+                        return Err(CompileError {
+                            message: format!("GOSUB target line {n} does not exist"),
+                            range: Some(range.clone()),
+                        });
+                    };
+                    Some(lbl)
+                } else {
+                    None
                 };
+
                 let site_id =
                     i32::try_from(self.gosub_returns.len() + 1).map_err(|_| CompileError {
                         message: "too many GOSUB sites".into(),
@@ -380,6 +415,14 @@ impl Compiler {
                     })?;
                 let resume_lbl = self.asm.label_named(&format!("gosub_ret_{site_id}"));
                 self.gosub_returns.push((site_id, resume_lbl));
+
+                // Evaluate computed target BEFORE pushing the return site (so if
+                // target evaluation itself traps, e.g. divide by zero, stack stays clean)
+                let computed_reg = if direct_lbl.is_none() {
+                    Some(self.emit_expr(target_expr))
+                } else {
+                    None
+                };
 
                 let r_id = self.asm.alloc_register(ValueType::I32);
                 self.note_span(range);
@@ -391,7 +434,15 @@ impl Compiler {
                     &[r_id],
                     &[],
                 );
-                self.asm.jmp(lbl);
+
+                if let Some(lbl) = direct_lbl {
+                    self.asm.jmp(lbl);
+                } else {
+                    let r_target = computed_reg.expect("computed target register");
+                    self.asm.global_set(GLOBAL_DISPATCH_TARGET, r_target);
+                    self.uses_computed_dispatch = true;
+                    self.asm.jmp(self.dispatch_label);
+                }
 
                 // Resume point after the matching RETURN transfers back here
                 self.asm.place(resume_lbl).map_err(|e| CompileError {
@@ -492,6 +543,34 @@ impl Compiler {
                 })?;
             }
             self.asm.trap(TRAP_BAD_RETURN);
+        }
+
+        // Emit shared computed GOTO/GOSUB target dispatch block
+        self.asm
+            .place(self.dispatch_label)
+            .map_err(|e| CompileError {
+                message: format!("label placement error: {e}"),
+                range: None,
+            })?;
+        if !self.uses_computed_dispatch || self.ordered_lines.is_empty() {
+            self.asm.trap(TRAP_BAD_TARGET);
+        } else {
+            let target_reg = self.asm.alloc_register(ValueType::I32);
+            self.asm.global_get(target_reg, GLOBAL_DISPATCH_TARGET);
+            let lines = self.ordered_lines.clone();
+            for (line_num, target_lbl) in lines {
+                let c_num = self.asm.alloc_register(ValueType::I32);
+                let is_match = self.asm.alloc_register(ValueType::Bool);
+                let next_check = self.asm.label();
+                self.asm.const_i32(c_num, i32::from(line_num));
+                self.asm.i32_eq(is_match, target_reg, c_num);
+                self.asm.br(is_match, target_lbl, next_check);
+                self.asm.place(next_check).map_err(|e| CompileError {
+                    message: format!("label placement error: {e}"),
+                    range: None,
+                })?;
+            }
+            self.asm.trap(TRAP_BAD_TARGET);
         }
 
         // Emit unified END block

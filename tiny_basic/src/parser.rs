@@ -1,5 +1,5 @@
 //! Declarative grammar-driven parser for Dennis Allison's Tiny BASIC
-//! (PCC Vol. 4 No. 1–3 / DDJ Vol. 1 No. 1, with literal GOTO/GOSUB targets),
+//! (PCC Vol. 4 No. 1–3 / DDJ Vol. 1 No. 1, with computed GOTO/GOSUB targets),
 //! powered by `interloko_grammar` (soon to be extracted as `alberto`).
 
 use crate::ast::{BasicProgram, BinOp, Expr, ExprKind, Line, PrintItem, RelOp, Stmt};
@@ -240,7 +240,7 @@ fn lower_statement(node: &RuleNode<'_, '_>) -> Result<Stmt, ParseError> {
         Some("goto") => {
             let goto_stmt = child_by_rule(node, "goto-stmt")
                 .ok_or_else(|| err_at(node.span, "missing GOTO body"))?;
-            let target = parse_line_number_node(
+            let target = lower_expr(
                 child_by_binding(goto_stmt, "target")
                     .ok_or_else(|| err_at(goto_stmt.span, "missing GOTO target"))?,
             )?;
@@ -249,7 +249,7 @@ fn lower_statement(node: &RuleNode<'_, '_>) -> Result<Stmt, ParseError> {
         Some("gosub") => {
             let gosub_stmt = child_by_rule(node, "gosub-stmt")
                 .ok_or_else(|| err_at(node.span, "missing GOSUB body"))?;
-            let target = parse_line_number_node(
+            let target = lower_expr(
                 child_by_binding(gosub_stmt, "target")
                     .ok_or_else(|| err_at(gosub_stmt.span, "missing GOSUB target"))?,
             )?;

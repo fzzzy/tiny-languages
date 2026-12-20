@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--help" | "-h" => {
                 println!(
                     "tiny_basic [--disasm] [FILE.bas]\n\
-                     Compiles Tiny BASIC (Allison 1975/76, literal GOTO/GOSUB) to execution_tape.\n\
+                     Compiles Tiny BASIC (Allison 1975/76, literal & computed GOTO/GOSUB) to execution_tape.\n\
                      With no FILE, opens an interactive Tiny BASIC REPL (LIST, RUN, CLEAR, DISASM, BYE)."
                 );
                 return Ok(());
@@ -66,7 +66,7 @@ fn assemble_source(lines: &BTreeMap<u16, String>) -> String {
 }
 
 fn run_repl() -> Result<(), Box<dyn std::error::Error>> {
-    println!("TINY BASIC ON EXECUTION_TAPE (Allison 1976 / literal GOTO & GOSUB)");
+    println!("TINY BASIC ON EXECUTION_TAPE (Allison 1976 / computed GOTO & GOSUB)");
     println!("Commands: LIST, RUN, CLEAR, DISASM, BYE");
 
     let mut program_lines: BTreeMap<u16, String> = BTreeMap::new();

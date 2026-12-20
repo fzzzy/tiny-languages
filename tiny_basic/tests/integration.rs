@@ -1,5 +1,5 @@
 use execution_tape::vm::Trap;
-use tiny_basic::compiler::{TRAP_BAD_RETURN, compile_program};
+use tiny_basic::compiler::{TRAP_BAD_RETURN, TRAP_BAD_TARGET, compile_program};
 use tiny_basic::parser::parse_program;
 use tiny_basic::runtime::{BasicHostState, run_compiled, run_source_captured};
 
@@ -89,17 +89,53 @@ fn return_without_gosub_traps() {
 }
 
 #[test]
-fn rejects_undefined_goto_and_computed_goto() {
-    // Undefined target caught at compile time
+fn rejects_undefined_literal_goto_at_compile_time() {
     let parsed = parse_program("10 GOTO 999\n").unwrap();
     let err = compile_program("bad.bas", "10 GOTO 999\n", &parsed)
         .err()
         .unwrap();
     assert!(err.message.contains("999"));
 
-    // Computed GOTO rejected by v1 parser (requires literal line number)
-    assert!(parse_program("10 GOTO X + 10\n").is_err());
-    assert!(parse_program("10 GOSUB A * 2\n").is_err());
+    let parsed2 = parse_program("10 GOSUB 888\n").unwrap();
+    let err2 = compile_program("bad2.bas", "10 GOSUB 888\n", &parsed2)
+        .err()
+        .unwrap();
+    assert!(err2.message.contains("888"));
+}
+
+#[test]
+fn computed_goto_and_gosub_dispatch() {
+    let src = "\
+10 LET I = 1
+20 GOSUB 100 * I
+30 LET I = I + 1
+40 IF I <= 3 THEN GOTO 20
+50 LET T = 400
+60 GOTO T + 10
+100 PRINT 'SUB1'
+110 RETURN
+200 PRINT 'SUB2'
+210 RETURN
+300 PRINT 'SUB3'
+310 RETURN
+410 PRINT 'DONE'
+420 END
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "SUB1\nSUB2\nSUB3\nDONE\n");
+}
+
+#[test]
+fn computed_goto_to_missing_line_traps() {
+    let src = "\
+10 LET X = 999
+20 GOTO X
+";
+    let parsed = parse_program(src).unwrap();
+    let compiled = compile_program("bad_dyn.bas", src, &parsed).unwrap();
+    let state = BasicHostState::new(std::io::empty(), Vec::<u8>::new());
+    let err = run_compiled(&compiled, state, Default::default()).unwrap_err();
+    assert!(matches!(err.trap, Trap::TrapCode(TRAP_BAD_TARGET)));
 }
 
 #[test]

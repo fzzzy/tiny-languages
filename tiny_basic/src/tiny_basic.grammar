@@ -19,8 +19,8 @@ rule print-item = string-literal #string | expr #expr
 
 rule if-stmt = kw-if lhs:expr op:relop rhs:expr kw-then then_stmt:statement
 
-rule goto-stmt = kw-goto target:line-number
-rule gosub-stmt = kw-gosub target:line-number
+rule goto-stmt = kw-goto target:expr
+rule gosub-stmt = kw-gosub target:expr
 rule return-stmt = kw-return
 
 rule input-stmt = kw-input var (`,` var)*

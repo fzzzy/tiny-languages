@@ -1,4 +1,4 @@
-//! Tiny BASIC AST (Dennis Allison PCC 1975 / DDJ Vol. 1 No. 1 1976, literal GOTO/GOSUB).
+//! Tiny BASIC AST (Dennis Allison PCC 1975 / DDJ Vol. 1 No. 1 1976, with computed GOTO/GOSUB).
 
 use std::ops::Range;
 
@@ -24,8 +24,8 @@ pub enum Stmt {
         rhs: Expr,
         then_stmt: Box<Stmt>,
     },
-    Goto(u16),
-    Gosub(u16),
+    Goto(Expr),
+    Gosub(Expr),
     Return,
     Input(Vec<u8>), // variable indices 0..26 ('A'..'Z')
     Let {
