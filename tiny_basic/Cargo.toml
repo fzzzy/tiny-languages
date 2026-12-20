@@ -1,0 +1,9 @@
+[package]
+name = "tiny_basic"
+version.workspace = true
+edition.workspace = true
+description = "Tiny BASIC (Allison 1975/1976) compiler and REPL targeting execution_tape"
+
+[dependencies]
+execution_tape.workspace = true
+interloko_grammar.workspace = true

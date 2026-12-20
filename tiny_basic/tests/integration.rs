@@ -1,0 +1,163 @@
+use execution_tape::vm::Trap;
+use tiny_basic::compiler::{TRAP_BAD_RETURN, compile_program};
+use tiny_basic::parser::parse_program;
+use tiny_basic::runtime::{BasicHostState, run_compiled, run_source_captured};
+
+#[test]
+fn print_arithmetic_precedence_and_negation() {
+    let src = "\
+10 PRINT 3 + 2 * 5
+20 PRINT (3 + 2) * 5
+30 PRINT -7 + 10
+40 PRINT 20 / 3
+50 END
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "13\n25\n3\n6\n");
+}
+
+#[test]
+fn sixteen_bit_signed_wraparound() {
+    let src = "\
+10 LET A = 32767
+20 LET A = A + 1
+30 PRINT A
+40 LET B = -32768
+50 LET B = B - 1
+60 PRINT B
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "-32768\n32767\n");
+}
+
+#[test]
+fn goto_if_all_relops_and_loop() {
+    let src = "\
+10 LET S = 0
+20 LET I = 1
+30 IF I > 5 THEN GOTO 70
+40 LET S = S + I
+50 LET I = I + 1
+60 GOTO 30
+70 IF S = 15 THEN PRINT 'SUM=15'
+80 IF S <> 15 THEN PRINT 'BAD'
+90 IF S >< 10 THEN PRINT 'NE_OK'
+100 IF S <= 15 THEN PRINT 'LE_OK'
+110 IF S >= 15 THEN PRINT 'GE_OK'
+120 IF S < 20 THEN PRINT 'LT_OK'
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "SUM=15\nNE_OK\nLE_OK\nGE_OK\nLT_OK\n");
+}
+
+#[test]
+fn nested_gosub_and_return() {
+    let src = "\
+10 LET X = 2
+20 GOSUB 100
+30 PRINT X
+40 END
+100 LET X = X + 3
+110 GOSUB 200
+120 RETURN
+200 LET X = X * 4
+210 RETURN
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "20\n");
+}
+
+#[test]
+fn input_multiple_variables() {
+    let src = "\
+10 INPUT A, B
+20 PRINT A + B
+30 END
+";
+    let out = run_source_captured(src, [17, 25]).unwrap();
+    assert_eq!(out, "42\n");
+}
+
+#[test]
+fn return_without_gosub_traps() {
+    let src = "10 RETURN\n";
+    let parsed = parse_program(src).unwrap();
+    let compiled = compile_program("bad_ret.bas", src, &parsed).unwrap();
+    let state = BasicHostState::new(std::io::empty(), Vec::<u8>::new());
+    let err = run_compiled(&compiled, state, Default::default()).unwrap_err();
+    assert!(matches!(err.trap, Trap::TrapCode(TRAP_BAD_RETURN)));
+}
+
+#[test]
+fn rejects_undefined_goto_and_computed_goto() {
+    // Undefined target caught at compile time
+    let parsed = parse_program("10 GOTO 999\n").unwrap();
+    let err = compile_program("bad.bas", "10 GOTO 999\n", &parsed)
+        .err()
+        .unwrap();
+    assert!(err.message.contains("999"));
+
+    // Computed GOTO rejected by v1 parser (requires literal line number)
+    assert!(parse_program("10 GOTO X + 10\n").is_err());
+    assert!(parse_program("10 GOSUB A * 2\n").is_err());
+}
+
+#[test]
+fn duplicate_lines_overwrite_and_blank_line_deletes() {
+    let src = "\
+20 PRINT 2
+10 PRINT 1
+20 PRINT 20
+10
+";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "20\n");
+}
+
+#[test]
+fn fibonacci_example_runs_and_has_source_map() {
+    let src = include_str!("../examples/fibonacci.bas");
+    let parsed = parse_program(src).unwrap();
+    let compiled = compile_program("fibonacci.bas", src, &parsed).unwrap();
+    assert!(compiled.source_map.bind(&compiled.program).is_ok());
+    let out = run_source_captured(src, []).unwrap();
+    assert!(out.contains("FIBONACCI SEQUENCE"));
+    assert!(out.contains("89"));
+}
+
+#[test]
+fn grammar_parser_edge_cases_and_immediate_statements() {
+    use tiny_basic::ast::{BinOp, ExprKind, PrintItem, Stmt};
+    use tiny_basic::parser::{compiled_grammar, parse_statement};
+
+    // Case-insensitive keywords & implicit LET shorthand
+    let src = "10 a = 7\n20 print 'ok', a + 3\n30 rem ignore everything here\n40 end\n";
+    let out = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "ok            10\n");
+
+    // Immediate statement parsing (used by REPL)
+    let stmt = parse_statement("  print 2 + 3 * 4  ").unwrap();
+    match stmt {
+        Stmt::Print(items) => {
+            assert_eq!(items.len(), 1);
+            match &items[0] {
+                PrintItem::Expr(e) => {
+                    assert!(matches!(e.kind, ExprKind::Binary { op: BinOp::Add, .. }));
+                }
+                _ => panic!("expected expr"),
+            }
+        }
+        _ => panic!("expected print"),
+    }
+
+    // Multi-letter variables and unterminated strings are rejected
+    assert!(parse_program("10 LET AB = 5\n").is_err());
+    assert!(parse_program("10 PrInT 42\n").is_err());
+    assert!(parse_program("10 PRINT \"unterminated\n").is_err());
+
+    // Compiled grammar is inspectable and valid
+    let g = compiled_grammar();
+    assert!(g.effective_rule("statement").is_some());
+    assert!(g.effective_rule("expr").is_some());
+    assert!(g.validate().is_empty());
+}

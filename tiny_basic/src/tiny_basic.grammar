@@ -1,0 +1,79 @@
+grammar tiny_basic
+
+// Horizontal whitespace only: newlines terminate BASIC lines.
+rule hspace raw = [ \t]+
+
+// Single numbered line (or bare line number that deletes a line).
+rule line = number:line-number body:statement?
+
+// Unnumbered statement (also used by the REPL for immediate execution).
+rule statement = rem-stmt #rem | print-stmt #print | if-stmt #if | goto-stmt #goto | gosub-stmt #gosub | return-stmt #return | input-stmt #input | let-stmt #let | end-stmt #end | implicit-let-stmt #implicit_let
+
+// Statements
+rule rem-stmt = kw-rem rem-rest
+rule rem-rest raw = [^\r\n]*
+
+rule print-stmt = kw-print print-list?
+rule print-list = print-item (`,` print-item)*
+rule print-item = string-literal #string | expr #expr
+
+rule if-stmt = kw-if lhs:expr op:relop rhs:expr kw-then then_stmt:statement
+
+rule goto-stmt = kw-goto target:line-number
+rule gosub-stmt = kw-gosub target:line-number
+rule return-stmt = kw-return
+
+rule input-stmt = kw-input var (`,` var)*
+
+rule let-stmt = kw-let var `=` value:expr
+rule implicit-let-stmt = var `=` value:expr
+
+rule end-stmt = kw-end
+
+// Relational operators (longest match first)
+rule relop = `<=` #le | `<>` #ne | `><` #ne_rev | `>=` #ge | `=` #eq | `<` #lt | `>` #gt
+
+// Expressions: direct left recursion for + / - and * / /
+rule expr = lhs:expr `+` rhs:term #add | lhs:expr `-` rhs:term #sub | unary-expr #unary | term #term
+rule unary-expr = `-` value:term #neg | `+` value:term #pos
+rule term = lhs:term `*` rhs:factor #mul | lhs:term `/` rhs:factor #div | factor #factor
+rule factor = `(` inner:expr `)` #paren | number #number | var #var
+
+// Non-raw token wrappers skip leading horizontal trivia while their inner `raw`
+// rules keep characters contiguous (no spaces inside tokens or keywords).
+rule line-number = line-number-raw
+rule line-number-raw raw = [0-9]+
+
+rule number = number-raw
+rule number-raw raw = [0-9]+
+
+rule var = var-raw
+rule var-raw raw = [A-Za-z] ![A-Za-z]
+
+rule string-literal = string-double #double | string-single #single
+rule string-double raw = `"` [^"\r\n]* `"`
+rule string-single raw = `'` [^'\r\n]* `'`
+
+// Uppercase or lowercase keywords with non-letter word boundary
+rule kw-rem = kw-rem-raw
+rule kw-rem-raw raw = (`REM` | `rem`) ![A-Za-z]
+rule kw-print = kw-print-raw
+rule kw-print-raw raw = (`PRINT` | `print`) ![A-Za-z]
+rule kw-if = kw-if-raw
+rule kw-if-raw raw = (`IF` | `if`) ![A-Za-z]
+rule kw-then = kw-then-raw
+rule kw-then-raw raw = (`THEN` | `then`) ![A-Za-z]
+rule kw-goto = kw-goto-raw
+rule kw-goto-raw raw = (`GOTO` | `goto`) ![A-Za-z]
+rule kw-gosub = kw-gosub-raw
+rule kw-gosub-raw raw = (`GOSUB` | `gosub`) ![A-Za-z]
+rule kw-return = kw-return-raw
+rule kw-return-raw raw = (`RETURN` | `return`) ![A-Za-z]
+rule kw-input = kw-input-raw
+rule kw-input-raw raw = (`INPUT` | `input`) ![A-Za-z]
+rule kw-let = kw-let-raw
+rule kw-let-raw raw = (`LET` | `let`) ![A-Za-z]
+rule kw-end = kw-end-raw
+rule kw-end-raw raw = (`END` | `end`) ![A-Za-z]
+
+end
