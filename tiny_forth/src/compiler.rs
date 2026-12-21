@@ -249,8 +249,7 @@ impl<'a> FunctionEmitter<'a> {
     }
 
     fn call_void(&mut self, sym: HostSigId, args: &[Reg]) {
-        self.asm
-            .host_call(Reg::EFFECT, sym, Reg::EFFECT, args, &[]);
+        self.asm.host_call(Reg::EFFECT, sym, Reg::EFFECT, args, &[]);
     }
 
     fn push_reg(&mut self, r: Reg) {
@@ -1095,10 +1094,23 @@ pub fn compile_program(
     // actions (VARIABLE/CONSTANT initializations and Exec nodes) in order,
     // using the exact dictionary snapshot visible at each top-level point!
     enum MainStep<'p> {
-        AllocVar { gidx: u32, range: Range<usize> },
-        BindConst { gidx: u32, range: Range<usize> },
-        BindCreate { gidx: u32, range: Range<usize> },
-        Exec { node: &'p Node, dict: HashMap<String, WordEntry>, base: u32 },
+        AllocVar {
+            gidx: u32,
+            range: Range<usize>,
+        },
+        BindConst {
+            gidx: u32,
+            range: Range<usize>,
+        },
+        BindCreate {
+            gidx: u32,
+            range: Range<usize>,
+        },
+        Exec {
+            node: &'p Node,
+            dict: HashMap<String, WordEntry>,
+            base: u32,
+        },
     }
     let mut main_steps: Vec<MainStep<'_>> = Vec::new();
     let mut compile_base: u32 = 10;
@@ -1109,7 +1121,8 @@ pub fn compile_program(
                 let my_fid = FuncId(next_func_index);
                 next_func_index += 1;
 
-                let mut emitter = FunctionEmitter::new(&mut builder, imports, Some(my_fid), compile_base);
+                let mut emitter =
+                    FunctionEmitter::new(&mut builder, imports, Some(my_fid), compile_base);
                 emitter.note_span(range);
                 emitter.emit_nodes(body, &dict)?;
                 let (actual_fid, ranges) = emitter.finish(Some(name))?;
@@ -1170,13 +1183,9 @@ pub fn compile_program(
             MainStep::AllocVar { gidx, range } => {
                 main_em.note_span(&range);
                 let addr = main_em.asm.alloc_register(ValueType::I64);
-                main_em.asm.host_call(
-                    Reg::EFFECT,
-                    imports.alloc_var,
-                    Reg::EFFECT,
-                    &[],
-                    &[addr],
-                );
+                main_em
+                    .asm
+                    .host_call(Reg::EFFECT, imports.alloc_var, Reg::EFFECT, &[], &[addr]);
                 main_em.asm.global_set(gidx, addr);
             }
             MainStep::BindConst { gidx, range } => {

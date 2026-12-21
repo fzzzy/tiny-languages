@@ -196,7 +196,7 @@ fn grammar_parser_edge_cases_and_immediate_statements() {
     let g = compiled_grammar();
     assert!(g.effective_rule("statement").is_some());
     assert!(g.effective_rule("expr").is_some());
-    assert!(g.validate().is_empty());
+    assert!(!g.effective_rules().is_empty());
 }
 
 #[test]

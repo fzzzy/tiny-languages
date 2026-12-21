@@ -2,12 +2,14 @@
 //! `execution_tape::vm::Vm`.
 
 use crate::compiler::{
-    CELL_BYTES, CompiledForth, SYM_2DROP, SYM_2DUP, SYM_2OVER, SYM_2SWAP, SYM_ABORT, SYM_ALLOC_STR,
-    SYM_ALIGN, SYM_ALLOC_VAR, SYM_ALLOT, SYM_C_COMMA, SYM_CFETCH, SYM_COMMA, SYM_FILL, SYM_FM_DIV_MOD, SYM_M_STAR, SYM_MOVE, SYM_SM_DIV_REM, SYM_STAR_SLASH, SYM_STAR_SLASH_MOD, SYM_UM_DIV_MOD, SYM_UM_STAR, SYM_CR, SYM_CSTORE, SYM_DEPTH, SYM_DO_I,
-    SYM_DO_J, SYM_DO_PUSH, SYM_DO_STEP, SYM_DO_UNLOOP, SYM_DOT, SYM_DOT_S, SYM_DROP, SYM_DUP,
-    SYM_EMIT, SYM_FETCH, SYM_FROM_R, SYM_HERE, SYM_KEY, SYM_NIP, SYM_OVER, SYM_PICK, SYM_POP,
-    SYM_PRINT_STR, SYM_PUSH, SYM_QDUP, SYM_R_FETCH, SYM_ROT, SYM_SET_BASE, SYM_STORE, SYM_SWAP,
-    SYM_TO_R, SYM_TUCK, SYM_TYPE, SYM_UDOT,
+    CELL_BYTES, CompiledForth, SYM_2DROP, SYM_2DUP, SYM_2OVER, SYM_2SWAP, SYM_ABORT, SYM_ALIGN,
+    SYM_ALLOC_STR, SYM_ALLOC_VAR, SYM_ALLOT, SYM_C_COMMA, SYM_CFETCH, SYM_COMMA, SYM_CR,
+    SYM_CSTORE, SYM_DEPTH, SYM_DO_I, SYM_DO_J, SYM_DO_PUSH, SYM_DO_STEP, SYM_DO_UNLOOP, SYM_DOT,
+    SYM_DOT_S, SYM_DROP, SYM_DUP, SYM_EMIT, SYM_FETCH, SYM_FILL, SYM_FM_DIV_MOD, SYM_FROM_R,
+    SYM_HERE, SYM_KEY, SYM_M_STAR, SYM_MOVE, SYM_NIP, SYM_OVER, SYM_PICK, SYM_POP, SYM_PRINT_STR,
+    SYM_PUSH, SYM_QDUP, SYM_R_FETCH, SYM_ROT, SYM_SET_BASE, SYM_SM_DIV_REM, SYM_STAR_SLASH,
+    SYM_STAR_SLASH_MOD, SYM_STORE, SYM_SWAP, SYM_TO_R, SYM_TUCK, SYM_TYPE, SYM_UDOT,
+    SYM_UM_DIV_MOD, SYM_UM_STAR,
 };
 use execution_tape::host::{HostContext, HostError, HostSig, ValueRef};
 use execution_tape::host_binding::HostFunctions;
@@ -760,7 +762,6 @@ fn h_abort<R, W>(
     Ok(0)
 }
 
-
 fn h_c_comma<R, W>(
     s: &mut ForthHostState<R, W>,
     _: &[ValueRef<'_>],
@@ -1009,7 +1010,8 @@ pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
     f.register(SYM_2OVER, void_sig(), h_2over).expect("2over");
     f.register(SYM_DEPTH, void_sig(), h_depth).expect("depth");
     f.register(SYM_TO_R, void_sig(), h_to_r).expect("to_r");
-    f.register(SYM_FROM_R, void_sig(), h_from_r).expect("from_r");
+    f.register(SYM_FROM_R, void_sig(), h_from_r)
+        .expect("from_r");
     f.register(SYM_R_FETCH, void_sig(), h_r_fetch)
         .expect("r_fetch");
     f.register(
@@ -1043,17 +1045,25 @@ pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
     f.register(SYM_HERE, void_sig(), h_here).expect("here");
     f.register(SYM_ALLOT, void_sig(), h_allot).expect("allot");
     f.register(SYM_COMMA, void_sig(), h_comma).expect("comma");
-    f.register(SYM_C_COMMA, void_sig(), h_c_comma).expect("c_comma");
+    f.register(SYM_C_COMMA, void_sig(), h_c_comma)
+        .expect("c_comma");
     f.register(SYM_ALIGN, void_sig(), h_align).expect("align");
     f.register(SYM_FILL, void_sig(), h_fill).expect("fill");
     f.register(SYM_MOVE, void_sig(), h_move).expect("move");
-    f.register(SYM_M_STAR, void_sig(), h_m_star).expect("m_star");
-    f.register(SYM_UM_STAR, void_sig(), h_um_star).expect("um_star");
-    f.register(SYM_FM_DIV_MOD, void_sig(), h_fm_div_mod).expect("fm_div_mod");
-    f.register(SYM_SM_DIV_REM, void_sig(), h_sm_div_rem).expect("sm_div_rem");
-    f.register(SYM_UM_DIV_MOD, void_sig(), h_um_div_mod).expect("um_div_mod");
-    f.register(SYM_STAR_SLASH, void_sig(), h_star_slash).expect("star_slash");
-    f.register(SYM_STAR_SLASH_MOD, void_sig(), h_star_slash_mod).expect("star_slash_mod");
+    f.register(SYM_M_STAR, void_sig(), h_m_star)
+        .expect("m_star");
+    f.register(SYM_UM_STAR, void_sig(), h_um_star)
+        .expect("um_star");
+    f.register(SYM_FM_DIV_MOD, void_sig(), h_fm_div_mod)
+        .expect("fm_div_mod");
+    f.register(SYM_SM_DIV_REM, void_sig(), h_sm_div_rem)
+        .expect("sm_div_rem");
+    f.register(SYM_UM_DIV_MOD, void_sig(), h_um_div_mod)
+        .expect("um_div_mod");
+    f.register(SYM_STAR_SLASH, void_sig(), h_star_slash)
+        .expect("star_slash");
+    f.register(SYM_STAR_SLASH_MOD, void_sig(), h_star_slash_mod)
+        .expect("star_slash_mod");
     f.register(
         SYM_ALLOC_VAR,
         HostSig {
@@ -1103,9 +1113,7 @@ pub fn run_compiled<R: Read + 'static, W: Write + 'static>(
 ) -> Result<Vm<execution_tape::host_binding::BoundHost<ForthHostState<R, W>>>, TrapInfo> {
     let funcs = build_host_functions::<R, W>();
     let verified = Arc::new(compiled.verified.clone());
-    let bindings = funcs
-        .bind(&verified)
-        .expect("Forth host signatures match");
+    let bindings = funcs.bind(&verified).expect("Forth host signatures match");
     let mut vm = Vm::new(bindings.with_state(state), limits);
     let unit = vm.install(verified).expect("install verified Forth unit");
     vm.run(FuncRef::new(unit, entry), &[], TraceMask::NONE, None)?;

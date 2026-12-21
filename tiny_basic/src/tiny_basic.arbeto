@@ -1,7 +1,7 @@
 grammar tiny_basic
 
 // Horizontal whitespace only: newlines terminate BASIC lines.
-rule hspace raw = [ \t]+
+rule trivia raw = [ \t]+
 
 // Single numbered line (or bare line number that deletes a line).
 // Multiple statements per line may be separated by `;` or `:`, with an optional

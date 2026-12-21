@@ -617,10 +617,11 @@ impl Compiler {
                 self.note_span(range);
                 self.asm.global_set(u32::from(*var), r_start);
 
-                let site_id = i32::try_from(self.for_loops.len() + 1).map_err(|_| CompileError {
-                    message: "too many FOR loops".into(),
-                    range: Some(range.clone()),
-                })?;
+                let site_id =
+                    i32::try_from(self.for_loops.len() + 1).map_err(|_| CompileError {
+                        message: "too many FOR loops".into(),
+                        range: Some(range.clone()),
+                    })?;
                 let body_lbl = self.asm.label_named(&format!("for_body_{site_id}"));
                 self.for_loops.push((site_id, body_lbl));
 

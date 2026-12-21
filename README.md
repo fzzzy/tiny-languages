@@ -1,6 +1,6 @@
 # tiny-languages
 
-Four classic tiny programming languages parsed with `interloko_grammar` (soon `arbeto`) and compiled directly to verified `execution_tape` bytecode with `SourceMap` spans and interactive REPLs.
+Four classic tiny programming languages parsed with `arbeto` and compiled directly to verified `execution_tape` bytecode with `SourceMap` spans and interactive REPLs.
 
 ## Languages
 

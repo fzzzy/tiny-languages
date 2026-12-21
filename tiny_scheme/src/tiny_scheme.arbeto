@@ -3,7 +3,7 @@ grammar tiny_scheme
 // R7RS-small trivia: whitespace and `;` line comments.
 rule ws raw = [ \t\r\n]+
 rule comment raw = `;` [^\r\n]*
-rule scheme-trivia raw = ws | comment
+rule trivia raw = ws | comment
 
 rule program = datum*
 

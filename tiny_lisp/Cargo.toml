@@ -2,8 +2,8 @@
 name = "tiny_lisp"
 version.workspace = true
 edition.workspace = true
-description = "McCarthy LISP 1.5 (1960/1962) parsed with interloko_grammar and compiled to execution_tape"
+description = "McCarthy LISP 1.5 (1960/1962) parsed with arbeto and compiled to execution_tape"
 
 [dependencies]
 execution_tape.workspace = true
-interloko_grammar.workspace = true
+arbeto.workspace = true

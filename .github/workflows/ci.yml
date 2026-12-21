@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run all tests and conformance suites
+        run: cargo test --workspace -- --nocapture
+
+      - name: Run language showcase examples
+        run: |
+          cargo run -p tiny_basic -- tiny_basic/examples/fibonacci.bas
+          cargo run -p tiny_forth -- tiny_forth/examples/fibonacci.fs
+          cargo run -p tiny_lisp -- tiny_lisp/examples/metacircular.lisp
+          cargo run -p tiny_lisp -- tiny_lisp/examples/wang_prover.lisp
+          cargo run -p tiny_scheme -- tiny_scheme/examples/sicp_demo.scm

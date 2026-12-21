@@ -201,12 +201,10 @@ fn run_t_assertion(
     let actual_src = format!("{prelude}\n{lhs}\n");
     let expected_src = format!("{prelude}\n{rhs}\n");
 
-    let (_, actual_stack) = run_source_captured(&actual_src, []).unwrap_or_else(|e| {
-        panic!("core.fr:{line_no} [{section}] actual `{lhs}` failed: {e}")
-    });
-    let (_, expected_stack) = run_source_captured(&expected_src, []).unwrap_or_else(|e| {
-        panic!("core.fr:{line_no} [{section}] expected `{rhs}` failed: {e}")
-    });
+    let (_, actual_stack) = run_source_captured(&actual_src, [])
+        .unwrap_or_else(|e| panic!("core.fr:{line_no} [{section}] actual `{lhs}` failed: {e}"));
+    let (_, expected_stack) = run_source_captured(&expected_src, [])
+        .unwrap_or_else(|e| panic!("core.fr:{line_no} [{section}] expected `{rhs}` failed: {e}"));
     assert_eq!(
         actual_stack, expected_stack,
         "core.fr:{line_no} [{section}] mismatch for `T{{ {lhs} -> {rhs} }}T`"

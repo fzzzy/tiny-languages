@@ -3,17 +3,19 @@
 version = 4
 
 [[package]]
-name = "execution_tape"
+name = "arbeto"
 version = "0.1.0"
+source = "git+https://github.com/forest-rs/interloko?rev=e7b80734#e7b8073453066dee7ffffcb6b37b8e0e0ac6ecdc"
 dependencies = [
- "libm",
+ "opinionated",
 ]
 
 [[package]]
-name = "interloko_grammar"
+name = "execution_tape"
 version = "0.1.0"
+source = "git+https://github.com/forest-rs/execution?rev=d1f71f114567c6b2508e57ecb543482a7b903fe5#d1f71f114567c6b2508e57ecb543482a7b903fe5"
 dependencies = [
- "opinionated",
+ "libm",
 ]
 
 [[package]]
@@ -32,30 +34,30 @@ checksum = "8f28582b2c3851418f6fd3c971031723d005562a0010cbd2e00a3530de398166"
 name = "tiny_basic"
 version = "0.1.0"
 dependencies = [
+ "arbeto",
  "execution_tape",
- "interloko_grammar",
 ]
 
 [[package]]
 name = "tiny_forth"
 version = "0.1.0"
 dependencies = [
+ "arbeto",
  "execution_tape",
- "interloko_grammar",
 ]
 
 [[package]]
 name = "tiny_lisp"
 version = "0.1.0"
 dependencies = [
+ "arbeto",
  "execution_tape",
- "interloko_grammar",
 ]
 
 [[package]]
 name = "tiny_scheme"
 version = "0.1.0"
 dependencies = [
+ "arbeto",
  "execution_tape",
- "interloko_grammar",
 ]

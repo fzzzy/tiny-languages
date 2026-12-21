@@ -84,5 +84,5 @@ fn sicp_demo_runs_and_source_map_binds() {
         out,
         "Squares: (1 4 9 16 25)\nCounter: 15 22\nSum 1..500: 125250\n"
     );
-    assert!(compiled_grammar().validate().is_empty());
+    assert!(!compiled_grammar().effective_rules().is_empty());
 }

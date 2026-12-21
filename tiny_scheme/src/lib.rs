@@ -1,4 +1,4 @@
-//! R7RS-small Scheme subset parsed with `interloko_grammar` (soon `arbeto`)
+//! R7RS-small Scheme subset parsed with `arbeto`
 //! and compiled directly to verified `execution_tape` bytecode with proper tail calls.
 
 pub mod ast;

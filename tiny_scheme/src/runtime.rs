@@ -913,7 +913,11 @@ fn h_prim_apply<W: Write>(
                 return Err(HostError::Failed);
             }
             let r = x.wrapping_rem(y);
-            let m = if r != 0 && (r < 0) != (y < 0) { r + y } else { r };
+            let m = if r != 0 && (r < 0) != (y < 0) {
+                r + y
+            } else {
+                r
+            };
             s.alloc(SchemeVal::Int(m))
         }
         P_NUM_EQ | P_LT | P_GT | P_LE | P_GE => {
@@ -983,7 +987,11 @@ fn h_prim_apply<W: Write>(
             let mut best_v = s.as_num(first)?.as_f64();
             for &a in rest {
                 let v = s.as_num(a)?.as_f64();
-                let take = if *pid == P_MIN { v < best_v } else { v > best_v };
+                let take = if *pid == P_MIN {
+                    v < best_v
+                } else {
+                    v > best_v
+                };
                 if take {
                     best = a;
                     best_v = v;
@@ -1053,7 +1061,10 @@ fn h_prim_apply<W: Write>(
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(matches!(s.get(*a)?, SchemeVal::Int(_) | SchemeVal::Float(_)))
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::Int(_) | SchemeVal::Float(_)
+            ))
         }
         P_INT_P => {
             let [a] = argv.as_slice() else {

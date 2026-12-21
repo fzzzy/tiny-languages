@@ -52,11 +52,21 @@ pub enum NodeKind {
         else_body: Vec<Node>,
     },
     /// `BEGIN body UNTIL` (loop while top-of-stack is 0)
-    BeginUntil { body: Vec<Node> },
+    BeginUntil {
+        body: Vec<Node>,
+    },
     /// `BEGIN body AGAIN` (infinite loop until EXIT)
-    BeginAgain { body: Vec<Node> },
+    BeginAgain {
+        body: Vec<Node>,
+    },
     /// `BEGIN cond WHILE body REPEAT`
-    BeginWhileRepeat { cond: Vec<Node>, body: Vec<Node> },
+    BeginWhileRepeat {
+        cond: Vec<Node>,
+        body: Vec<Node>,
+    },
     /// `DO body LOOP` or `DO body +LOOP`
-    DoLoop { body: Vec<Node>, plus: bool },
+    DoLoop {
+        body: Vec<Node>,
+        plus: bool,
+    },
 }

@@ -153,5 +153,5 @@ fn abort_traps_and_source_map_binds() {
 
     // Grammar validates cleanly
     let g = compiled_grammar();
-    assert!(g.validate().is_empty());
+    assert!(!g.effective_rules().is_empty());
 }

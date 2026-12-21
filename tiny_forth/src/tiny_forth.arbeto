@@ -4,7 +4,7 @@ grammar tiny_forth
 rule ws raw = [ \t\r\n]+
 rule line-comment raw = `\` ![^ \t\r\n] [^\r\n]*
 rule paren-comment raw = `(` [ \t\r\n] [^)]* `)`
-rule forth-trivia raw = ws | line-comment | paren-comment
+rule trivia raw = ws | line-comment | paren-comment
 
 // Top-level program: sequence of top-level items (definitions or executable forms).
 rule program = item*

@@ -161,9 +161,7 @@ enum Expr {
     },
 }
 
-fn parse_formals(
-    datum: &Datum,
-) -> Result<(Vec<String>, Option<String>), CompileError> {
+fn parse_formals(datum: &Datum) -> Result<(Vec<String>, Option<String>), CompileError> {
     let mut params = Vec::new();
     let mut cur = datum;
     loop {
@@ -822,7 +820,14 @@ impl ModuleCompiler {
         acc
     }
 
-    fn emit_datum(&mut self, asm: &mut Asm, datum: &Datum, r_nil: Reg, r_false: Reg, r_true: Reg) -> Reg {
+    fn emit_datum(
+        &mut self,
+        asm: &mut Asm,
+        datum: &Datum,
+        r_nil: Reg,
+        r_false: Reg,
+        r_true: Reg,
+    ) -> Reg {
         match &datum.kind {
             DatumKind::Nil => r_nil,
             DatumKind::Bool(false) => r_false,
@@ -939,12 +944,10 @@ impl ModuleCompiler {
                     );
                     return Ok(out);
                 }
-                let ra = self.emit_quasiquote(
-                    asm, ranges, head, r_env, r_nil, r_false, r_true, r_void,
-                )?;
-                let rd = self.emit_quasiquote(
-                    asm, ranges, tail, r_env, r_nil, r_false, r_true, r_void,
-                )?;
+                let ra =
+                    self.emit_quasiquote(asm, ranges, head, r_env, r_nil, r_false, r_true, r_void)?;
+                let rd =
+                    self.emit_quasiquote(asm, ranges, tail, r_env, r_nil, r_false, r_true, r_void)?;
                 let out = asm.alloc_register(ValueType::I64);
                 asm.host_call(
                     Reg::EFFECT,
@@ -1001,7 +1004,16 @@ impl ModuleCompiler {
         );
 
         // Emit body in TAIL position so tail calls return `(true, fn, args)` to the trampoline!
-        self.emit_tail_expr(&mut asm, &mut fn_ranges, body, r_env, r_nil, r_false, r_true, r_void)?;
+        self.emit_tail_expr(
+            &mut asm,
+            &mut fn_ranges,
+            body,
+            r_env,
+            r_nil,
+            r_false,
+            r_true,
+            r_void,
+        )?;
 
         let fid = self
             .builder
@@ -1236,7 +1248,8 @@ impl ModuleCompiler {
                 asm.mov(r_res, r_true);
                 let done_lbl = asm.label();
                 for x in xs {
-                    let v = self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
+                    let v =
+                        self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
                     asm.mov(r_res, v);
                     let is_false = asm.alloc_register(ValueType::Bool);
                     let next_lbl = asm.label();
@@ -1260,7 +1273,8 @@ impl ModuleCompiler {
                 asm.mov(r_res, r_false);
                 let done_lbl = asm.label();
                 for x in xs {
-                    let v = self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
+                    let v =
+                        self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
                     asm.mov(r_res, v);
                     let is_false = asm.alloc_register(ValueType::Bool);
                     let next_lbl = asm.label();

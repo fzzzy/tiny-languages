@@ -376,12 +376,7 @@ impl ModuleCompiler {
     /// resolution happens at `build_verified()`), then calling `apply_fid` from lambdas works
     /// with forward `FuncId`s! Even better: we can count all lambdas in the AST up front in
     /// 5 lines so we know `apply_fid` BEFORE emitting a single instruction!
-    fn emit_apply(
-        &mut self,
-        asm: &mut Asm,
-        fn_val: Reg,
-        args_list: Reg,
-    ) -> Reg {
+    fn emit_apply(&mut self, asm: &mut Asm, fn_val: Reg, args_list: Reg) -> Reg {
         let r_out = asm.alloc_register(ValueType::I64);
         asm.call(
             Reg::EFFECT,
@@ -455,10 +450,26 @@ impl ModuleCompiler {
                             return Ok(self.emit_quoted(asm, args[0], r_nil, r_t));
                         }
                         "COND" => {
-                            return self.emit_cond(asm, ranges, args, r_env, r_nil, r_t, &expr.range);
+                            return self.emit_cond(
+                                asm,
+                                ranges,
+                                args,
+                                r_env,
+                                r_nil,
+                                r_t,
+                                &expr.range,
+                            );
                         }
                         "AND" => {
-                            return self.emit_and(asm, ranges, args, r_env, r_nil, r_t, &expr.range);
+                            return self.emit_and(
+                                asm,
+                                ranges,
+                                args,
+                                r_env,
+                                r_nil,
+                                r_t,
+                                &expr.range,
+                            );
                         }
                         "OR" => {
                             return self.emit_or(asm, ranges, args, r_env, r_nil, r_t, &expr.range);
@@ -573,8 +584,8 @@ impl ModuleCompiler {
                             // Classic LISP 1.5 `(DEFINE ((name (LAMBDA ...)) ...))`
                             if args.len() != 1 {
                                 return Err(CompileError {
-                                    message:
-                                        "DEFINE expects (DEFINE ((name (LAMBDA ...)) ...))".into(),
+                                    message: "DEFINE expects (DEFINE ((name (LAMBDA ...)) ...))"
+                                        .into(),
                                     range: Some(expr.range.clone()),
                                 });
                             }
@@ -655,25 +666,13 @@ impl ModuleCompiler {
                         "CAR" if args.len() == 1 => {
                             let a = self.emit_expr(asm, ranges, args[0], r_env, r_nil, r_t)?;
                             let dst = asm.alloc_register(ValueType::I64);
-                            asm.host_call(
-                                Reg::EFFECT,
-                                self.imports.car,
-                                Reg::EFFECT,
-                                &[a],
-                                &[dst],
-                            );
+                            asm.host_call(Reg::EFFECT, self.imports.car, Reg::EFFECT, &[a], &[dst]);
                             return Ok(dst);
                         }
                         "CDR" if args.len() == 1 => {
                             let a = self.emit_expr(asm, ranges, args[0], r_env, r_nil, r_t)?;
                             let dst = asm.alloc_register(ValueType::I64);
-                            asm.host_call(
-                                Reg::EFFECT,
-                                self.imports.cdr,
-                                Reg::EFFECT,
-                                &[a],
-                                &[dst],
-                            );
+                            asm.host_call(Reg::EFFECT, self.imports.cdr, Reg::EFFECT, &[a], &[dst]);
                             return Ok(dst);
                         }
                         "CONS" if args.len() == 2 => {
@@ -749,23 +748,11 @@ impl ModuleCompiler {
                         }
                         "PRINT" if args.len() == 1 => {
                             let a = self.emit_expr(asm, ranges, args[0], r_env, r_nil, r_t)?;
-                            asm.host_call(
-                                Reg::EFFECT,
-                                self.imports.print,
-                                Reg::EFFECT,
-                                &[a],
-                                &[],
-                            );
+                            asm.host_call(Reg::EFFECT, self.imports.print, Reg::EFFECT, &[a], &[]);
                             return Ok(a);
                         }
                         "TERPRI" if args.is_empty() => {
-                            asm.host_call(
-                                Reg::EFFECT,
-                                self.imports.terpri,
-                                Reg::EFFECT,
-                                &[],
-                                &[],
-                            );
+                            asm.host_call(Reg::EFFECT, self.imports.terpri, Reg::EFFECT, &[], &[]);
                             return Ok(r_nil);
                         }
                         other => {
@@ -1075,9 +1062,7 @@ fn count_lambdas(expr: &SExpr) -> u32 {
     match head {
         "QUOTE" => 0,
         "LAMBDA" => 1 + items.get(2).map_or(0, |b| count_lambdas(b)),
-        "LABEL" => items
-            .get(2)
-            .map_or(0, |lam| count_lambdas(lam)),
+        "LABEL" => items.get(2).map_or(0, |lam| count_lambdas(lam)),
         "DEFUN" => 1 + items.get(3).map_or(0, |b| count_lambdas(b)),
         "DEFINE" => items
             .get(1)

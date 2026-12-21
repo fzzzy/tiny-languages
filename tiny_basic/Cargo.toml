@@ -6,4 +6,4 @@ description = "Tiny BASIC (Allison 1975/1976) compiler and REPL targeting execut
 
 [dependencies]
 execution_tape.workspace = true
-interloko_grammar.workspace = true
+arbeto.workspace = true

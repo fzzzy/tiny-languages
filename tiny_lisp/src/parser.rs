@@ -1,17 +1,13 @@
-//! Declarative LISP 1.5 S-expression parser powered by `interloko_grammar`
-//! (soon to be extracted as `arbeto`).
+//! Declarative LISP 1.5 S-expression parser powered by `arbeto`.
 
 use crate::ast::{SExpr, SExprKind};
-use interloko_grammar::{
-    CompiledGrammar, RuleNode, Span, TriviaPolicy, interpret_region_compiled,
-    parse_grammar_source_full,
-};
+use arbeto::{Grammar, Span, SyntaxNode};
 use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
 
 /// The LISP 1.5 S-expression grammar source, compiled once and cached.
-pub const GRAMMAR_SOURCE: &str = include_str!("tiny_lisp.grammar");
+pub const GRAMMAR_SOURCE: &str = include_str!("tiny_lisp.arbeto");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -31,42 +27,32 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Return the compiled `interloko_grammar` LISP 1.5 grammar.
-pub fn compiled_grammar() -> &'static CompiledGrammar<'static> {
-    static GRAMMAR: OnceLock<CompiledGrammar<'static>> = OnceLock::new();
+/// Return the compiled `arbeto` LISP 1.5 grammar.
+pub fn compiled_grammar() -> &'static Grammar<'static> {
+    static GRAMMAR: OnceLock<Grammar<'static>> = OnceLock::new();
     GRAMMAR.get_or_init(|| {
-        let parsed = parse_grammar_source_full(GRAMMAR_SOURCE);
-        assert!(
-            parsed.diagnostics.is_empty(),
-            "tiny_lisp.grammar has source diagnostics: {:?}",
-            parsed.diagnostics
-        );
-        let compiled = CompiledGrammar::compile_named("tiny_lisp", parsed.rules)
-            .with_trivia_policy(TriviaPolicy::Rule("lisp-trivia"));
-        let validation = compiled.validate();
-        assert!(
-            validation.is_empty(),
-            "tiny_lisp.grammar failed validation: {validation:?}"
-        );
-        compiled
+        Grammar::compile(GRAMMAR_SOURCE)
+            .expect("grammar source should compile and validate cleanly")
     })
 }
 
 /// Parse zero or more top-level S-expressions.
 pub fn parse_program(source: &str) -> Result<Vec<SExpr>, ParseError> {
     let grammar = compiled_grammar();
-    let parsed = interpret_region_compiled(grammar, "program", source, 0)
+    let parsed = grammar
+        .parser()
+        .parse("program", source, 0)
         .map_err(from_grammar_error)?;
     parsed
-        .root
-        .children
-        .iter()
+        .matched()
+        .expect("matched root node")
+        .children()
         .filter(|c| c.is_rule("sexpr"))
         .map(lower_sexpr)
         .collect()
 }
 
-fn from_grammar_error(err: interloko_grammar::ParseError<'_>) -> ParseError {
+fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
     let expected = if err.expected.is_empty() {
         "valid LISP 1.5 S-expression".to_string()
     } else {
@@ -86,41 +72,38 @@ fn err_at(span: Span, msg: impl Into<String>) -> ParseError {
     }
 }
 
-fn child_by_binding<'a, 'g, 's>(
-    node: &'a RuleNode<'g, 's>,
+fn child_by_binding<'t, 'g, 's>(
+    node: SyntaxNode<'t, 'g, 's>,
     binding: &str,
-) -> Option<&'a RuleNode<'g, 's>> {
-    node.children
-        .iter()
-        .find(|child| child.binding_name == Some(binding))
+) -> Option<SyntaxNode<'t, 'g, 's>> {
+    node.child_by_binding(binding)
 }
 
-fn children_by_binding<'a, 'g, 's>(
-    node: &'a RuleNode<'g, 's>,
+fn children_by_binding<'t, 'g, 's>(
+    node: SyntaxNode<'t, 'g, 's>,
     binding: &str,
-) -> Vec<&'a RuleNode<'g, 's>> {
-    node.children
-        .iter()
-        .filter(|child| child.binding_name == Some(binding))
+) -> Vec<SyntaxNode<'t, 'g, 's>> {
+    node.children()
+        .filter(|child| child.element().binding_name == Some(binding))
         .collect()
 }
 
-fn child_by_rule<'a, 'g, 's>(
-    node: &'a RuleNode<'g, 's>,
+fn child_by_rule<'t, 'g, 's>(
+    node: SyntaxNode<'t, 'g, 's>,
     rule: &str,
-) -> Option<&'a RuleNode<'g, 's>> {
-    node.children.iter().find(|child| child.is_rule(rule))
+) -> Option<SyntaxNode<'t, 'g, 's>> {
+    node.children().find(|child| child.is_rule(rule))
 }
 
-fn lower_sexpr(node: &RuleNode<'_, '_>) -> Result<SExpr, ParseError> {
-    let range = node.span.start..node.span.end;
-    match node.alternative_name {
+fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
+    let range = node.span().start..node.span().end;
+    match node.element().alternative_name {
         Some("quote") => {
             let q = child_by_rule(node, "quote-expr")
-                .ok_or_else(|| err_at(node.span, "missing quote-expr"))?;
+                .ok_or_else(|| err_at(node.span(), "missing quote-expr"))?;
             let inner = lower_sexpr(
                 child_by_binding(q, "inner")
-                    .ok_or_else(|| err_at(q.span, "missing quoted expression"))?,
+                    .ok_or_else(|| err_at(q.span(), "missing quoted expression"))?,
             )?;
             let quote_sym = SExpr {
                 kind: SExprKind::Symbol("QUOTE".into()),
@@ -141,8 +124,8 @@ fn lower_sexpr(node: &RuleNode<'_, '_>) -> Result<SExpr, ParseError> {
         }
         Some("list") => {
             let lst = child_by_rule(node, "list-expr")
-                .ok_or_else(|| err_at(node.span, "missing list-expr"))?;
-            match lst.alternative_name {
+                .ok_or_else(|| err_at(node.span(), "missing list-expr"))?;
+            match lst.element().alternative_name {
                 Some("nil") => Ok(SExpr {
                     kind: SExprKind::Nil,
                     range,
@@ -150,7 +133,7 @@ fn lower_sexpr(node: &RuleNode<'_, '_>) -> Result<SExpr, ParseError> {
                 Some("cons") => {
                     let first = lower_sexpr(
                         child_by_binding(lst, "first")
-                            .ok_or_else(|| err_at(lst.span, "missing list head"))?,
+                            .ok_or_else(|| err_at(lst.span(), "missing list head"))?,
                     )?;
                     let mut elems = vec![first];
                     for r in children_by_binding(lst, "rest") {
@@ -159,7 +142,7 @@ fn lower_sexpr(node: &RuleNode<'_, '_>) -> Result<SExpr, ParseError> {
                     let mut acc = if let Some(tail) = child_by_binding(lst, "tail") {
                         lower_sexpr(
                             child_by_binding(tail, "cdr")
-                                .ok_or_else(|| err_at(tail.span, "missing dotted cdr"))?,
+                                .ok_or_else(|| err_at(tail.span(), "missing dotted cdr"))?,
                         )?
                     } else {
                         SExpr {
@@ -177,16 +160,16 @@ fn lower_sexpr(node: &RuleNode<'_, '_>) -> Result<SExpr, ParseError> {
                     acc.range = range;
                     Ok(acc)
                 }
-                _ => Err(err_at(lst.span, "invalid list")),
+                _ => Err(err_at(lst.span(), "invalid list")),
             }
         }
         Some("int") => {
             let il = child_by_rule(node, "int-lit")
-                .ok_or_else(|| err_at(node.span, "missing int-lit"))?;
+                .ok_or_else(|| err_at(node.span(), "missing int-lit"))?;
             let val: i64 = il
-                .text
+                .text()
                 .parse()
-                .map_err(|_| err_at(il.span, format!("integer '{}' out of range", il.text)))?;
+                .map_err(|_| err_at(il.span(), format!("integer '{}' out of range", il.text())))?;
             Ok(SExpr {
                 kind: SExprKind::Int(val),
                 range,
@@ -194,8 +177,8 @@ fn lower_sexpr(node: &RuleNode<'_, '_>) -> Result<SExpr, ParseError> {
         }
         Some("symbol") => {
             let sym = child_by_rule(node, "symbol")
-                .ok_or_else(|| err_at(node.span, "missing symbol"))?;
-            let upper = sym.text.to_ascii_uppercase();
+                .ok_or_else(|| err_at(node.span(), "missing symbol"))?;
+            let upper = sym.text().to_ascii_uppercase();
             if upper == "NIL" {
                 Ok(SExpr {
                     kind: SExprKind::Nil,
@@ -208,6 +191,6 @@ fn lower_sexpr(node: &RuleNode<'_, '_>) -> Result<SExpr, ParseError> {
                 })
             }
         }
-        _ => Err(err_at(node.span, "invalid S-expression")),
+        _ => Err(err_at(node.span(), "invalid S-expression")),
     }
 }

@@ -1,17 +1,13 @@
-//! Declarative Forth-2012 Core parser powered by `interloko_grammar`
-//! (soon to be extracted as `arbeto`).
+//! Declarative Forth-2012 Core parser powered by `arbeto`.
 
 use crate::ast::{ForthProgram, Node, NodeKind, TopItem};
-use interloko_grammar::{
-    CompiledGrammar, RuleNode, Span, TriviaPolicy, interpret_region_compiled,
-    parse_grammar_source_full,
-};
+use arbeto::{Grammar, Span, SyntaxNode};
 use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
 
 /// The Forth-2012 grammar source, compiled once and cached for the process.
-pub const GRAMMAR_SOURCE: &str = include_str!("tiny_forth.grammar");
+pub const GRAMMAR_SOURCE: &str = include_str!("tiny_forth.arbeto");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -31,40 +27,35 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Return the compiled `interloko_grammar` Forth grammar.
-pub fn compiled_grammar() -> &'static CompiledGrammar<'static> {
-    static GRAMMAR: OnceLock<CompiledGrammar<'static>> = OnceLock::new();
+/// Return the compiled `arbeto` Forth grammar.
+pub fn compiled_grammar() -> &'static Grammar<'static> {
+    static GRAMMAR: OnceLock<Grammar<'static>> = OnceLock::new();
     GRAMMAR.get_or_init(|| {
-        let parsed = parse_grammar_source_full(GRAMMAR_SOURCE);
-        assert!(
-            parsed.diagnostics.is_empty(),
-            "tiny_forth.grammar has source diagnostics: {:?}",
-            parsed.diagnostics
-        );
-        let compiled = CompiledGrammar::compile_named("tiny_forth", parsed.rules)
-            .with_trivia_policy(TriviaPolicy::Rule("forth-trivia"));
-        let validation = compiled.validate();
-        assert!(
-            validation.is_empty(),
-            "tiny_forth.grammar failed validation: {validation:?}"
-        );
-        compiled
+        Grammar::compile(GRAMMAR_SOURCE)
+            .expect("grammar source should compile and validate cleanly")
     })
 }
 
 /// Parse a Forth source string into a `ForthProgram`.
 pub fn parse_program(source: &str) -> Result<ForthProgram, ParseError> {
     let grammar = compiled_grammar();
-    let parsed = interpret_region_compiled(grammar, "program", source, 0)
+    let parsed = grammar
+        .parser()
+        .parse("program", source, 0)
         .map_err(from_grammar_error)?;
     let mut items = Vec::new();
-    for item in parsed.root.children.iter().filter(|c| c.is_rule("item")) {
+    for item in parsed
+        .matched()
+        .expect("matched root node")
+        .children()
+        .filter(|c| c.is_rule("item"))
+    {
         items.push(lower_top_item(item)?);
     }
     Ok(ForthProgram { items })
 }
 
-fn from_grammar_error(err: interloko_grammar::ParseError<'_>) -> ParseError {
+fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
     let expected = if err.expected.is_empty() {
         "valid Forth syntax".to_string()
     } else {
@@ -84,30 +75,27 @@ fn err_at(span: Span, msg: impl Into<String>) -> ParseError {
     }
 }
 
-fn child_by_binding<'a, 'g, 's>(
-    node: &'a RuleNode<'g, 's>,
+fn child_by_binding<'t, 'g, 's>(
+    node: SyntaxNode<'t, 'g, 's>,
     binding: &str,
-) -> Option<&'a RuleNode<'g, 's>> {
-    node.children
-        .iter()
-        .find(|child| child.binding_name == Some(binding))
+) -> Option<SyntaxNode<'t, 'g, 's>> {
+    node.child_by_binding(binding)
 }
 
-fn children_by_binding<'a, 'g, 's>(
-    node: &'a RuleNode<'g, 's>,
+fn children_by_binding<'t, 'g, 's>(
+    node: SyntaxNode<'t, 'g, 's>,
     binding: &str,
-) -> Vec<&'a RuleNode<'g, 's>> {
-    node.children
-        .iter()
-        .filter(|child| child.binding_name == Some(binding))
+) -> Vec<SyntaxNode<'t, 'g, 's>> {
+    node.children()
+        .filter(|child| child.element().binding_name == Some(binding))
         .collect()
 }
 
-fn child_by_rule<'a, 'g, 's>(
-    node: &'a RuleNode<'g, 's>,
+fn child_by_rule<'t, 'g, 's>(
+    node: SyntaxNode<'t, 'g, 's>,
     rule: &str,
-) -> Option<&'a RuleNode<'g, 's>> {
-    node.children.iter().find(|child| child.is_rule(rule))
+) -> Option<SyntaxNode<'t, 'g, 's>> {
+    node.children().find(|child| child.is_rule(rule))
 }
 
 /// Normalize Forth word names to uppercase (Forth-2012 Core words are case-insensitive;
@@ -116,68 +104,68 @@ pub(crate) fn normalize_word(name: &str) -> String {
     name.to_ascii_uppercase()
 }
 
-fn lower_top_item(node: &RuleNode<'_, '_>) -> Result<TopItem, ParseError> {
-    match node.alternative_name {
+fn lower_top_item(node: SyntaxNode<'_, '_, '_>) -> Result<TopItem, ParseError> {
+    match node.element().alternative_name {
         Some("colon_def") => {
             let def = child_by_rule(node, "colon-def")
-                .ok_or_else(|| err_at(node.span, "missing colon definition"))?;
+                .ok_or_else(|| err_at(node.span(), "missing colon definition"))?;
             let name_node = child_by_binding(def, "name")
-                .ok_or_else(|| err_at(def.span, "missing word name after ':'"))?;
+                .ok_or_else(|| err_at(def.span(), "missing word name after ':'"))?;
             let body = children_by_binding(def, "body")
                 .into_iter()
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(TopItem::ColonDef {
-                name: normalize_word(name_node.text),
+                name: normalize_word(name_node.text()),
                 body,
-                range: def.span.start..def.span.end,
+                range: def.span().start..def.span().end,
             })
         }
         Some("variable") => {
             let decl = child_by_rule(node, "variable-decl")
-                .ok_or_else(|| err_at(node.span, "missing VARIABLE declaration"))?;
+                .ok_or_else(|| err_at(node.span(), "missing VARIABLE declaration"))?;
             let name_node = child_by_binding(decl, "name")
-                .ok_or_else(|| err_at(decl.span, "missing name after VARIABLE"))?;
+                .ok_or_else(|| err_at(decl.span(), "missing name after VARIABLE"))?;
             Ok(TopItem::Variable {
-                name: normalize_word(name_node.text),
-                range: decl.span.start..decl.span.end,
+                name: normalize_word(name_node.text()),
+                range: decl.span().start..decl.span().end,
             })
         }
         Some("constant") => {
             let decl = child_by_rule(node, "constant-decl")
-                .ok_or_else(|| err_at(node.span, "missing CONSTANT declaration"))?;
+                .ok_or_else(|| err_at(node.span(), "missing CONSTANT declaration"))?;
             let name_node = child_by_binding(decl, "name")
-                .ok_or_else(|| err_at(decl.span, "missing name after CONSTANT"))?;
+                .ok_or_else(|| err_at(decl.span(), "missing name after CONSTANT"))?;
             Ok(TopItem::Constant {
-                name: normalize_word(name_node.text),
-                range: decl.span.start..decl.span.end,
+                name: normalize_word(name_node.text()),
+                range: decl.span().start..decl.span().end,
             })
         }
         Some("create") => {
             let decl = child_by_rule(node, "create-decl")
-                .ok_or_else(|| err_at(node.span, "missing CREATE declaration"))?;
+                .ok_or_else(|| err_at(node.span(), "missing CREATE declaration"))?;
             let name_node = child_by_binding(decl, "name")
-                .ok_or_else(|| err_at(decl.span, "missing name after CREATE"))?;
+                .ok_or_else(|| err_at(decl.span(), "missing name after CREATE"))?;
             Ok(TopItem::Create {
-                name: normalize_word(name_node.text),
-                range: decl.span.start..decl.span.end,
+                name: normalize_word(name_node.text()),
+                range: decl.span().start..decl.span().end,
             })
         }
         Some("body") => {
             let b = child_by_rule(node, "body-item")
-                .ok_or_else(|| err_at(node.span, "missing body item"))?;
+                .ok_or_else(|| err_at(node.span(), "missing body item"))?;
             Ok(TopItem::Exec(lower_body_item(b)?))
         }
-        _ => Err(err_at(node.span, "invalid top-level Forth item")),
+        _ => Err(err_at(node.span(), "invalid top-level Forth item")),
     }
 }
 
-fn lower_body_item(node: &RuleNode<'_, '_>) -> Result<Node, ParseError> {
-    let range = node.span.start..node.span.end;
-    let kind = match node.alternative_name {
+fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
+    let range = node.span().start..node.span().end;
+    let kind = match node.element().alternative_name {
         Some("if") => {
             let blk = child_by_rule(node, "if-block")
-                .ok_or_else(|| err_at(node.span, "missing IF block"))?;
+                .ok_or_else(|| err_at(node.span(), "missing IF block"))?;
             let then_body = children_by_binding(blk, "then_body")
                 .into_iter()
                 .map(lower_body_item)
@@ -197,14 +185,14 @@ fn lower_body_item(node: &RuleNode<'_, '_>) -> Result<Node, ParseError> {
         }
         Some("begin") => {
             let blk = child_by_rule(node, "begin-block")
-                .ok_or_else(|| err_at(node.span, "missing BEGIN block"))?;
+                .ok_or_else(|| err_at(node.span(), "missing BEGIN block"))?;
             let head = children_by_binding(blk, "head")
                 .into_iter()
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
             let tail = child_by_binding(blk, "tail")
-                .ok_or_else(|| err_at(blk.span, "missing UNTIL / AGAIN / WHILE..REPEAT"))?;
-            match tail.alternative_name {
+                .ok_or_else(|| err_at(blk.span(), "missing UNTIL / AGAIN / WHILE..REPEAT"))?;
+            match tail.element().alternative_name {
                 Some("until") => NodeKind::BeginUntil { body: head },
                 Some("again") => NodeKind::BeginAgain { body: head },
                 Some("while_repeat") => {
@@ -214,56 +202,56 @@ fn lower_body_item(node: &RuleNode<'_, '_>) -> Result<Node, ParseError> {
                         .collect::<Result<Vec<_>, _>>()?;
                     NodeKind::BeginWhileRepeat { cond: head, body }
                 }
-                _ => return Err(err_at(tail.span, "invalid BEGIN loop terminator")),
+                _ => return Err(err_at(tail.span(), "invalid BEGIN loop terminator")),
             }
         }
         Some("do") => {
             let blk = child_by_rule(node, "do-block")
-                .ok_or_else(|| err_at(node.span, "missing DO block"))?;
+                .ok_or_else(|| err_at(node.span(), "missing DO block"))?;
             let body = children_by_binding(blk, "body")
                 .into_iter()
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
             let end_kw = child_by_binding(blk, "end_kw")
-                .ok_or_else(|| err_at(blk.span, "missing LOOP or +LOOP"))?;
-            let plus = end_kw.alternative_name == Some("plus_loop");
+                .ok_or_else(|| err_at(blk.span(), "missing LOOP or +LOOP"))?;
+            let plus = end_kw.element().alternative_name == Some("plus_loop");
             NodeKind::DoLoop { body, plus }
         }
         Some("dot_quote") => {
             let dq = child_by_rule(node, "dot-quote")
-                .ok_or_else(|| err_at(node.span, "missing .\" string"))?;
+                .ok_or_else(|| err_at(node.span(), "missing .\" string"))?;
             // Strip opening `." ` (3 bytes) and closing `"` (1 byte)
-            let raw = dq.text;
+            let raw = dq.text();
             let text = &raw[3..raw.len() - 1];
             NodeKind::DotQuote(text.to_string())
         }
         Some("s_quote") => {
             let sq = child_by_rule(node, "s-quote")
-                .ok_or_else(|| err_at(node.span, "missing S\" string"))?;
+                .ok_or_else(|| err_at(node.span(), "missing S\" string"))?;
             // Strip opening `S" ` (3 bytes) and closing `"` (1 byte)
-            let raw = sq.text;
+            let raw = sq.text();
             let text = &raw[3..raw.len() - 1];
             NodeKind::SQuote(text.to_string())
         }
         Some("char_lit") => {
             let cl = child_by_rule(node, "char-lit")
-                .ok_or_else(|| err_at(node.span, "missing CHAR literal"))?;
+                .ok_or_else(|| err_at(node.span(), "missing CHAR literal"))?;
             let ch_node = child_by_binding(cl, "ch")
-                .ok_or_else(|| err_at(cl.span, "missing character after CHAR"))?;
+                .ok_or_else(|| err_at(cl.span(), "missing character after CHAR"))?;
             let ch = ch_node
-                .text
+                .text()
                 .chars()
                 .next()
-                .ok_or_else(|| err_at(ch_node.span, "empty CHAR literal"))?;
+                .ok_or_else(|| err_at(ch_node.span(), "empty CHAR literal"))?;
             NodeKind::Number(i64::from(ch as u32))
         }
 
         Some("word") => {
             let wc = child_by_rule(node, "word-call")
-                .ok_or_else(|| err_at(node.span, "missing word"))?;
-            NodeKind::Word(normalize_word(wc.text))
+                .ok_or_else(|| err_at(node.span(), "missing word"))?;
+            NodeKind::Word(normalize_word(wc.text()))
         }
-        _ => return Err(err_at(node.span, "invalid Forth token")),
+        _ => return Err(err_at(node.span(), "invalid Forth token")),
     };
     Ok(Node { kind, range })
 }

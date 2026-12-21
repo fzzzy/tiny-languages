@@ -12,5 +12,5 @@ edition = "2024"
 version = "0.1.0"
 
 [workspace.dependencies]
-execution_tape = { path = "../../srcfork/execution/execution_tape", features = ["std"] }
-interloko_grammar = { path = "../../srcfork/interloko/crates/interloko_grammar" }
+execution_tape = { git = "https://github.com/forest-rs/execution", rev = "d1f71f114567c6b2508e57ecb543482a7b903fe5", features = ["std"] }
+arbeto = { git = "https://github.com/forest-rs/interloko", rev = "e7b80734" }
