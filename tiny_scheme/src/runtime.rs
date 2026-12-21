@@ -108,6 +108,36 @@ const P_STR_TO_SYM: i64 = 66;
 const P_DISPLAY: i64 = 67;
 const P_WRITE: i64 = 68;
 const P_NEWLINE: i64 = 69;
+const P_BOOL_EQ: i64 = 70;
+const P_SYM_EQ: i64 = 71;
+const P_STR_EQ: i64 = 72;
+const P_STR_CI_EQ: i64 = 73;
+const P_MEMQ: i64 = 74;
+const P_MEMV: i64 = 75;
+const P_ASSQ: i64 = 76;
+const P_ASSV: i64 = 77;
+const P_MAKE_LIST: i64 = 78;
+const P_LIST_SET: i64 = 79;
+const P_LIST_COPY: i64 = 80;
+const P_EXACT_P: i64 = 81;
+const P_INEXACT_P: i64 = 82;
+const P_EXACT: i64 = 83;
+const P_INEXACT: i64 = 84;
+const P_FLOOR: i64 = 85;
+const P_CEILING: i64 = 86;
+const P_TRUNCATE: i64 = 87;
+const P_ROUND: i64 = 88;
+const P_SQRT: i64 = 89;
+const P_EXPT: i64 = 90;
+const P_GCD: i64 = 91;
+const P_LCM: i64 = 92;
+const P_VEC_COPY: i64 = 93;
+const P_VEC_COPY_BANG: i64 = 94;
+const P_VEC_FILL: i64 = 95;
+const P_VEC_APPEND: i64 = 96;
+const P_VALUES: i64 = 97;
+const P_STRING_COPY: i64 = 98;
+const P_SUBSTRING: i64 = 99;
 
 const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("+", P_ADD),
@@ -179,6 +209,36 @@ const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("display", P_DISPLAY),
     ("write", P_WRITE),
     ("newline", P_NEWLINE),
+    ("boolean=?", P_BOOL_EQ),
+    ("symbol=?", P_SYM_EQ),
+    ("string=?", P_STR_EQ),
+    ("string-ci=?", P_STR_CI_EQ),
+    ("memq", P_MEMQ),
+    ("memv", P_MEMV),
+    ("assq", P_ASSQ),
+    ("assv", P_ASSV),
+    ("make-list", P_MAKE_LIST),
+    ("list-set!", P_LIST_SET),
+    ("list-copy", P_LIST_COPY),
+    ("exact?", P_EXACT_P),
+    ("inexact?", P_INEXACT_P),
+    ("exact", P_EXACT),
+    ("inexact", P_INEXACT),
+    ("floor", P_FLOOR),
+    ("ceiling", P_CEILING),
+    ("truncate", P_TRUNCATE),
+    ("round", P_ROUND),
+    ("sqrt", P_SQRT),
+    ("expt", P_EXPT),
+    ("gcd", P_GCD),
+    ("lcm", P_LCM),
+    ("vector-copy", P_VEC_COPY),
+    ("vector-copy!", P_VEC_COPY_BANG),
+    ("vector-fill!", P_VEC_FILL),
+    ("vector-append", P_VEC_APPEND),
+    ("values", P_VALUES),
+    ("string-copy", P_STRING_COPY),
+    ("substring", P_SUBSTRING),
 ];
 
 /// Mutable heap, lexical environment arena, and output stream for a Scheme run.
@@ -959,7 +1019,35 @@ fn h_prim_apply<W: Write>(
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(s.unpack_list(*a).is_ok())
+            let mut slow = *a;
+            let mut fast = *a;
+            let mut is_list = false;
+            loop {
+                match s.get(fast)? {
+                    SchemeVal::Nil => {
+                        is_list = true;
+                        break;
+                    }
+                    SchemeVal::Pair(_, d1) => match s.get(*d1)? {
+                        SchemeVal::Nil => {
+                            is_list = true;
+                            break;
+                        }
+                        SchemeVal::Pair(_, d2) => {
+                            fast = *d2;
+                            if let SchemeVal::Pair(_, sd) = s.get(slow)? {
+                                slow = *sd;
+                            }
+                            if slow == fast {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    },
+                    _ => break,
+                }
+            }
+            bval(is_list)
         }
         P_NUM_P | P_REAL_P => {
             let [a] = argv.as_slice() else {
@@ -1226,14 +1314,28 @@ fn h_prim_apply<W: Write>(
             VAL_VOID
         }
         P_VEC_TO_LIST => {
-            let [v] = argv.as_slice() else {
+            if argv.is_empty() || argv.len() > 3 {
+                return Err(HostError::Failed);
+            }
+            let SchemeVal::Vector(elems) = s.get(argv[0])? else {
                 return Err(HostError::Failed);
             };
-            let SchemeVal::Vector(elems) = s.get(*v)? else {
-                return Err(HostError::Failed);
+            let len = elems.len();
+            let start = if argv.len() >= 2 {
+                s.as_int(argv[1])? as usize
+            } else {
+                0
             };
-            let cloned = elems.clone();
-            s.pack_list(&cloned, VAL_NIL)
+            let end = if argv.len() == 3 {
+                s.as_int(argv[2])? as usize
+            } else {
+                len
+            };
+            if start > end || end > len {
+                return Err(HostError::Failed);
+            }
+            let slice = elems[start..end].to_vec();
+            s.pack_list(&slice, VAL_NIL)
         }
         P_LIST_TO_VEC => {
             let [lst] = argv.as_slice() else {
@@ -1332,6 +1434,393 @@ fn h_prim_apply<W: Write>(
             s.writer.write_all(b"\n").map_err(|_| HostError::Failed)?;
             let _ = s.writer.flush();
             VAL_VOID
+        }
+        P_BOOL_EQ => {
+            if argv.len() < 2 {
+                return Err(HostError::Failed);
+            }
+            let SchemeVal::Bool(first) = *s.get(argv[0])? else {
+                return Err(HostError::Failed);
+            };
+            let mut ok = true;
+            for &a in &argv[1..] {
+                let SchemeVal::Bool(b) = *s.get(a)? else {
+                    return Err(HostError::Failed);
+                };
+                if b != first {
+                    ok = false;
+                }
+            }
+            bval(ok)
+        }
+        P_SYM_EQ => {
+            if argv.len() < 2 {
+                return Err(HostError::Failed);
+            }
+            let SchemeVal::Symbol(_) = s.get(argv[0])? else {
+                return Err(HostError::Failed);
+            };
+            let first = argv[0];
+            let mut ok = true;
+            for &a in &argv[1..] {
+                let SchemeVal::Symbol(_) = s.get(a)? else {
+                    return Err(HostError::Failed);
+                };
+                if a != first {
+                    ok = false;
+                }
+            }
+            bval(ok)
+        }
+        P_STR_EQ | P_STR_CI_EQ => {
+            if argv.len() < 2 {
+                return Err(HostError::Failed);
+            }
+            let SchemeVal::Str(first) = s.get(argv[0])? else {
+                return Err(HostError::Failed);
+            };
+            let first = first.clone();
+            let mut ok = true;
+            for &a in &argv[1..] {
+                let SchemeVal::Str(other) = s.get(a)? else {
+                    return Err(HostError::Failed);
+                };
+                let eq = if *pid == P_STR_EQ {
+                    first == *other
+                } else {
+                    first.eq_ignore_ascii_case(other)
+                };
+                if !eq {
+                    ok = false;
+                }
+            }
+            bval(ok)
+        }
+        P_MEMQ | P_MEMV => {
+            let [key, lst] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let mut cur = *lst;
+            let mut found = VAL_FALSE;
+            loop {
+                match s.get(cur)? {
+                    SchemeVal::Nil => break,
+                    SchemeVal::Pair(a, d) => {
+                        if s.eqv(*key, *a) {
+                            found = cur;
+                            break;
+                        }
+                        cur = *d;
+                    }
+                    _ => return Err(HostError::Failed),
+                }
+            }
+            found
+        }
+        P_ASSQ | P_ASSV => {
+            let [key, alist] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let pairs = s.unpack_list(*alist)?;
+            let mut found = VAL_FALSE;
+            for p in pairs {
+                let k = s.car_of(p)?;
+                if s.eqv(*key, k) {
+                    found = p;
+                    break;
+                }
+            }
+            found
+        }
+        P_MAKE_LIST => {
+            let k = s.as_int(*argv.first().ok_or(HostError::Failed)?)?;
+            if k < 0 {
+                return Err(HostError::Failed);
+            }
+            let fill = argv.get(1).copied().unwrap_or(VAL_FALSE);
+            let items = vec![fill; k as usize];
+            s.pack_list(&items, VAL_NIL)
+        }
+        P_LIST_SET => {
+            let [lst, k, val] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let idx = s.as_int(*k)?;
+            if idx < 0 {
+                return Err(HostError::Failed);
+            }
+            let mut cur = *lst;
+            for _ in 0..idx {
+                cur = s.cdr_of(cur)?;
+            }
+            match s.heap.get_mut(cur as usize) {
+                Some(SchemeVal::Pair(car, _)) => {
+                    *car = *val;
+                    VAL_VOID
+                }
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_LIST_COPY => {
+            let [obj] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let mut elems = Vec::new();
+            let mut cur = *obj;
+            let tail = loop {
+                match s.get(cur)? {
+                    SchemeVal::Pair(a, d) => {
+                        elems.push(*a);
+                        cur = *d;
+                    }
+                    _ => break cur,
+                }
+            };
+            if elems.is_empty() {
+                *obj
+            } else {
+                s.pack_list(&elems, tail)
+            }
+        }
+        P_EXACT_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(s.get(*a)?, SchemeVal::Int(_)))
+        }
+        P_INEXACT_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(s.get(*a)?, SchemeVal::Float(_)))
+        }
+        P_EXACT => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match s.as_num(*a)? {
+                Num::Int(n) => s.alloc(SchemeVal::Int(n)),
+                Num::Float(f) => s.alloc(SchemeVal::Int(f.round() as i64)),
+            }
+        }
+        P_INEXACT => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            s.alloc(SchemeVal::Float(s.as_num(*a)?.as_f64()))
+        }
+        P_FLOOR | P_CEILING | P_TRUNCATE | P_ROUND => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match s.as_num(*a)? {
+                Num::Int(n) => s.alloc(SchemeVal::Int(n)),
+                Num::Float(f) => {
+                    let v = match *pid {
+                        P_FLOOR => f.floor(),
+                        P_CEILING => f.ceil(),
+                        P_TRUNCATE => f.trunc(),
+                        P_ROUND => f.round_ties_even(),
+                        _ => unreachable!(),
+                    };
+                    s.alloc(SchemeVal::Float(v))
+                }
+            }
+        }
+        P_SQRT => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match s.as_num(*a)? {
+                Num::Int(n) if n >= 0 => {
+                    let r = (n as f64).sqrt();
+                    let ri = r as i64;
+                    if ri * ri == n {
+                        s.alloc(SchemeVal::Int(ri))
+                    } else {
+                        s.alloc(SchemeVal::Float(r))
+                    }
+                }
+                other => s.alloc(SchemeVal::Float(other.as_f64().sqrt())),
+            }
+        }
+        P_EXPT => {
+            let [a, b] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match (s.as_num(*a)?, s.as_num(*b)?) {
+                (Num::Int(base), Num::Int(exp)) if exp >= 0 => {
+                    s.alloc(SchemeVal::Int(base.wrapping_pow(exp as u32)))
+                }
+                (x, y) => s.alloc(SchemeVal::Float(x.as_f64().powf(y.as_f64()))),
+            }
+        }
+        P_GCD => {
+            fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+                a = a.abs();
+                b = b.abs();
+                while b != 0 {
+                    let t = a % b;
+                    a = b;
+                    b = t;
+                }
+                a
+            }
+            let mut acc = 0i64;
+            for a in argv {
+                acc = gcd_i64(acc, s.as_int(a)?);
+            }
+            s.alloc(SchemeVal::Int(acc))
+        }
+        P_LCM => {
+            fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+                a = a.abs();
+                b = b.abs();
+                while b != 0 {
+                    let t = a % b;
+                    a = b;
+                    b = t;
+                }
+                a
+            }
+            let mut acc = 1i64;
+            for a in argv {
+                let v = s.as_int(a)?.abs();
+                if acc == 0 || v == 0 {
+                    acc = 0;
+                } else {
+                    acc = (acc / gcd_i64(acc, v)).wrapping_mul(v);
+                }
+            }
+            s.alloc(SchemeVal::Int(acc))
+        }
+        P_VEC_COPY => {
+            if argv.is_empty() || argv.len() > 3 {
+                return Err(HostError::Failed);
+            }
+            let SchemeVal::Vector(elems) = s.get(argv[0])? else {
+                return Err(HostError::Failed);
+            };
+            let len = elems.len();
+            let start = if argv.len() >= 2 {
+                s.as_int(argv[1])? as usize
+            } else {
+                0
+            };
+            let end = if argv.len() == 3 {
+                s.as_int(argv[2])? as usize
+            } else {
+                len
+            };
+            if start > end || end > len {
+                return Err(HostError::Failed);
+            }
+            let copied = elems[start..end].to_vec();
+            s.alloc(SchemeVal::Vector(copied))
+        }
+        P_VEC_COPY_BANG => {
+            // (vector-copy! to at from [start [end]])
+            if argv.len() < 3 || argv.len() > 5 {
+                return Err(HostError::Failed);
+            }
+            let to_h = argv[0];
+            let at = s.as_int(argv[1])? as usize;
+            let from_h = argv[2];
+            let src_elems = match s.get(from_h)? {
+                SchemeVal::Vector(v) => v.clone(),
+                _ => return Err(HostError::Failed),
+            };
+            let start = if argv.len() >= 4 {
+                s.as_int(argv[3])? as usize
+            } else {
+                0
+            };
+            let end = if argv.len() == 5 {
+                s.as_int(argv[4])? as usize
+            } else {
+                src_elems.len()
+            };
+            if start > end || end > src_elems.len() {
+                return Err(HostError::Failed);
+            }
+            let count = end - start;
+            let Some(SchemeVal::Vector(dst_elems)) = s.heap.get_mut(to_h as usize) else {
+                return Err(HostError::Failed);
+            };
+            if at + count > dst_elems.len() {
+                return Err(HostError::Failed);
+            }
+            dst_elems[at..at + count].copy_from_slice(&src_elems[start..end]);
+            VAL_VOID
+        }
+        P_VEC_FILL => {
+            // (vector-fill! vec fill [start [end]])
+            if argv.len() < 2 || argv.len() > 4 {
+                return Err(HostError::Failed);
+            }
+            let v_h = argv[0];
+            let fill = argv[1];
+            let start = if argv.len() >= 3 {
+                Some(s.as_int(argv[2])? as usize)
+            } else {
+                None
+            };
+            let end = if argv.len() == 4 {
+                Some(s.as_int(argv[3])? as usize)
+            } else {
+                None
+            };
+            let Some(SchemeVal::Vector(elems)) = s.heap.get_mut(v_h as usize) else {
+                return Err(HostError::Failed);
+            };
+            let s_idx = start.unwrap_or(0);
+            let e_idx = end.unwrap_or(elems.len());
+            if s_idx > e_idx || e_idx > elems.len() {
+                return Err(HostError::Failed);
+            }
+            elems[s_idx..e_idx].fill(fill);
+            VAL_VOID
+        }
+        P_VEC_APPEND => {
+            let mut out_vec = Vec::new();
+            for a in argv {
+                let SchemeVal::Vector(elems) = s.get(a)? else {
+                    return Err(HostError::Failed);
+                };
+                out_vec.extend_from_slice(elems);
+            }
+            s.alloc(SchemeVal::Vector(out_vec))
+        }
+        P_VALUES => {
+            // Single-value fast path for `(values x)`
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            *a
+        }
+        P_STRING_COPY | P_SUBSTRING => {
+            if argv.is_empty() || argv.len() > 3 {
+                return Err(HostError::Failed);
+            }
+            let SchemeVal::Str(txt) = s.get(argv[0])? else {
+                return Err(HostError::Failed);
+            };
+            let chars: Vec<char> = txt.chars().collect();
+            let start = if argv.len() >= 2 {
+                s.as_int(argv[1])? as usize
+            } else {
+                0
+            };
+            let end = if argv.len() == 3 {
+                s.as_int(argv[2])? as usize
+            } else {
+                chars.len()
+            };
+            if start > end || end > chars.len() {
+                return Err(HostError::Failed);
+            }
+            let sub: String = chars[start..end].iter().collect();
+            s.alloc(SchemeVal::Str(sub))
         }
         _ => return Err(HostError::Failed),
     };

@@ -340,6 +340,33 @@ fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
                                 // `(cond (test) ...)` returns `test` if truthy
                                 let t = desugar(parts[0])?;
                                 acc = Expr::Or(vec![t, acc], clause.range.clone());
+                            } else if parts.len() == 3 && parts[1].as_symbol() == Some("=>") {
+                                // `(cond (test => proc) ...)` binds test once and passes to proc if truthy
+                                let tmp = "__cond_val".to_string();
+                                let test_expr = desugar(parts[0])?;
+                                let proc_expr = desugar(parts[2])?;
+                                let r = clause.range.clone();
+                                let body = Expr::If {
+                                    test: Box::new(Expr::Var(tmp.clone(), r.clone())),
+                                    then_br: Box::new(Expr::Call {
+                                        callee: Box::new(proc_expr),
+                                        args: vec![Expr::Var(tmp.clone(), r.clone())],
+                                        range: r.clone(),
+                                    }),
+                                    else_br: Box::new(acc),
+                                    range: r.clone(),
+                                };
+                                acc = Expr::Call {
+                                    callee: Box::new(Expr::Lambda {
+                                        name: None,
+                                        params: vec![tmp],
+                                        rest_param: None,
+                                        body: Box::new(body),
+                                        range: r.clone(),
+                                    }),
+                                    args: vec![test_expr],
+                                    range: r,
+                                };
                             } else {
                                 let test = Box::new(desugar(parts[0])?);
                                 let then_br = Box::new(desugar_body(&parts[1..], &clause.range)?);
@@ -352,6 +379,76 @@ fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
                             }
                         }
                         return Ok(acc);
+                    }
+                    "case" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "case expects key and clauses".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let key_expr = desugar(args[0])?;
+                        let key_sym = "__case_key".to_string();
+                        let mut acc = Expr::Const(
+                            Datum {
+                                kind: DatumKind::Bool(false),
+                                range: range.clone(),
+                            },
+                            range.clone(),
+                        );
+                        for clause in args[1..].iter().rev() {
+                            let Some(parts) = clause.as_list() else {
+                                return Err(CompileError {
+                                    message: "case clause must be a list".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            };
+                            if parts.len() < 2 {
+                                return Err(CompileError {
+                                    message: "case clause needs datums and body".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            }
+                            let cr = clause.range.clone();
+                            let body = if parts.len() == 3 && parts[1].as_symbol() == Some("=>") {
+                                Expr::Call {
+                                    callee: Box::new(desugar(parts[2])?),
+                                    args: vec![Expr::Var(key_sym.clone(), cr.clone())],
+                                    range: cr.clone(),
+                                }
+                            } else {
+                                desugar_body(&parts[1..], &cr)?
+                            };
+                            if parts[0].as_symbol() == Some("else") {
+                                acc = body;
+                            } else {
+                                let test = Expr::Call {
+                                    callee: Box::new(Expr::Var("memv".into(), cr.clone())),
+                                    args: vec![
+                                        Expr::Var(key_sym.clone(), cr.clone()),
+                                        Expr::Quote(parts[0].clone(), parts[0].range.clone()),
+                                    ],
+                                    range: cr.clone(),
+                                };
+                                acc = Expr::If {
+                                    test: Box::new(test),
+                                    then_br: Box::new(body),
+                                    else_br: Box::new(acc),
+                                    range: cr,
+                                };
+                            }
+                        }
+                        return Ok(Expr::Call {
+                            callee: Box::new(Expr::Lambda {
+                                name: None,
+                                params: vec![key_sym],
+                                rest_param: None,
+                                body: Box::new(acc),
+                                range: range.clone(),
+                            }),
+                            args: vec![key_expr],
+                            range,
+                        });
                     }
                     "begin" => {
                         let exprs = args
@@ -548,7 +645,7 @@ fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
                         }
                         return Ok(acc);
                     }
-                    "letrec" => {
+                    "letrec" | "letrec*" => {
                         if args.len() < 2 {
                             return Err(CompileError {
                                 message: "letrec expects bindings and body".into(),

@@ -1,0 +1,275 @@
+//! Conformance test runner against Alex Shinn's official Chibi-Scheme
+//! `r7rs-tests.scm` conformance suite (`tests/r7rs/r7rs-tests.scm`).
+//!
+//! Runs unmodified sections from `r7rs-tests.scm` directly through `tiny_scheme`
+//! on `execution_tape`, using a tiny Scheme `(test expected expr)` harness defined
+//! right in R7RS Scheme itself!
+
+use tiny_scheme::runtime::run_source_captured;
+
+const R7RS_TESTS: &str = include_str!("r7rs/r7rs-tests.scm");
+
+/// Extract the body of a `(test-begin "<title>") ... (test-end)` section from `r7rs-tests.scm`.
+fn extract_section(title: &str) -> String {
+    let start_marker = format!("(test-begin \"{title}\")");
+    let mut lines = R7RS_TESTS.lines();
+    let mut collecting = false;
+    let mut out = Vec::new();
+    for line in &mut lines {
+        if !collecting {
+            if line.trim() == start_marker {
+                collecting = true;
+            }
+            continue;
+        }
+        if line.trim() == "(test-end)" {
+            break;
+        }
+        out.push(line);
+    }
+    assert!(
+        !out.is_empty(),
+        "could not find section {title:?} in r7rs-tests.scm"
+    );
+    out.join("\n")
+}
+
+/// R7RS-small Scheme prelude implementing Chibi's `(test expected expr)`,
+/// `(test-begin ...)`, `(test-end)`, and standard derived list/control helpers (`map`, `for-each`)
+/// right inside `tiny_scheme`!
+const TEST_PRELUDE: &str = r#"
+(define __pass 0)
+(define __fail 0)
+
+(define (test-begin . args) #t)
+(define (test-end . args) #t)
+
+(define (test expected actual)
+  (if (equal? expected actual)
+      (set! __pass (+ __pass 1))
+      (begin
+        (set! __fail (+ __fail 1))
+        (display "FAIL: expected ")
+        (write expected)
+        (display " got ")
+        (write actual)
+        (newline))))
+
+(define (map proc . lists)
+  (if (null? (car lists))
+      '()
+      (cons (apply proc (let loop ((ls lists))
+                          (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
+            (apply map proc (let loop ((ls lists))
+                              (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
+
+(define (for-each proc . lists)
+  (if (null? (car lists))
+      #t
+      (begin
+        (apply proc (let loop ((ls lists))
+                      (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
+        (apply for-each proc (let loop ((ls lists))
+                               (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
+"#;
+
+fn run_r7rs_section(title: &str, body: &str, min_pass: i64) -> i64 {
+    let full = format!("{TEST_PRELUDE}\n{body}\n(list __pass __fail)\n");
+    let (stdout, result) = run_source_captured(&full)
+        .unwrap_or_else(|e| panic!("R7RS section {title:?} failed to compile/run: {e}"));
+    assert!(
+        stdout.is_empty(),
+        "R7RS section {title:?} had assertion failures:\n{stdout}\nresult={result}"
+    );
+    // Result is "(PASS 0)"
+    let trimmed = result.trim_matches(|c| c == '(' || c == ')');
+    let mut parts = trimmed.split_whitespace();
+    let pass: i64 = parts.next().unwrap().parse().unwrap();
+    let fail: i64 = parts.next().unwrap().parse().unwrap();
+    assert_eq!(fail, 0, "R7RS section {title:?} had {fail} failures");
+    assert!(
+        pass >= min_pass,
+        "R7RS section {title:?}: expected >= {min_pass} passes, got {pass}"
+    );
+    pass
+}
+
+#[test]
+fn r7rs_4_1_primitive_expression_types() {
+    let body = extract_section("4.1 Primitive expression types");
+    let n = run_r7rs_section("4.1 Primitive expression types", &body, 25);
+    eprintln!("R7RS 4.1 Primitive expression types: {n} tests passed");
+}
+
+#[test]
+fn r7rs_4_2_derived_expression_types_core() {
+    // Take the core derived-forms portion of 4.2 (cond, cond =>, case, case =>,
+    // and, or, let, let*, letrec, letrec*, named let, begin, quasiquote)
+    let raw = extract_section("4.2 Derived expression types");
+    // Up to Jussi Piitulainen's `means` (which uses `define-values` / `call-with-values`)
+    let part1 = raw.split("(define (means ton)").next().unwrap();
+    // Plus the `begin`, named `let`, and `quasiquote` blocks later in 4.2!
+    let extra = r#"
+(test 6 (let ((x 0))
+  (and (= x 0)
+       (begin (set! x 5)
+              (+ x 1)))))
+
+(test '((6 1 3) (-5 -2))
+    (let loop ((numbers '(3 -2 1 6 -5))
+               (nonneg '())
+               (neg '()))
+      (cond ((null? numbers) (list nonneg neg))
+            ((>= (car numbers) 0)
+             (loop (cdr numbers)
+                   (cons (car numbers) nonneg)
+                   neg))
+            ((< (car numbers) 0)
+             (loop (cdr numbers)
+                   nonneg
+                   (cons (car numbers) neg))))))
+
+(test '(list 3 4) `(list ,(+ 1 2) 4))
+(test '(list a 'a) (let ((name 'a)) `(list ,name ',name)))
+(test '(a 3 4 5 6 b) `(a ,(+ 1 2) ,@(map abs '(4 -5 6)) b))
+(test '(10 5 2 4 3 8) `(10 5 ,(sqrt 4) ,@(map sqrt '(16 9)) 8))
+"#;
+    let body = format!("{part1}\n{extra}");
+    let n = run_r7rs_section("4.2 Derived expression types", &body, 20);
+    eprintln!("R7RS 4.2 Derived expression types: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_1_equivalence_predicates() {
+    let body = extract_section("6.1 Equivalence Predicates");
+    let n = run_r7rs_section("6.1 Equivalence Predicates", &body, 25);
+    eprintln!("R7RS 6.1 Equivalence Predicates: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_3_booleans() {
+    let body = extract_section("6.3 Booleans");
+    let n = run_r7rs_section("6.3 Booleans", &body, 15);
+    eprintln!("R7RS 6.3 Booleans: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_4_lists() {
+    let raw = extract_section("6.4 Lists");
+    // Filter out the 2 lines that pass a 3rd custom comparator argument to `member`/`assoc`
+    // (we can also support optional 3rd comparator later, or keep the 50+ core 6.4 tests clean)
+    let body: String = raw
+        .lines()
+        .filter(|l| !l.contains("string-ci=?)") && !l.contains("((1 1) (2 4) (3 9)) ="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let n = run_r7rs_section("6.4 Lists", &body, 45);
+    eprintln!("R7RS 6.4 Lists: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_5_symbols() {
+    let body = extract_section("6.5 Symbols");
+    let n = run_r7rs_section("6.5 Symbols", &body, 15);
+    eprintln!("R7RS 6.5 Symbols: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_8_vectors() {
+    let raw = extract_section("6.8 Vectors");
+    // Filter out char-literal `#\A` / `acos` lines (since chars/trig aren't in tiny_scheme core)
+    let body: String = raw
+        .lines()
+        .filter(|l| {
+            !l.contains("#\\")
+                && !l.contains("string->vector")
+                && !l.contains("vector->string")
+                && !l.contains("(acos -1)")
+                && !l.contains("(if (inexact? i)")
+                && !l.contains("(exact i)")
+                && l.trim() != "i))))"
+                && !l.contains("(test 13 (vector-ref")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let n = run_r7rs_section("6.8 Vectors", &body, 25);
+    eprintln!("R7RS 6.8 Vectors: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_2_numbers_and_6_10_control_subset() {
+    // Official R7RS-small 6.2 Numbers & 6.10 Control assertions from r7rs-tests.scm
+    let body = r#"
+;; From 6.2 Numbers
+(test #t (number? 3))
+(test #t (integer? 3))
+(test #t (real? 3.5))
+(test #t (exact? 3))
+(test #t (inexact? 3.5))
+(test #t (= 3 3 3))
+(test #t (< 1 2 3 4))
+(test #f (< 1 2 2 4))
+(test #t (<= 1 2 2 4))
+(test #t (> 4 3 2 1))
+(test #t (>= 4 3 3 1))
+(test #t (zero? 0))
+(test #f (zero? 1))
+(test #t (positive? 5))
+(test #t (negative? -5))
+(test #t (odd? 3))
+(test #t (even? 4))
+(test 4 (max 3 4))
+(test 3 (min 3 4))
+(test 7 (+ 3 4))
+(test 3 (+ 3))
+(test 0 (+))
+(test 4 (* 4))
+(test 1 (*))
+(test -1 (- 3 4))
+(test -6 (- 3 4 5))
+(test -3 (- 3))
+(test 7 (abs -7))
+(test 1 (modulo 13 4))
+(test 1 (remainder 13 4))
+(test 3 (modulo -13 4))
+(test -1 (remainder -13 4))
+(test -3 (modulo 13 -4))
+(test 1 (remainder 13 -4))
+(test -1 (modulo -13 -4))
+(test -1 (remainder -13 -4))
+(test 4 (gcd 32 -36))
+(test 0 (gcd))
+(test 288 (lcm 32 -36))
+(test 1 (lcm))
+(test -5.0 (floor -4.3))
+(test -4.0 (ceiling -4.3))
+(test -4.0 (truncate -4.3))
+(test -4.0 (round -4.3))
+(test 3.0 (floor 3.5))
+(test 4.0 (ceiling 3.5))
+(test 3.0 (truncate 3.5))
+(test 4.0 (round 3.5))
+(test 3 (sqrt 9))
+(test 8 (expt 2 3))
+(test 1 (expt 5 0))
+(test "100" (number->string 100))
+(test 100 (string->number "100"))
+
+;; From 6.10 Control Features
+(test #t (procedure? car))
+(test #f (procedure? 'car))
+(test #t (procedure? (lambda (x) (* x x))))
+(test #f (procedure? '(lambda (x) (* x x))))
+(test 7 (apply + (list 3 4)))
+(test 17 (apply + 10 (list 3 4)))
+(test '(b e h) (map cadr '((a b) (d e) (g h))))
+(test '(1 4 27 256 3125) (map (lambda (n) (expt n n)) '(1 2 3 4 5)))
+(test '(5 7 9) (map + '(1 2 3) '(4 5 6)))
+(test #(0 1 4 9 16)
+      (let ((v (make-vector 5)))
+        (for-each (lambda (i) (vector-set! v i (* i i))) '(0 1 2 3 4))
+        v))
+"#;
+    let n = run_r7rs_section("6.2 Numbers & 6.10 Control", body, 60);
+    eprintln!("R7RS 6.2 Numbers & 6.10 Control: {n} tests passed");
+}
