@@ -1111,12 +1111,24 @@ pub fn run_compiled<R: Read + 'static, W: Write + 'static>(
     state: ForthHostState<R, W>,
     limits: Limits,
 ) -> Result<Vm<execution_tape::host_binding::BoundHost<ForthHostState<R, W>>>, TrapInfo> {
+    run_compiled_traced(compiled, entry, state, limits, TraceMask::NONE, None)
+}
+
+/// Execute a compiled Forth program with an optional `execution_tape` `TraceSink`.
+pub fn run_compiled_traced<R: Read + 'static, W: Write + 'static>(
+    compiled: &CompiledForth,
+    entry: FuncId,
+    state: ForthHostState<R, W>,
+    limits: Limits,
+    mask: TraceMask,
+    sink: Option<&mut dyn execution_tape::trace::TraceSink>,
+) -> Result<Vm<execution_tape::host_binding::BoundHost<ForthHostState<R, W>>>, TrapInfo> {
     let funcs = build_host_functions::<R, W>();
     let verified = Arc::new(compiled.verified.clone());
     let bindings = funcs.bind(&verified).expect("Forth host signatures match");
     let mut vm = Vm::new(bindings.with_state(state), limits);
     let unit = vm.install(verified).expect("install verified Forth unit");
-    vm.run(FuncRef::new(unit, entry), &[], TraceMask::NONE, None)?;
+    vm.run(FuncRef::new(unit, entry), &[], mask, sink)?;
     Ok(vm)
 }
 

@@ -2002,12 +2002,24 @@ pub fn run_compiled<W: Write + 'static>(
     state: SchemeHostState<W>,
     limits: Limits,
 ) -> Result<(SchemeVm<W>, i64), TrapInfo> {
+    run_compiled_traced(compiled, entry, state, limits, TraceMask::NONE, None)
+}
+
+/// Execute a compiled Scheme program with an optional `execution_tape` `TraceSink`.
+pub fn run_compiled_traced<W: Write + 'static>(
+    compiled: &CompiledScheme,
+    entry: FuncId,
+    state: SchemeHostState<W>,
+    limits: Limits,
+    mask: TraceMask,
+    sink: Option<&mut dyn execution_tape::trace::TraceSink>,
+) -> Result<(SchemeVm<W>, i64), TrapInfo> {
     let funcs = build_host_functions::<W>();
     let verified = Arc::new(compiled.verified.clone());
     let bindings = funcs.bind(&verified).expect("Scheme host signatures match");
     let mut vm = Vm::new(bindings.with_state(state), limits);
     let unit = vm.install(verified).expect("install verified Scheme unit");
-    let rets = vm.run(FuncRef::new(unit, entry), &[], TraceMask::NONE, None)?;
+    let rets = vm.run(FuncRef::new(unit, entry), &[], mask, sink)?;
     let handle = match rets.first() {
         Some(Value::I64(h)) => *h,
         _ => VAL_VOID,

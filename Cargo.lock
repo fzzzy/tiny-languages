@@ -19,6 +19,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest_cov"
+version = "0.1.0"
+dependencies = [
+ "execution_tape",
+ "tiny_basic",
+ "tiny_forth",
+ "tiny_lisp",
+ "tiny_logo",
+ "tiny_scheme",
+]
+
+[[package]]
 name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"

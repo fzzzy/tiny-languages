@@ -129,3 +129,121 @@ fn polyspi_example_runs_and_renders() {
     let (_, state) = run_source_captured(src).unwrap();
     assert!(state.segments.len() > 200);
 }
+
+#[test]
+fn cli_and_extra_logo_commands_coverage() {
+    use std::process::Command;
+
+    // Exercise extra Logo commands: CLEAN, CS, HOME, SETX, SETY, HT, ST, PRINT word/list,
+    // SQRT, ABS, MINUS, RANDOM, all relational ops, named colors, show_turtle rendering!
+    let src = r#"
+CS
+CLEAN
+ST
+SETX 20
+SETY 30
+HOME
+SETPENCOLOR "gold
+SETPENCOLOR "navy
+SETPENCOLOR "teal
+SETPENCOLOR "pink
+SETPENCOLOR "black
+SETPENCOLOR "green
+SETPENCOLOR "cyan
+SETPENCOLOR "magenta
+SETPENCOLOR "yellow
+SETPENCOLOR "white
+SETPENCOLOR "tan
+SETPENCOLOR "aqua
+SETPENCOLOR "salmon
+SETPENCOLOR "purple
+SETPENCOLOR "orange
+SETPENCOLOR "gray
+SETPENCOLOR "unknowncolor
+PRINT "hello
+PRINT [turtle graphics]
+PRINT SQRT 16
+PRINT ABS MINUS 9
+PRINT RANDOM 5
+PRINT (1 < 2) + (2 <= 2) + (3 > 1) + (3 >= 3) + (1 <> 2) + (2 = 2)
+FD +10
+HT
+ST
+"#;
+    let (out, state) = run_source_captured(src).unwrap();
+    assert!(out.contains("hello\n"));
+    assert!(out.contains("turtle graphics\n"));
+    assert!(out.contains("4\n"));
+    assert!(out.contains("9\n"));
+    assert!(out.contains("6\n"));
+    assert!(state.show_turtle);
+    assert!(state.render_svg(100, 100).contains("<polygon "));
+    assert_eq!(&state.render_png(64, 64)[..8], b"\x89PNG\r\n\x1a\n");
+
+    // Compile error paths (duplicate proc, wrong arity)
+    let dup = parse_program("TO F\nEND\nTO F\nEND\n").unwrap();
+    assert!(compile_program("dup.logo", "TO F\nEND\nTO F\nEND\n", &dup).is_err());
+    let arity = parse_program("TO F :a\nFD :a\nEND\nF 1 2\n").unwrap();
+    assert!(compile_program("arity.logo", "TO F :a\nFD :a\nEND\nF 1 2\n", &arity).is_err());
+
+    // CLI paths: --help, --disasm, SVG output, PNG output, -W/-H/-o, error flags
+    let bin = env!("CARGO_BIN_EXE_tiny_logo");
+    let help = Command::new(bin).arg("--help").output().unwrap();
+    assert!(help.status.success());
+
+    let ex = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/spirograph.logo");
+    let dis = Command::new(bin).args(["--disasm", ex]).output().unwrap();
+    assert!(dis.status.success());
+    assert!(!dis.stdout.is_empty());
+
+    let tmp_svg = std::env::temp_dir().join("tiny_logo_cli_test.svg");
+    let tmp_png = std::env::temp_dir().join("tiny_logo_cli_test.png");
+    let r1 = Command::new(bin)
+        .args([
+            ex,
+            "-o",
+            tmp_svg.to_str().unwrap(),
+            "-W",
+            "120",
+            "-H",
+            "120",
+        ])
+        .output()
+        .unwrap();
+    assert!(r1.status.success());
+    assert!(std::fs::read_to_string(&tmp_svg).unwrap().contains("<svg "));
+
+    let r2 = Command::new(bin)
+        .args([
+            ex,
+            tmp_png.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "64",
+        ])
+        .output()
+        .unwrap();
+    assert!(r2.status.success());
+    assert_eq!(&std::fs::read(&tmp_png).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
+
+    let _ = std::fs::remove_file(&tmp_svg);
+    let _ = std::fs::remove_file(&tmp_png);
+
+    assert!(
+        !Command::new(bin)
+            .args([ex, "bad.bmp"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        !Command::new(bin)
+            .arg("--bogus")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}

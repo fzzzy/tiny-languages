@@ -532,6 +532,17 @@ pub fn run_compiled<R: BufRead + 'static, W: Write + 'static>(
     state: BasicHostState<R, W>,
     limits: Limits,
 ) -> Result<Vm<execution_tape::host_binding::BoundHost<BasicHostState<R, W>>>, TrapInfo> {
+    run_compiled_traced(compiled, state, limits, TraceMask::NONE, None)
+}
+
+/// Execute a compiled Tiny BASIC program with an optional `execution_tape` `TraceSink`.
+pub fn run_compiled_traced<R: BufRead + 'static, W: Write + 'static>(
+    compiled: &CompiledBasic,
+    state: BasicHostState<R, W>,
+    limits: Limits,
+    mask: TraceMask,
+    sink: Option<&mut dyn execution_tape::trace::TraceSink>,
+) -> Result<Vm<execution_tape::host_binding::BoundHost<BasicHostState<R, W>>>, TrapInfo> {
     let funcs = build_host_functions::<R, W>();
     let verified = Arc::new(compiled.verified.clone());
     let bindings = funcs
@@ -541,7 +552,7 @@ pub fn run_compiled<R: BufRead + 'static, W: Write + 'static>(
     let unit = vm
         .install(verified)
         .expect("install verified Tiny BASIC unit");
-    vm.run(FuncRef::new(unit, FuncId(0)), &[], TraceMask::NONE, None)?;
+    vm.run(FuncRef::new(unit, FuncId(0)), &[], mask, sink)?;
     Ok(vm)
 }
 

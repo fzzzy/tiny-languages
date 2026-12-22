@@ -313,3 +313,44 @@ fn real_patb_games_compile_and_run_scripted_sessions() {
     assert!(ttt_out.contains("THE COMPUTER MOVES TO..."));
     assert!(ttt_out.contains("THANKS FOR THE GAME."));
 }
+
+#[test]
+fn cli_and_repl_coverage() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let bin = env!("CARGO_BIN_EXE_tiny_basic");
+    let help = Command::new(bin).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("tiny_basic"));
+
+    let bad = Command::new(bin).args(["a.bas", "b.bas"]).output().unwrap();
+    assert!(!bad.status.success());
+
+    let ex = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/fibonacci.bas");
+    let dis = Command::new(bin).args(["--disasm", ex]).output().unwrap();
+    assert!(dis.status.success());
+    assert!(!dis.stdout.is_empty());
+
+    let run = Command::new(bin).arg(ex).output().unwrap();
+    assert!(run.status.success());
+    assert!(String::from_utf8_lossy(&run.stdout).contains("55"));
+
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let repl_input = "\n0 BAD\n10 PRINT 6*7\n20 PRINT 1\n20\n10 BAD SYNTAX ???\nLIST\nDISASM\nRUN\nPRINT 100+23\nCLEAR\nBYE\n";
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(repl_input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("42"));
+    assert!(text.contains("123"));
+}

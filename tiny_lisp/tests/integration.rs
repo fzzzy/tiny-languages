@@ -101,3 +101,44 @@ fn mccarthy_1960_classics_ff_subst_flatten_quicksort() {
     );
     assert_eq!(last, "(1 2 3 4 5 6 7 8 9)");
 }
+
+#[test]
+fn cli_and_repl_coverage() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let bin = env!("CARGO_BIN_EXE_tiny_lisp");
+    let help = Command::new(bin).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("tiny_lisp"));
+
+    let bad = Command::new(bin)
+        .args(["a.lisp", "b.lisp"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+
+    let ex = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/metacircular.lisp");
+    let dis = Command::new(bin).args(["--disasm", ex]).output().unwrap();
+    assert!(dis.status.success());
+
+    let run = Command::new(bin).arg(ex).output().unwrap();
+    assert!(run.status.success());
+
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let repl_input = "\n(DEFUN SQ (X) (* X X))\n(SQ 7)\n(BAD\n(UNKNOWN_FN 1)\nBYE\n";
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(repl_input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("49"));
+}

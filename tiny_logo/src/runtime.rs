@@ -899,12 +899,24 @@ pub fn run_compiled<W: Write + 'static>(
     state: LogoHostState<W>,
     limits: Limits,
 ) -> Result<LogoVm<W>, TrapInfo> {
+    run_compiled_traced(compiled, entry, state, limits, TraceMask::NONE, None)
+}
+
+/// Execute a compiled Logo program with an optional `execution_tape` `TraceSink`.
+pub fn run_compiled_traced<W: Write + 'static>(
+    compiled: &CompiledLogo,
+    entry: FuncId,
+    state: LogoHostState<W>,
+    limits: Limits,
+    mask: TraceMask,
+    sink: Option<&mut dyn execution_tape::trace::TraceSink>,
+) -> Result<LogoVm<W>, TrapInfo> {
     let funcs = build_host_functions::<W>();
     let verified = Arc::new(compiled.verified.clone());
     let bindings = funcs.bind(&verified).expect("Logo host signatures match");
     let mut vm = Vm::new(bindings.with_state(state), limits);
     let unit = vm.install(verified).expect("install verified Logo unit");
-    vm.run(FuncRef::new(unit, entry), &[], TraceMask::NONE, None)?;
+    vm.run(FuncRef::new(unit, entry), &[], mask, sink)?;
     Ok(vm)
 }
 

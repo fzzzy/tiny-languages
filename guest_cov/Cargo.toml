@@ -1,0 +1,13 @@
+[package]
+name = "guest_cov"
+version.workspace = true
+edition.workspace = true
+description = "Guest-program source coverage collector for all five tiny-languages using execution_tape TraceSink + SourceMap"
+
+[dependencies]
+execution_tape.workspace = true
+tiny_basic = { path = "../tiny_basic" }
+tiny_forth = { path = "../tiny_forth" }
+tiny_lisp = { path = "../tiny_lisp" }
+tiny_scheme = { path = "../tiny_scheme" }
+tiny_logo = { path = "../tiny_logo" }

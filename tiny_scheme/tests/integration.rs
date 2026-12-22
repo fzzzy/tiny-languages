@@ -86,3 +86,41 @@ fn sicp_demo_runs_and_source_map_binds() {
     );
     assert!(!compiled_grammar().effective_rules().is_empty());
 }
+
+#[test]
+fn cli_and_repl_coverage() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let bin = env!("CARGO_BIN_EXE_tiny_scheme");
+    let help = Command::new(bin).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("tiny_scheme"));
+
+    let bad = Command::new(bin).args(["a.scm", "b.scm"]).output().unwrap();
+    assert!(!bad.status.success());
+
+    let ex = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/sicp_demo.scm");
+    let dis = Command::new(bin).args(["--disasm", ex]).output().unwrap();
+    assert!(dis.status.success());
+
+    let run = Command::new(bin).arg(ex).output().unwrap();
+    assert!(run.status.success());
+
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let repl_input = "\n(define (sq x) (* x x))\n(sq 9)\n(bad\n(/ 1 0)\n(exit)\n";
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(repl_input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("81"));
+}
