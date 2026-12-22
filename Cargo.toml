@@ -4,6 +4,7 @@ members = [
     "tiny_forth",
     "tiny_lisp",
     "tiny_scheme",
+    "tiny_logo",
 ]
 resolver = "3"
 

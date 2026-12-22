@@ -38,3 +38,5 @@ jobs:
           cargo run -p tiny_lisp -- tiny_lisp/examples/metacircular.lisp
           cargo run -p tiny_lisp -- tiny_lisp/examples/wang_prover.lisp
           cargo run -p tiny_scheme -- tiny_scheme/examples/sicp_demo.scm
+          cargo run -p tiny_logo -- tiny_logo/examples/spirograph.logo /tmp/spirograph.png
+          cargo run -p tiny_logo -- tiny_logo/examples/koch.logo /tmp/koch.svg

@@ -1,0 +1,15 @@
+; Classic Logo Spirograph — 36 rotated polygons with cycling UCBLogo colors
+
+TO POLYGON :sides :size
+  REPEAT :sides [
+    FD :size
+    RT 360 / :sides
+  ]
+END
+
+SETPENSIZE 1.5
+REPEAT 36 [
+  SETPENCOLOR REPCOUNT
+  POLYGON 6 120
+  RT 10
+]

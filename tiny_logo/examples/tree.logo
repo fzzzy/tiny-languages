@@ -1,0 +1,27 @@
+; Recursive fractal tree with autumn-to-forest color gradient!
+
+TO BRANCH :len :depth
+  IF :depth = 0 [ STOP ]
+  IFELSE :depth <= 2 [
+    SETPENCOLOR "forest
+    SETPENSIZE 1.2
+  ] [
+    SETPENCOLOR "brown
+    SETPENSIZE :depth * 0.9
+  ]
+  FD :len
+  LT 28
+  BRANCH :len * 0.72 :depth - 1
+  RT 56
+  BRANCH :len * 0.72 :depth - 1
+  LT 28
+  PU
+  BK :len
+  PD
+END
+
+PU
+SETXY 0 -300
+SETH 0
+PD
+BRANCH 170 8

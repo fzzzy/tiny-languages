@@ -1,0 +1,206 @@
+grammar tiny_logo
+
+// Logo trivia: whitespace and `;` line comments.
+rule ws raw = [ \t\r\n]+
+rule comment raw = `;` [^\r\n]*
+rule trivia raw = ws | comment
+
+rule program = top-item*
+rule top-item = proc-def #proc_def | stmt #stmt
+
+// Procedure definition: `TO NAME :p1 :p2 ... body... END`
+rule proc-def = kw-to name:ident params:param* body:stmt* kw-end
+rule param = `:` name:ident
+
+// Block of statements inside `[ ... ]`
+rule block = `[` body:stmt* `]`
+
+// Statements (built-in Logo turtle/control commands + user procedure calls)
+rule stmt = repeat-stmt #repeat | ifelse-stmt #ifelse | if-stmt #if | make-stmt #make | setxy-stmt #setxy | arc-stmt #arc | setpencolor-stmt #setpencolor | unary-cmd #unary | nullary-cmd #nullary | print-stmt #print | output-stmt #output | stop-stmt #stop | proc-call-stmt #call
+
+rule repeat-stmt = kw-repeat count:expr body:block
+rule ifelse-stmt = kw-ifelse cond:expr then_block:block else_block:block
+rule if-stmt = kw-if cond:expr then_block:block
+
+// `MAKE "name expr`
+rule make-stmt = kw-make var:quoted-word value:expr
+
+// 2-arg & 3-arg built-in commands
+rule setxy-stmt = kw-setxy x:expr y:expr
+rule arc-stmt = kw-arc angle:expr radius:expr
+rule setpencolor-stmt = kw-setpencolor color:color-arg
+rule color-arg = rgb-list #rgb | quoted-word #named | expr #index
+rule rgb-list = `[` r:expr g:expr b:expr `]`
+
+// 1-arg built-in commands
+rule unary-cmd = op:unary-cmd-kw arg:expr
+rule unary-cmd-kw = kw-fd #fd | kw-bk #bk | kw-rt #rt | kw-lt #lt | kw-setx #setx | kw-sety #sety | kw-seth #seth | kw-setpensize #setpensize
+
+// 0-arg built-in commands
+rule nullary-cmd = kw-pu #pu | kw-pd #pd | kw-home #home | kw-cs #cs | kw-clean #clean | kw-ht #ht | kw-st #st
+
+// PRINT / SHOW (supports quoted word, bracketed word list, or numeric expression)
+rule print-stmt = kw-print arg:print-arg
+rule print-arg = quoted-word #word | string-list #list | expr #expr
+rule string-list = `[` [^\]\r\n]* `]`
+
+// Procedure control flow
+rule output-stmt = kw-output value:expr
+rule stop-stmt = kw-stop
+
+// User-defined procedure call: `NAME arg1 arg2 ...`
+// Arguments are consumed as `expr`s (stopping cleanly at keywords, `END`, `]`, or another statement!)
+// Note: we parse user procedure calls using explicit parenthesized or space-separated argument expressions;
+// to avoid swallowing the next statement's keyword as an argument, `call-arg` only matches non-keyword expressions!
+rule proc-call-stmt = !stmt-boundary callee:ident args:call-arg*
+rule call-arg = !stmt-boundary expr
+
+rule stmt-boundary = kw-to | kw-end | kw-repeat | kw-ifelse | kw-if | kw-make | kw-setxy | kw-setpencolor | kw-fd | kw-bk | kw-rt | kw-lt | kw-setx | kw-sety | kw-seth | kw-setpensize | kw-arc | kw-pu | kw-pd | kw-home | kw-cs | kw-clean | kw-ht | kw-st | kw-print | kw-output | kw-stop
+
+// Expressions (with relational comparisons returning 1.0/0.0, `+`/`-`, `*`/`/`, unary `-`, built-in functions, `:var`, `REPCOUNT`)
+rule expr = lhs:arith op:relop rhs:arith #rel | arith #arith
+rule relop = `<=` #le | `<>` #ne | `>=` #ge | `=` #eq | `<` #lt | `>` #gt
+
+rule arith = lhs:arith `+` rhs:term #add | lhs:arith bin-minus rhs:term #sub | unary-expr #unary | term #term
+// UCBLogo rule: `-` with whitespace before and NO whitespace after (`SETXY 0 -300`) starts a negative next argument, not binary subtraction!
+rule bin-minus raw = [ 	]+ `-` [ 	]+ | `-`
+rule unary-expr = `-` value:term #neg | `+` value:term #pos
+rule term = lhs:term `*` rhs:factor #mul | lhs:term `/` rhs:factor #div | factor #factor
+
+rule factor = `(` inner:expr `)` #paren | math-fn #math_fn | kw-repcount #repcount | kw-xcor #xcor | kw-ycor #ycor | kw-heading #heading | var-ref #var | number #number
+
+rule math-fn = fn_name:math-fn-kw arg:factor
+rule math-fn-kw = kw-sin #sin | kw-cos #cos | kw-sqrt #sqrt | kw-abs #abs | kw-int #int | kw-round #round | kw-random #random | kw-minus #minus
+
+// Lexical tokens (non-raw wrappers skip leading trivia; inner `raw` keeps characters contiguous)
+rule var-ref = var-ref-raw
+rule var-ref-raw raw = `:` [A-Za-z_] [A-Za-z0-9_?-]*
+
+rule quoted-word = quoted-word-raw
+rule quoted-word-raw raw = `"` [^ \t\r\n\[\]()]+
+
+rule number = number-raw
+rule number-raw raw = [0-9]+ (`.` [0-9]+)?
+
+rule ident = ident-raw
+rule ident-raw raw = [A-Za-z_] [A-Za-z0-9_?-]*
+
+// Keywords (ALL UPPERCASE or all lowercase, word-boundary delimited; rejects mixed case like `FoRwArD`)
+rule kw-to = kw-to-raw
+rule kw-to-raw raw = (`TO` | `to`) ![A-Za-z0-9_?-]
+
+rule kw-end = kw-end-raw
+rule kw-end-raw raw = (`END` | `end`) ![A-Za-z0-9_?-]
+
+rule kw-repeat = kw-repeat-raw
+rule kw-repeat-raw raw = (`REPEAT` | `repeat`) ![A-Za-z0-9_?-]
+
+rule kw-ifelse = kw-ifelse-raw
+rule kw-ifelse-raw raw = (`IFELSE` | `ifelse`) ![A-Za-z0-9_?-]
+
+rule kw-if = kw-if-raw
+rule kw-if-raw raw = (`IF` | `if`) ![A-Za-z0-9_?-]
+
+rule kw-make = kw-make-raw
+rule kw-make-raw raw = (`MAKE` | `make`) ![A-Za-z0-9_?-]
+
+rule kw-fd = kw-fd-raw
+rule kw-fd-raw raw = (`FORWARD` | `forward` | `FD` | `fd`) ![A-Za-z0-9_?-]
+
+rule kw-bk = kw-bk-raw
+rule kw-bk-raw raw = (`BACK` | `back` | `BK` | `bk`) ![A-Za-z0-9_?-]
+
+rule kw-rt = kw-rt-raw
+rule kw-rt-raw raw = (`RIGHT` | `right` | `RT` | `rt`) ![A-Za-z0-9_?-]
+
+rule kw-lt = kw-lt-raw
+rule kw-lt-raw raw = (`LEFT` | `left` | `LT` | `lt`) ![A-Za-z0-9_?-]
+
+rule kw-pu = kw-pu-raw
+rule kw-pu-raw raw = (`PENUP` | `penup` | `PU` | `pu`) ![A-Za-z0-9_?-]
+
+rule kw-pd = kw-pd-raw
+rule kw-pd-raw raw = (`PENDOWN` | `pendown` | `PD` | `pd`) ![A-Za-z0-9_?-]
+
+rule kw-home = kw-home-raw
+rule kw-home-raw raw = (`HOME` | `home`) ![A-Za-z0-9_?-]
+
+rule kw-cs = kw-cs-raw
+rule kw-cs-raw raw = (`CLEARSCREEN` | `clearscreen` | `CS` | `cs`) ![A-Za-z0-9_?-]
+
+rule kw-clean = kw-clean-raw
+rule kw-clean-raw raw = (`CLEAN` | `clean`) ![A-Za-z0-9_?-]
+
+rule kw-ht = kw-ht-raw
+rule kw-ht-raw raw = (`HIDETURTLE` | `hideturtle` | `HT` | `ht`) ![A-Za-z0-9_?-]
+
+rule kw-st = kw-st-raw
+rule kw-st-raw raw = (`SHOWTURTLE` | `showturtle` | `ST` | `st`) ![A-Za-z0-9_?-]
+
+rule kw-setxy = kw-setxy-raw
+rule kw-setxy-raw raw = (`SETXY` | `setxy` | `SETPOS` | `setpos`) ![A-Za-z0-9_?-]
+
+rule kw-setx = kw-setx-raw
+rule kw-setx-raw raw = (`SETX` | `setx`) ![A-Za-z0-9_?-]
+
+rule kw-sety = kw-sety-raw
+rule kw-sety-raw raw = (`SETY` | `sety`) ![A-Za-z0-9_?-]
+
+rule kw-seth = kw-seth-raw
+rule kw-seth-raw raw = (`SETHEADING` | `setheading` | `SETH` | `seth`) ![A-Za-z0-9_?-]
+
+rule kw-setpencolor = kw-setpencolor-raw
+rule kw-setpencolor-raw raw = (`SETPENCOLOR` | `setpencolor` | `SETPC` | `setpc`) ![A-Za-z0-9_?-]
+
+rule kw-setpensize = kw-setpensize-raw
+rule kw-setpensize-raw raw = (`SETPENSIZE` | `setpensize` | `SETWIDTH` | `setwidth`) ![A-Za-z0-9_?-]
+
+rule kw-arc = kw-arc-raw
+rule kw-arc-raw raw = (`ARC` | `arc`) ![A-Za-z0-9_?-]
+
+rule kw-print = kw-print-raw
+rule kw-print-raw raw = (`PRINT` | `print` | `PR` | `pr` | `SHOW` | `show`) ![A-Za-z0-9_?-]
+
+rule kw-output = kw-output-raw
+rule kw-output-raw raw = (`OUTPUT` | `output` | `OP` | `op`) ![A-Za-z0-9_?-]
+
+rule kw-stop = kw-stop-raw
+rule kw-stop-raw raw = (`STOP` | `stop`) ![A-Za-z0-9_?-]
+
+rule kw-repcount = kw-repcount-raw
+rule kw-repcount-raw raw = (`REPCOUNT` | `repcount`) ![A-Za-z0-9_?-]
+
+rule kw-xcor = kw-xcor-raw
+rule kw-xcor-raw raw = (`XCOR` | `xcor`) ![A-Za-z0-9_?-]
+
+rule kw-ycor = kw-ycor-raw
+rule kw-ycor-raw raw = (`YCOR` | `ycor`) ![A-Za-z0-9_?-]
+
+rule kw-heading = kw-heading-raw
+rule kw-heading-raw raw = (`HEADING` | `heading`) ![A-Za-z0-9_?-]
+
+rule kw-sin = kw-sin-raw
+rule kw-sin-raw raw = (`SIN` | `sin`) ![A-Za-z0-9_?-]
+
+rule kw-cos = kw-cos-raw
+rule kw-cos-raw raw = (`COS` | `cos`) ![A-Za-z0-9_?-]
+
+rule kw-sqrt = kw-sqrt-raw
+rule kw-sqrt-raw raw = (`SQRT` | `sqrt`) ![A-Za-z0-9_?-]
+
+rule kw-abs = kw-abs-raw
+rule kw-abs-raw raw = (`ABS` | `abs`) ![A-Za-z0-9_?-]
+
+rule kw-int = kw-int-raw
+rule kw-int-raw raw = (`INT` | `int`) ![A-Za-z0-9_?-]
+
+rule kw-round = kw-round-raw
+rule kw-round-raw raw = (`ROUND` | `round`) ![A-Za-z0-9_?-]
+
+rule kw-random = kw-random-raw
+rule kw-random-raw raw = (`RANDOM` | `random`) ![A-Za-z0-9_?-]
+
+rule kw-minus = kw-minus-raw
+rule kw-minus-raw raw = (`MINUS` | `minus`) ![A-Za-z0-9_?-]
+
+end

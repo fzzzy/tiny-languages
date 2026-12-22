@@ -55,6 +55,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiny_logo"
+version = "0.1.0"
+dependencies = [
+ "arbeto",
+ "execution_tape",
+]
+
+[[package]]
 name = "tiny_scheme"
 version = "0.1.0"
 dependencies = [

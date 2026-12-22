@@ -1,0 +1,9 @@
+[package]
+name = "tiny_logo"
+version.workspace = true
+edition.workspace = true
+description = "UCBLogo-inspired Logo turtle graphics compiler parsed with arbeto, compiled to execution_tape, rendering PNG & SVG"
+
+[dependencies]
+execution_tape.workspace = true
+arbeto.workspace = true

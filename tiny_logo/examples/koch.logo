@@ -1,0 +1,27 @@
+; Recursive Koch Snowflake fractal in Logo (compiled to native execution_tape f64 functions!)
+
+TO KOCH :len :depth
+  IFELSE :depth = 0 [
+    FD :len
+  ] [
+    KOCH :len / 3 :depth - 1
+    LT 60
+    KOCH :len / 3 :depth - 1
+    RT 120
+    KOCH :len / 3 :depth - 1
+    LT 60
+    KOCH :len / 3 :depth - 1
+  ]
+END
+
+PU
+SETXY -240 138
+SETH 90
+PD
+SETPENCOLOR "blue
+SETPENSIZE 1.5
+
+REPEAT 3 [
+  KOCH 480 4
+  RT 120
+]
