@@ -182,9 +182,15 @@ ST
 
     // Compile error paths (duplicate proc, wrong arity)
     let dup = parse_program("TO F\nEND\nTO F\nEND\n").unwrap();
-    assert!(compile_program("dup.logo", "TO F\nEND\nTO F\nEND\n", &dup).is_err());
+    let dup_err = compile_program("dup.logo", "TO F\nEND\nTO F\nEND\n", &dup)
+        .err()
+        .unwrap();
+    assert!(dup_err.to_string().contains("duplicate"));
     let arity = parse_program("TO F :a\nFD :a\nEND\nF 1 2\n").unwrap();
-    assert!(compile_program("arity.logo", "TO F :a\nFD :a\nEND\nF 1 2\n", &arity).is_err());
+    let arity_err = compile_program("arity.logo", "TO F :a\nFD :a\nEND\nF 1 2\n", &arity)
+        .err()
+        .unwrap();
+    assert!(arity_err.to_string().contains("expects 1"));
 
     // CLI paths: --help, --disasm, SVG output, PNG output, -W/-H/-o, error flags
     let bin = env!("CARGO_BIN_EXE_tiny_logo");

@@ -112,7 +112,7 @@ fn cli_and_repl_coverage() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let repl_input = "\n(define (sq x) (* x x))\n(sq 9)\n(bad\n(/ 1 0)\n(exit)\n";
+    let repl_input = "\n(define (sq x) (* x x))\n(sq 9)\n(bad\n(define)\n(/ 1 0)\n(exit)\n";
     child
         .stdin
         .as_mut()
@@ -123,6 +123,23 @@ fn cli_and_repl_coverage() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("81"));
+
+    // CLI file returning a non-void value (hits `println!("=> ...")`)
+    let tmp_scm = std::env::temp_dir().join("tiny_scheme_val_test.scm");
+    std::fs::write(
+        &tmp_scm,
+        "(+ 20 22)
+",
+    )
+    .unwrap();
+    let val_run = Command::new(bin).arg(&tmp_scm).output().unwrap();
+    let _ = std::fs::remove_file(&tmp_scm);
+    assert!(val_run.status.success());
+    assert!(String::from_utf8_lossy(&val_run.stdout).contains("=> 42"));
+
+    // EOF exit (no (exit))
+    let eof = Command::new(bin).stdin(Stdio::null()).output().unwrap();
+    assert!(eof.status.success());
 }
 
 #[test]

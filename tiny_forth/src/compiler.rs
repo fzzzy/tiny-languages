@@ -931,11 +931,11 @@ impl<'a> FunctionEmitter<'a> {
         Ok(())
     }
 
-    fn place(&mut self, lbl: Label, range: &Range<usize>) -> Result<(), CompileError> {
-        self.asm.place(lbl).map_err(|e| CompileError {
-            message: format!("label placement error: {e}"),
-            range: Some(range.clone()),
-        })
+    fn place(&mut self, lbl: Label, _range: &Range<usize>) -> Result<(), CompileError> {
+        self.asm
+            .place(lbl)
+            .expect("compiler label placement succeeds");
+        Ok(())
     }
 
     fn finish(mut self, name: Option<&str>) -> Result<(FuncId, SpanMappings), CompileError> {

@@ -130,7 +130,7 @@ fn cli_and_repl_coverage() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let repl_input = "\n(DEFUN SQ (X) (* X X))\n(SQ 7)\n(BAD\n(UNKNOWN_FN 1)\nBYE\n";
+    let repl_input = "\n(DEFUN SQ (X) (* X X))\n(SQ 7)\n(BAD\n(DEFINE)\n(UNKNOWN_FN 1)\nBYE\n";
     child
         .stdin
         .as_mut()
@@ -141,6 +141,10 @@ fn cli_and_repl_coverage() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("49"));
+
+    // EOF exit (no BYE)
+    let eof = Command::new(bin).stdin(Stdio::null()).output().unwrap();
+    assert!(eof.status.success());
 }
 
 #[test]

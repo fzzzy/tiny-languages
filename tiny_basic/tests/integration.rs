@@ -341,7 +341,7 @@ fn cli_and_repl_coverage() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let repl_input = "\n0 BAD\n10 PRINT 6*7\n20 PRINT 1\n20\n10 BAD SYNTAX ???\nLIST\nDISASM\nRUN\nPRINT 100+23\nCLEAR\nBYE\n";
+    let repl_input = "\n0 BAD\n10 PRINT 6*7\n20 PRINT 1\n20\n10 BAD SYNTAX ???\nLIST\nDISASM\nRUN\nPRINT 100+23\nPRINT 1/0\n10 GOTO 999\nDISASM\nRUN\n10 PRINT 1/0\nRUN\nCLEAR\nBYE\n";
     child
         .stdin
         .as_mut()
@@ -353,6 +353,12 @@ fn cli_and_repl_coverage() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("42"));
     assert!(text.contains("123"));
+    assert!(text.contains("?COMPILE ERROR"));
+    assert!(text.contains("?RUNTIME TRAP"));
+
+    // EOF exit (no BYE)
+    let eof = Command::new(bin).stdin(Stdio::null()).output().unwrap();
+    assert!(eof.status.success());
 }
 
 #[test]

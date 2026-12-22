@@ -183,7 +183,7 @@ fn cli_and_repl_coverage() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let repl_input = "\n: DOUBLE DUP + ;\nDISASM\n21 DOUBLE .\n1 0 /\nUNKNOWN_WORD_XYZ\nBYE\n";
+    let repl_input = "\n: DOUBLE DUP + ;\nDISASM\n21 DOUBLE .\n1 0 /\n;\nUNKNOWN_WORD_XYZ\nHEX #42 . %1010 . DECIMAL\nBYE\n";
     child
         .stdin
         .as_mut()
@@ -194,6 +194,10 @@ fn cli_and_repl_coverage() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("42"));
+
+    // EOF exit (no BYE)
+    let eof = Command::new(bin).stdin(Stdio::null()).output().unwrap();
+    assert!(eof.status.success());
 }
 
 #[test]
