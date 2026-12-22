@@ -354,3 +354,40 @@ fn cli_and_repl_coverage() {
     assert!(text.contains("42"));
     assert!(text.contains("123"));
 }
+
+#[test]
+fn extra_basic_runtime_and_error_coverage() {
+    use execution_tape::vm::Limits;
+    use std::io::Cursor;
+    use tiny_basic::compiler::compile_program;
+    use tiny_basic::parser::parse_program;
+    use tiny_basic::runtime::{BasicHostState, run_compiled};
+
+    let src = "10 PRINT RND(100)\n20 END\n";
+    let parsed = parse_program(src).unwrap();
+    let compiled = compile_program("rng.bas", src, &parsed).unwrap();
+    let state = BasicHostState::new(Cursor::new(Vec::<u8>::new()), Vec::<u8>::new())
+        .with_rng_seed(0x1234_5678);
+    let vm = run_compiled(&compiled, state, Limits::default()).unwrap();
+    let out = String::from_utf8(vm.host().state().writer.clone()).unwrap();
+    assert!(!out.trim().is_empty());
+
+    // Runtime traps: division by zero & out-of-range array access
+    for bad in ["10 PRINT 1/0\n", "10 LET @(-1)=5\n", "10 PRINT @(9999)\n"] {
+        let p = parse_program(bad).unwrap();
+        let c = compile_program("trap.bas", bad, &p).unwrap();
+        let st = BasicHostState::new(Cursor::new(Vec::<u8>::new()), Vec::<u8>::new());
+        assert!(run_compiled(&c, st, Limits::default()).is_err());
+    }
+
+    // Parse & compile error Display coverage
+    assert!(!parse_program("10 ???").unwrap_err().to_string().is_empty());
+    let bad_goto = parse_program("10 GOTO 999\n").unwrap();
+    assert!(
+        !compile_program("g.bas", "10 GOTO 999\n", &bad_goto)
+            .err()
+            .unwrap()
+            .to_string()
+            .is_empty()
+    );
+}

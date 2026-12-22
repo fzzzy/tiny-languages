@@ -195,3 +195,59 @@ fn cli_and_repl_coverage() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("42"));
 }
+
+#[test]
+fn extra_forth_words_and_control_coverage() {
+    use tiny_forth::compiler::compile_program;
+    use tiny_forth::parser::parse_program;
+    use tiny_forth::runtime::run_source_captured;
+
+    let src = r#"
+: COUNT3 0 BEGIN 1+ DUP 3 = IF EXIT THEN AGAIN ;
+1 2 TUCK .S DROP DROP DROP
+10 20 30 2 PICK . DROP DROP DROP
+3 4 <> . 4 4 <> .
+3 4 <= . 5 4 <= .
+5 4 >= . 3 4 >= .
+5 0<> . 0 0<> .
+-1 1 U> . 1 -1 U> .
+65 EMIT SPACE 3 SPACES 66 EMIT
+42 U.
+255 HEX U. DECIMAL
+COUNT3 .
+"#;
+    let (out, _stack) = run_source_captured(src, []).unwrap();
+    assert!(out.contains("<3> 2 1 2 "));
+    assert!(out.contains("A    B"));
+    assert!(out.contains("42 "));
+    assert!(out.contains("FF "));
+    assert!(out.ends_with("3 "));
+
+    // Error paths (unmatched control flow, unknown word, LEAVE outside DO)
+    for bad in [
+        "IF 1",
+        "ELSE",
+        "THEN",
+        "LOOP",
+        "UNTIL",
+        "UNKNOWN_XYZ",
+        "LEAVE",
+    ] {
+        let msg = match parse_program(bad) {
+            Err(e) => e.to_string(),
+            Ok(p) => compile_program("bad.fs", bad, &p)
+                .err()
+                .unwrap()
+                .to_string(),
+        };
+        assert!(!msg.is_empty());
+    }
+    let unclosed = parse_program(": UNCLOSED 1 2").unwrap();
+    assert!(
+        !compile_program("u.fs", ": UNCLOSED 1 2", &unclosed)
+            .err()
+            .unwrap()
+            .to_string()
+            .is_empty()
+    );
+}

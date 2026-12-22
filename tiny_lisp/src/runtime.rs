@@ -327,6 +327,14 @@ fn h_env_lookup<W>(
         rets[0] = Value::I64(v);
         return Ok(0);
     }
+    if let LispVal::Symbol(name) = s.get(*sym)?
+        && let Some(pid) = crate::compiler::builtin_prim_id(name)
+    {
+        let h = s.alloc(LispVal::Primitive(pid));
+        s.globals.insert(*sym, h);
+        rets[0] = Value::I64(h);
+        return Ok(0);
+    }
     Err(HostError::Failed)
 }
 
@@ -417,6 +425,11 @@ fn h_closure_parts<W>(
         LispVal::Closure { func_id, env } => {
             rets[0] = Value::I64(func_id);
             rets[1] = Value::I64(env);
+            Ok(0)
+        }
+        LispVal::Primitive(pid) => {
+            rets[0] = Value::I64(-1);
+            rets[1] = Value::I64(pid);
             Ok(0)
         }
         _ => Err(HostError::Failed),

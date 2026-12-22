@@ -124,3 +124,96 @@ fn cli_and_repl_coverage() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("81"));
 }
+
+#[test]
+fn extra_r7rs_features_and_floats_coverage() {
+    use tiny_scheme::compiler::compile_program;
+    use tiny_scheme::parser::parse_program;
+    use tiny_scheme::runtime::run_source_captured;
+
+    let src = r#"
+(define out '())
+(when #t (set! out (cons 1 out)))
+(when #f (set! out (cons 99 out)))
+(unless #f (set! out (cons 2 out)))
+(unless #t (set! out (cons 98 out)))
+(if #f (set! out (cons 97 out)))
+(if #t (set! out (cons 3 out)))
+
+; Float arithmetic, division, quotient/remainder, comparisons, math
+(define f1 (+ 1.5 2.5))
+(define f2 (- 5.5 1.25))
+(define f3 (- 2.5))
+(define f4 (* 2.0 3.5))
+(define f5 (/ 7 2))
+(define f6 (/ 9.0 3.0))
+(define f7 (abs -3.5))
+(define q1 (quotient 17 5))
+(define r1 (remainder 17 5))
+(define ge1 (>= 5 5))
+(define ge2 (>= 4 5))
+(define fl1 (floor 3.7))
+(define ce1 (ceiling 3.2))
+(define tr1 (truncate -3.7))
+(define rd1 (round 3.5))
+(define in1 (inexact 7))
+(define ex1 (exact 7.0))
+(define sq1 (sqrt 2.0))
+(define pw1 (expt 2.0 3.0))
+(define in2 (inexact 3.5))
+(define ex2 (exact 7))
+
+; Strings & pairs & cxr
+(define st1 (string? "abc"))
+(define st2 (string? 42))
+(define sl1 (string-length "hello"))
+(define sc1 (string-copy "abcdef"))
+(define sc2 (string-copy "abcdef" 2))
+(define sb1 (substring "abcdef" 1 4))
+(define pair (cons 10 20))
+(set-car! pair 11)
+(set-cdr! pair 22)
+(define nested '((1 2) 3 4))
+(define c1 (caar nested))
+(define c2 (cdar nested))
+(define c3 (caddr nested))
+
+; Display / write formatting of procedures, apply, vectors, floats, nil
+(display '())
+(display f5)
+(display #(1 2 3))
+(display +)
+(display apply)
+(display (lambda (x) x))
+(newline)
+
+(list out f1 f2 f3 f4 f5 f6 f7 q1 r1 ge1 ge2 fl1 ce1 tr1 rd1 in1 ex1 in2 ex2
+      (> sq1 1.4) pw1 st1 st2 sl1 sc1 sc2 sb1 pair c1 c2 c3)
+"#;
+    let (printed, val) = run_source_captured(src).unwrap();
+    assert!(printed.contains("()"));
+    assert!(printed.contains("3.5"));
+    assert!(printed.contains("#(1 2 3)"));
+    assert!(printed.contains("#<primitive:"));
+    assert!(printed.contains("#<primitive:apply>"));
+    assert!(printed.contains("#<procedure:"));
+    assert!(val.contains("(3 2 1)"));
+    assert!(val.contains("\"bcd\""));
+    assert!(val.contains("(11 . 22)"));
+
+    // Compile/parse error Display coverage
+    for bad in [
+        "(when #t)",
+        "(unless #t)",
+        "(if #t)",
+        "(set! 1 2)",
+        "(lambda 1 2)",
+        "(define)",
+    ] {
+        let d = parse_program(bad).unwrap();
+        let err = compile_program("bad.scm", bad, &d).err().unwrap();
+        assert!(!err.to_string().is_empty());
+    }
+    let pe = parse_program("(").unwrap_err();
+    assert!(!pe.to_string().is_empty());
+}

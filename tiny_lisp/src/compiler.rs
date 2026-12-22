@@ -963,6 +963,33 @@ impl ModuleCompiler {
         );
 
         let r_out = asm.alloc_register(ValueType::I64);
+        // First-class primitive dispatch: `closure_parts` returns `(-1, prim_id)`!
+        let c_neg1 = asm.alloc_register(ValueType::I64);
+        let is_prim = asm.alloc_register(ValueType::Bool);
+        let prim_lbl = asm.label();
+        let closure_lbl = asm.label();
+        asm.const_i64(c_neg1, -1);
+        asm.i64_eq(is_prim, r_fid, c_neg1);
+        asm.br(is_prim, prim_lbl, closure_lbl);
+
+        asm.place(prim_lbl).map_err(|e| CompileError {
+            message: format!("apply prim label error: {e}"),
+            range: None,
+        })?;
+        asm.host_call(
+            Reg::EFFECT,
+            self.imports.prim_apply,
+            Reg::EFFECT,
+            &[r_cap_env, r_args],
+            &[r_out],
+        );
+        asm.ret(Reg::EFFECT, &[r_out]);
+
+        asm.place(closure_lbl).map_err(|e| CompileError {
+            message: format!("apply closure label error: {e}"),
+            range: None,
+        })?;
+
         let lambdas = self.lambda_funcs.clone();
         for fid in lambdas {
             let c_fid = asm.alloc_register(ValueType::I64);

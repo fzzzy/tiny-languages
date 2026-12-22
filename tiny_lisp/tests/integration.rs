@@ -142,3 +142,78 @@ fn cli_and_repl_coverage() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("49"));
 }
+
+#[test]
+fn extra_lisp15_primitives_and_ast_display() {
+    use tiny_lisp::compiler::compile_program;
+    use tiny_lisp::parser::parse_program;
+    use tiny_lisp::runtime::run_source_captured;
+
+    // Exercise ast::SExpr Display (Nil, Symbol, Int, proper list, dotted pair)
+    let exprs = parse_program("NIL FOO 42 (A B C) (A . B)").unwrap();
+    let shown: Vec<String> = exprs.iter().map(ToString::to_string).collect();
+    assert_eq!(shown, vec!["NIL", "FOO", "42", "(A B C)", "(A . B)"]);
+
+    // Exercise SETQ, EQUAL, NUMBERP, REVERSE, LENGTH, QUOTIENT, REMAINDER, ZEROP,
+    // GREATERP, ADD1, CDAR, CDDR, TERPRI, AND higher-order invocation of primitives via APPLY/funcall!
+    let src = r#"
+(SETQ GX 100)
+(DEFUN CALL1 (F X) (F X))
+(DEFUN CALL2 (F X Y) (F X Y))
+(PRINT (LIST
+  GX
+  (EQUAL (QUOTE (1 (2 3))) (QUOTE (1 (2 3))))
+  (EQUAL (QUOTE (1 2)) (QUOTE (1 3)))
+  (NUMBERP 42)
+  (NUMBERP (QUOTE A))
+  (REVERSE (QUOTE (1 2 3)))
+  (LENGTH (QUOTE (A B C D)))
+  (QUOTIENT 23 5)
+  (REMAINDER 23 5)
+  (ZEROP 0)
+  (ZEROP 3)
+  (GREATERP 9 4)
+  (ADD1 41)
+  (CDAR (QUOTE ((1 2 3) 4)))
+  (CDDR (QUOTE (1 2 3 4)))
+  (CAR NIL)
+  (CDR NIL)
+  (CALL1 CAR (QUOTE (10 20)))
+  (CALL1 CDR (QUOTE (10 20)))
+  (CALL2 CONS 1 2)
+  (CALL1 ATOM 7)
+  (CALL2 EQ 7 7)
+  (CALL1 NULL NIL)
+  (CALL2 EQUAL (QUOTE (A)) (QUOTE (A)))
+  (CALL1 NUMBERP 9)
+  (CALL1 PRINT 99)
+  (CALL1 (LAMBDA (X) X) (QUOTE OK))
+))
+(TERPRI)
+(PRINT CAR)
+(PRINT (LAMBDA (X) X))
+(TERPRI)
+(QUOTE DONE)
+"#;
+    let (printed, val) = run_source_captured(src).unwrap();
+    assert_eq!(val, "DONE");
+    assert!(printed.contains("100"));
+    assert!(printed.contains("(3 2 1)"));
+    assert!(printed.contains("#<PRIM:"));
+    assert!(printed.contains("#<LAMBDA:"));
+
+    // Compile/parse error Display coverage
+    for bad in [
+        "(SETQ 1 2)",
+        "(SETQ X)",
+        "(DEFUN 1 (X) X)",
+        "(LAMBDA 1 2)",
+        "(QUOTE)",
+        "(LABEL 1 2)",
+    ] {
+        let e = parse_program(bad).unwrap();
+        let err = compile_program("bad.lisp", bad, &e).err().unwrap();
+        assert!(!err.to_string().is_empty());
+    }
+    assert!(!parse_program("(").unwrap_err().to_string().is_empty());
+}
