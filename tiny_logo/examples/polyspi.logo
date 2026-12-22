@@ -1,0 +1,13 @@
+; Classic Papert / Harvey tail-recursive POLYSPI spiral (Mindstorms, 1980)!
+; Compiled to an O(1)-stack self-tail-call loop on execution_tape.
+
+TO POLYSPI :side :angle :inc :max
+  IF :side > :max [ STOP ]
+  SETPENCOLOR INT (:side / 18)
+  FD :side
+  RT :angle
+  POLYSPI :side + :inc :angle :inc :max
+END
+
+SETPENSIZE 1.4
+POLYSPI 2 89 2.5 560

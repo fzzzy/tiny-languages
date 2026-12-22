@@ -99,3 +99,33 @@ fn examples_compile_bind_source_maps_and_render_png_and_svg() {
         assert!(png.len() > 1000);
     }
 }
+
+#[test]
+fn deep_self_tail_recursion_runs_in_constant_stack() {
+    // execution_tape default max call depth is small (e.g. 64-1024); 25,000 recursive
+    // calls ONLY succeed because tiny_logo compiles self-tail-calls into O(1) loops!
+    let src = "\
+TO COUNTDOWN :n :acc
+  IF :n = 0 [
+    PRINT :acc
+    STOP
+  ]
+  COUNTDOWN :n - 1 :acc + :n
+END
+
+COUNTDOWN 25000 0
+";
+    let (out, _) = run_source_captured(src).unwrap();
+    // 25000 * 25001 / 2 = 312,512,500
+    assert_eq!(out, "312512500\n");
+}
+
+#[test]
+fn polyspi_example_runs_and_renders() {
+    let src = include_str!("../examples/polyspi.logo");
+    let prog = parse_program(src).unwrap();
+    let (compiled, _) = compile_program("polyspi.logo", src, &prog).unwrap();
+    assert!(compiled.source_map.bind(&compiled.program).is_ok());
+    let (_, state) = run_source_captured(src).unwrap();
+    assert!(state.segments.len() > 200);
+}

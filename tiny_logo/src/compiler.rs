@@ -135,6 +135,11 @@ struct FunctionEmitter<'a> {
     asm: Asm,
     /// Parameter name -> register holding its `F64` value (`Reg(1..=arity)`).
     params: HashMap<String, Reg>,
+    /// Ordered parameter registers (`Reg(1..=arity)`) for self-tail-call updates.
+    param_regs: Vec<Reg>,
+    /// `(proc_name, entry_label)` when compiling a named `TO ... END` procedure,
+    /// enabling O(1)-stack self-tail-call optimization (`jmp entry_label`).
+    self_tail: Option<(String, execution_tape::asm::Label)>,
     ranges: SpanMappings,
     r_zero: Reg,
     r_one: Reg,
@@ -146,14 +151,18 @@ impl<'a> FunctionEmitter<'a> {
         builder: &'a mut ProgramBuilder,
         imports: HostImports,
         procs: &'a HashMap<String, ProcInfo>,
+        proc_name: Option<&str>,
         param_names: &[String],
-    ) -> Self {
+    ) -> Result<Self, CompileError> {
         let mut asm = Asm::new();
         let mut reg_types = vec![ValueType::Unit];
         let mut params = HashMap::new();
+        let mut param_regs = Vec::with_capacity(param_names.len());
         for (i, name) in param_names.iter().enumerate() {
             reg_types.push(ValueType::F64);
-            params.insert(name.clone(), Reg((i + 1) as u32));
+            let r = Reg((i + 1) as u32);
+            params.insert(name.clone(), r);
+            param_regs.push(r);
         }
         asm.set_register_types(reg_types);
 
@@ -164,17 +173,31 @@ impl<'a> FunctionEmitter<'a> {
         asm.const_f64(r_one, 1.0);
         asm.const_f64(r_deg2rad, PI / 180.0);
 
-        Self {
+        let self_tail = if let Some(name) = proc_name {
+            let entry_lbl = asm.label();
+            asm.jmp(entry_lbl);
+            asm.place(entry_lbl).map_err(|e| CompileError {
+                message: format!("failed to place procedure entry label: {e}"),
+                range: None,
+            })?;
+            Some((name.to_string(), entry_lbl))
+        } else {
+            None
+        };
+
+        Ok(Self {
             builder,
             imports,
             procs,
             asm,
             params,
+            param_regs,
+            self_tail,
             ranges: Vec::new(),
             r_zero,
             r_one,
             r_deg2rad,
-        }
+        })
     }
 
     fn note_span(&mut self, range: &Range<usize>) {
@@ -350,14 +373,15 @@ impl<'a> FunctionEmitter<'a> {
         }
     }
 
-    fn emit_stmts(&mut self, stmts: &[Stmt]) -> Result<(), CompileError> {
-        for stmt in stmts {
-            self.emit_stmt(stmt)?;
+    fn emit_stmts(&mut self, stmts: &[Stmt], in_tail: bool) -> Result<(), CompileError> {
+        let last = stmts.len().saturating_sub(1);
+        for (idx, stmt) in stmts.iter().enumerate() {
+            self.emit_stmt(stmt, in_tail && idx == last)?;
         }
         Ok(())
     }
 
-    fn emit_stmt(&mut self, stmt: &Stmt) -> Result<(), CompileError> {
+    fn emit_stmt(&mut self, stmt: &Stmt, in_tail: bool) -> Result<(), CompileError> {
         self.note_span(&stmt.range);
         match &stmt.kind {
             StmtKind::Forward(e) => {
@@ -543,7 +567,7 @@ impl<'a> FunctionEmitter<'a> {
                 self.place(body_lbl, &stmt.range)?;
                 self.asm
                     .host_call(Reg::EFFECT, self.imports.rep_set, Reg::EFFECT, &[idx], &[]);
-                self.emit_stmts(body)?;
+                self.emit_stmts(body, false)?;
                 let next_idx = self.asm.alloc_register(ValueType::F64);
                 self.asm.f64_add(next_idx, idx, self.r_one);
                 self.asm.mov(idx, next_idx);
@@ -559,7 +583,7 @@ impl<'a> FunctionEmitter<'a> {
                 let end_lbl = self.asm.label();
                 self.asm.br(cond_reg, then_lbl, end_lbl);
                 self.place(then_lbl, &stmt.range)?;
-                self.emit_stmts(then_body)?;
+                self.emit_stmts(then_body, in_tail)?;
                 self.asm.jmp(end_lbl);
                 self.place(end_lbl, &stmt.range)?;
             }
@@ -574,10 +598,10 @@ impl<'a> FunctionEmitter<'a> {
                 let end_lbl = self.asm.label();
                 self.asm.br(cond_reg, then_lbl, else_lbl);
                 self.place(then_lbl, &stmt.range)?;
-                self.emit_stmts(then_body)?;
+                self.emit_stmts(then_body, in_tail)?;
                 self.asm.jmp(end_lbl);
                 self.place(else_lbl, &stmt.range)?;
-                self.emit_stmts(else_body)?;
+                self.emit_stmts(else_body, in_tail)?;
                 self.asm.jmp(end_lbl);
                 self.place(end_lbl, &stmt.range)?;
             }
@@ -630,8 +654,30 @@ impl<'a> FunctionEmitter<'a> {
                 for a in args {
                     arg_regs.push(self.emit_expr(a)?);
                 }
-                self.asm
-                    .call(Reg::EFFECT, info.fid, Reg::EFFECT, &arg_regs, &[]);
+                if in_tail
+                    && let Some((ref self_name, entry_lbl)) = self.self_tail
+                    && self_name == callee
+                {
+                    // Proper self-tail-call optimization: snapshot all new argument
+                    // values into fresh temporaries first (so swapped params like
+                    // `FOO :b :a` cannot clobber each other), update parameter
+                    // registers, and jump back to procedure entry in O(1) stack!
+                    let mut temps = Vec::with_capacity(arg_regs.len());
+                    for r in arg_regs {
+                        let tmp = self.asm.alloc_register(ValueType::F64);
+                        self.asm.mov(tmp, r);
+                        temps.push(tmp);
+                    }
+                    for (&dst, src) in self.param_regs.iter().zip(temps) {
+                        self.asm.mov(dst, src);
+                    }
+                    self.asm.jmp(entry_lbl);
+                    let dead = self.asm.label();
+                    self.place(dead, &stmt.range)?;
+                } else {
+                    self.asm
+                        .call(Reg::EFFECT, info.fid, Reg::EFFECT, &arg_regs, &[]);
+                }
             }
         }
         Ok(())
@@ -816,8 +862,8 @@ pub fn compile_program(
     }
 
     // Emit top-level `main`
-    let mut main_em = FunctionEmitter::new(&mut builder, imports, &procs, &[]);
-    main_em.emit_stmts(&program.stmts)?;
+    let mut main_em = FunctionEmitter::new(&mut builder, imports, &procs, None, &[])?;
+    main_em.emit_stmts(&program.stmts, false)?;
     let (main_fid, main_ranges) = main_em.finish("main", 0)?;
     for (pc, r) in main_ranges {
         all_mappings.push((main_fid, pc, r));
@@ -863,8 +909,14 @@ fn compile_proc(
     procs: &HashMap<String, ProcInfo>,
     proc_def: &ProcDef,
 ) -> Result<(FuncId, SpanMappings), CompileError> {
-    let mut em = FunctionEmitter::new(builder, imports, procs, &proc_def.params);
+    let mut em = FunctionEmitter::new(
+        builder,
+        imports,
+        procs,
+        Some(&proc_def.name),
+        &proc_def.params,
+    )?;
     em.note_span(&proc_def.range);
-    em.emit_stmts(&proc_def.body)?;
+    em.emit_stmts(&proc_def.body, true)?;
     em.finish(&proc_def.name, proc_def.params.len())
 }

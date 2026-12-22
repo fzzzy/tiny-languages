@@ -1,14 +1,14 @@
 # tiny-languages
 
-Five classic tiny programming languages parsed with `arbeto` and compiled directly to verified `execution_tape` bytecode with `SourceMap` spans and interactive REPLs.
+Five classic tiny programming languages parsed with [`arbeto`](https://github.com/forest-rs/interloko) and compiled directly to verified [`execution_tape`](https://github.com/forest-rs/execution) bytecode with `SourceMap` spans and interactive REPLs / renderers.
 
 ## Languages
 
-- **`tiny_basic`** — Dennis Allison's Tiny BASIC (1976) + Li-Chen Wang's Palo Alto Tiny BASIC (`FOR`/`NEXT`/`STEP`, `@(i)` array, `RND`/`ABS`/`SIZE`, computed `GOTO`/`GOSUB`, multi-statement lines, `PRINT` formatting, REPL). Reference PDFs in `tiny_basic/docs/`.
-- **`tiny_forth`** — Forth-2012 Core subset (64-bit cells, colon definitions compiled to native `execution_tape` functions, `RECURSE`, `IF`/`ELSE`/`THEN`, `BEGIN`/`UNTIL`/`WHILE`/`REPEAT`/`AGAIN`, `DO`/`LOOP`/`+LOOP`/`I`/`J`/`LEAVE`, return stack, `VARIABLE`/`CONSTANT`, linear byte/cell memory, strings, `ok` REPL). Reference PDFs in `tiny_forth/docs/`.
-- **`tiny_lisp`** — McCarthy LISP 1.5 (1960 / 1962) with the 7 primitives, `LAMBDA`, `LABEL` self-recursion, `DEFUN`/`DEFINE`, `COND`, dotted pairs, and McCarthy's 1960 metacircular `EVAL.` running in `tiny_lisp/examples/metacircular.lisp`. Reference PDFs in `tiny_lisp/docs/`.
-- **`tiny_scheme`** — R7RS-small Scheme subset (true Lisp-1 lexical closures, `set!`, **proper tail calls** via trampoline, variadic `lambda`, `apply`, `let`/`let*`/`letrec`/named `let`, `quasiquote`/`,`/`,@`, vectors, strings, floats/ints, REPL). Official R7RS-small PDF in `tiny_scheme/docs/r7rs.pdf`.
-- **`tiny_logo`** — UCBLogo-inspired Logo turtle graphics (`TO`/`END` recursive procedures, `REPEAT`/`REPCOUNT`, `IF`/`IFELSE`, `MAKE`, `FD`/`BK`/`RT`/`LT`/`PU`/`PD`/`SETXY`/`ARC`/`SETPENCOLOR`/`SETPENSIZE`, native `f64` trig & math on `execution_tape`, rendering standalone `.png` & `.svg` images).
+- **[`tiny_basic`](tiny_basic/README.md)** — Dennis Allison's Tiny BASIC (1976) + Li-Chen Wang's Palo Alto Tiny BASIC (`FOR`/`NEXT`/`STEP`, `@(i)` array, `RND`/`ABS`/`SIZE`, computed `GOTO`/`GOSUB`, multi-statement lines, `PRINT` formatting, REPL). See [`tiny_basic/README.md`](tiny_basic/README.md) for all reference links and local PDFs in `tiny_basic/docs/`.
+- **[`tiny_forth`](tiny_forth/README.md)** — Forth-2012 Core subset (64-bit cells, colon definitions compiled to native `execution_tape` functions, `RECURSE`, `IF`/`ELSE`/`THEN`, `BEGIN`/`UNTIL`/`WHILE`/`REPEAT`/`AGAIN`, `DO`/`LOOP`/`+LOOP`/`I`/`J`/`LEAVE`, return stack, `VARIABLE`/`CONSTANT`, linear byte/cell memory, strings, `ok` REPL, 538 `core.fr` assertions). See [`tiny_forth/README.md`](tiny_forth/README.md) for all reference links and `tiny_forth/docs/`.
+- **[`tiny_lisp`](tiny_lisp/README.md)** — McCarthy LISP 1.5 (1960 / 1962) with the 7 primitives, `LAMBDA`, `LABEL` self-recursion, `DEFUN`/`DEFINE`, dotted pairs, and McCarthy's 1960 metacircular `EVAL.` running in `tiny_lisp/examples/metacircular.lisp`. See [`tiny_lisp/README.md`](tiny_lisp/README.md) for all reference links and `tiny_lisp/docs/`.
+- **[`tiny_scheme`](tiny_scheme/README.md)** — R7RS-small Scheme subset (true Lisp-1 lexical closures, `set!`, **proper tail calls** via trampoline, variadic `lambda`, `apply`, `let`/`let*`/`letrec`/named `let`, `quasiquote`/`,`/`,@`, vectors, strings, floats/ints, REPL, 272 `r7rs-tests.scm` assertions). See [`tiny_scheme/README.md`](tiny_scheme/README.md) for all reference links and `tiny_scheme/docs/`.
+- **[`tiny_logo`](tiny_logo/README.md)** — UCBLogo-inspired Logo turtle graphics (`TO`/`END` recursive procedures with **proper self-tail-recursion**, `REPEAT`/`REPCOUNT`, `IF`/`IFELSE`, `MAKE`, `FD`/`BK`/`RT`/`LT`/`PU`/`PD`/`SETXY`/`ARC`/`SETPENCOLOR`/`SETPENSIZE`, native `f64` trig & math on `execution_tape`, rendering standalone `.png` & `.svg` images). See [`tiny_logo/README.md`](tiny_logo/README.md) for all reference links and `tiny_logo/docs/`.
 
 ## Running
 
