@@ -217,3 +217,20 @@ fn extra_lisp15_primitives_and_ast_display() {
     }
     assert!(!parse_program("(").unwrap_err().to_string().is_empty());
 }
+
+#[test]
+fn malformed_lisp_syntax_and_overflow_errors() {
+    use tiny_lisp::parser::parse_program;
+
+    for bad in [
+        "9999999999999999999999999999999",
+        "(A B",
+        ")",
+        "(A . )",
+        "(A . B C)",
+        "'",
+    ] {
+        let err = parse_program(bad).expect_err(&format!("expected parse error for {bad:?}"));
+        assert!(!err.to_string().is_empty());
+    }
+}

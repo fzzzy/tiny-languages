@@ -227,3 +227,23 @@ fn string_escape_sequences_coverage() {
     assert_eq!(printed, "a\nb\rc\td\"e\\fzg");
     assert_eq!(val, "13");
 }
+
+#[test]
+fn malformed_scheme_syntax_and_overflow_errors() {
+    use tiny_scheme::parser::parse_program;
+
+    for bad in [
+        "9999999999999999999999999999999",
+        "\"unclosed string",
+        "(1 2",
+        "#(1 2",
+        ")",
+        "(1 . )",
+        "(1 . 2 3)",
+        "#z",
+        "'",
+    ] {
+        let err = parse_program(bad).expect_err(&format!("expected parse error for {bad:?}"));
+        assert!(!err.to_string().is_empty());
+    }
+}

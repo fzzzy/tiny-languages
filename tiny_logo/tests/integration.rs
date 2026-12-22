@@ -262,3 +262,21 @@ EARLY 25
     assert_eq!(state.segments.len(), 1);
     assert!((state.y - 25.0).abs() < 1e-9);
 }
+
+#[test]
+fn malformed_logo_syntax_errors() {
+    for bad in [
+        "REPEAT 4 [ FD 10",
+        "FD (1 + 2",
+        "TO FOO\nFD 10\n",
+        "FD",
+        "SETXY 10",
+        "MAKE \"x",
+        "SETPENCOLOR [1 2]",
+        "ARC 90",
+        "]",
+    ] {
+        let err = parse_program(bad).expect_err(&format!("expected parse error for {bad:?}"));
+        assert!(!err.to_string().is_empty());
+    }
+}

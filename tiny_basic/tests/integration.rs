@@ -403,3 +403,31 @@ fn unary_plus_and_negated_term_coverage() {
         "out={out:?}"
     );
 }
+
+#[test]
+fn malformed_basic_syntax_and_range_errors() {
+    use tiny_basic::parser::{parse_program, parse_statement, parse_statements};
+
+    for bad in [
+        "0 PRINT 1\n",
+        "40000 PRINT 1\n",
+        "999999 PRINT 1\n",
+        "10 PRINT 40000\n",
+        "10 PRINT 999999999999999\n",
+        "10 PRINT \"unclosed\n",
+        "10 IF 1\n",
+        "10 FOR X = 1\n",
+        "10 PRINT (1 + 2\n",
+        "NOTALINE\n",
+    ] {
+        let err = parse_program(bad).expect_err(&format!("expected parse error for {bad:?}"));
+        assert!(!err.to_string().is_empty());
+    }
+    assert!(!parse_statement("???").unwrap_err().to_string().is_empty());
+    assert!(
+        !parse_statements("PRINT 1 +")
+            .unwrap_err()
+            .to_string()
+            .is_empty()
+    );
+}

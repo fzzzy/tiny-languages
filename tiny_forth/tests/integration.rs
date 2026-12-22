@@ -251,3 +251,13 @@ COUNT3 .
             .is_empty()
     );
 }
+
+#[test]
+fn malformed_forth_syntax_errors() {
+    use tiny_forth::parser::parse_program;
+
+    for bad in [";", "ELSE", "THEN", "UNTIL", "REPEAT", "LOOP", "+LOOP"] {
+        let err = parse_program(bad).expect_err(&format!("expected parse error for {bad:?}"));
+        assert!(!err.to_string().is_empty());
+    }
+}
