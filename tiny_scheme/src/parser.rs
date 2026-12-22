@@ -95,6 +95,14 @@ fn child_by_rule<'t, 'g, 's>(
     node.children().find(|child| child.is_rule(rule))
 }
 
+fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
+    child_by_binding(node, binding).expect("grammar guarantees required binding")
+}
+
+fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
+    child_by_rule(node, rule).expect("grammar guarantees required rule")
+}
+
 fn wrap_tagged_list(tag: &str, inner: Datum, range: Range<usize>) -> Datum {
     let sym = Datum {
         kind: DatumKind::Symbol(tag.into()),
@@ -140,44 +148,27 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
     let range = node.span().start..node.span().end;
     match node.element().alternative_name {
         Some("quote") => {
-            let q = child_by_rule(node, "quote-datum")
-                .ok_or_else(|| err_at(node.span(), "missing quote-datum"))?;
-            let inner = lower_datum(
-                child_by_binding(q, "inner")
-                    .ok_or_else(|| err_at(q.span(), "missing quoted datum"))?,
-            )?;
+            let q = req_rule(node, "quote-datum");
+            let inner = lower_datum(req_binding(q, "inner"))?;
             Ok(wrap_tagged_list("quote", inner, range))
         }
         Some("quasiquote") => {
-            let q = child_by_rule(node, "quasiquote-datum")
-                .ok_or_else(|| err_at(node.span(), "missing quasiquote-datum"))?;
-            let inner = lower_datum(
-                child_by_binding(q, "inner")
-                    .ok_or_else(|| err_at(q.span(), "missing quasiquoted datum"))?,
-            )?;
+            let q = req_rule(node, "quasiquote-datum");
+            let inner = lower_datum(req_binding(q, "inner"))?;
             Ok(wrap_tagged_list("quasiquote", inner, range))
         }
         Some("unquote") => {
-            let q = child_by_rule(node, "unquote-datum")
-                .ok_or_else(|| err_at(node.span(), "missing unquote-datum"))?;
-            let inner = lower_datum(
-                child_by_binding(q, "inner")
-                    .ok_or_else(|| err_at(q.span(), "missing unquoted datum"))?,
-            )?;
+            let q = req_rule(node, "unquote-datum");
+            let inner = lower_datum(req_binding(q, "inner"))?;
             Ok(wrap_tagged_list("unquote", inner, range))
         }
         Some("unquote_splicing") => {
-            let q = child_by_rule(node, "unquote-splicing-datum")
-                .ok_or_else(|| err_at(node.span(), "missing unquote-splicing-datum"))?;
-            let inner = lower_datum(
-                child_by_binding(q, "inner")
-                    .ok_or_else(|| err_at(q.span(), "missing unquote-splicing datum"))?,
-            )?;
+            let q = req_rule(node, "unquote-splicing-datum");
+            let inner = lower_datum(req_binding(q, "inner"))?;
             Ok(wrap_tagged_list("unquote-splicing", inner, range))
         }
         Some("vector") => {
-            let v = child_by_rule(node, "vector-datum")
-                .ok_or_else(|| err_at(node.span(), "missing vector-datum"))?;
+            let v = req_rule(node, "vector-datum");
             let items = children_by_binding(v, "items")
                 .into_iter()
                 .map(lower_datum)
@@ -188,27 +179,20 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
             })
         }
         Some("list") => {
-            let lst = child_by_rule(node, "list-datum")
-                .ok_or_else(|| err_at(node.span(), "missing list-datum"))?;
+            let lst = req_rule(node, "list-datum");
             match lst.element().alternative_name {
                 Some("nil") => Ok(Datum {
                     kind: DatumKind::Nil,
                     range,
                 }),
                 Some("cons") => {
-                    let first = lower_datum(
-                        child_by_binding(lst, "first")
-                            .ok_or_else(|| err_at(lst.span(), "missing list head"))?,
-                    )?;
+                    let first = lower_datum(req_binding(lst, "first"))?;
                     let mut elems = vec![first];
                     for r in children_by_binding(lst, "rest") {
                         elems.push(lower_datum(r)?);
                     }
                     let mut acc = if let Some(tail) = child_by_binding(lst, "tail") {
-                        lower_datum(
-                            child_by_binding(tail, "cdr")
-                                .ok_or_else(|| err_at(tail.span(), "missing dotted cdr"))?,
-                        )?
+                        lower_datum(req_binding(tail, "cdr"))?
                     } else {
                         Datum {
                             kind: DatumKind::Nil,
@@ -225,12 +209,11 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
                     acc.range = range;
                     Ok(acc)
                 }
-                _ => Err(err_at(lst.span(), "invalid list")),
+                _ => unreachable!("grammar guarantees valid alternative"),
             }
         }
         Some("bool") => {
-            let b = child_by_rule(node, "bool-lit")
-                .ok_or_else(|| err_at(node.span(), "missing bool-lit"))?;
+            let b = req_rule(node, "bool-lit");
             let val = matches!(b.text(), "#t" | "#true");
             Ok(Datum {
                 kind: DatumKind::Bool(val),
@@ -238,16 +221,14 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
             })
         }
         Some("string") => {
-            let s = child_by_rule(node, "string-lit")
-                .ok_or_else(|| err_at(node.span(), "missing string-lit"))?;
+            let s = req_rule(node, "string-lit");
             Ok(Datum {
                 kind: DatumKind::Str(unescape_scheme_string(s.text())),
                 range,
             })
         }
         Some("float") => {
-            let f = child_by_rule(node, "float-lit")
-                .ok_or_else(|| err_at(node.span(), "missing float-lit"))?;
+            let f = req_rule(node, "float-lit");
             let val: f64 = f
                 .text()
                 .parse()
@@ -258,8 +239,7 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
             })
         }
         Some("int") => {
-            let i = child_by_rule(node, "int-lit")
-                .ok_or_else(|| err_at(node.span(), "missing int-lit"))?;
+            let i = req_rule(node, "int-lit");
             let val: i64 = i
                 .text()
                 .parse()
@@ -270,13 +250,12 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
             })
         }
         Some("symbol") => {
-            let sym = child_by_rule(node, "symbol")
-                .ok_or_else(|| err_at(node.span(), "missing symbol"))?;
+            let sym = req_rule(node, "symbol");
             Ok(Datum {
                 kind: DatumKind::Symbol(sym.text().to_string()),
                 range,
             })
         }
-        _ => Err(err_at(node.span(), "invalid Scheme datum")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }

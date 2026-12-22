@@ -95,16 +95,20 @@ fn child_by_rule<'t, 'g, 's>(
     node.children().find(|child| child.is_rule(rule))
 }
 
+fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
+    child_by_binding(node, binding).expect("grammar guarantees required binding")
+}
+
+fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
+    child_by_rule(node, rule).expect("grammar guarantees required rule")
+}
+
 fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
     let range = node.span().start..node.span().end;
     match node.element().alternative_name {
         Some("quote") => {
-            let q = child_by_rule(node, "quote-expr")
-                .ok_or_else(|| err_at(node.span(), "missing quote-expr"))?;
-            let inner = lower_sexpr(
-                child_by_binding(q, "inner")
-                    .ok_or_else(|| err_at(q.span(), "missing quoted expression"))?,
-            )?;
+            let q = req_rule(node, "quote-expr");
+            let inner = lower_sexpr(req_binding(q, "inner"))?;
             let quote_sym = SExpr {
                 kind: SExprKind::Symbol("QUOTE".into()),
                 range: range.start..(range.start + 1).min(range.end),
@@ -123,27 +127,20 @@ fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
             })
         }
         Some("list") => {
-            let lst = child_by_rule(node, "list-expr")
-                .ok_or_else(|| err_at(node.span(), "missing list-expr"))?;
+            let lst = req_rule(node, "list-expr");
             match lst.element().alternative_name {
                 Some("nil") => Ok(SExpr {
                     kind: SExprKind::Nil,
                     range,
                 }),
                 Some("cons") => {
-                    let first = lower_sexpr(
-                        child_by_binding(lst, "first")
-                            .ok_or_else(|| err_at(lst.span(), "missing list head"))?,
-                    )?;
+                    let first = lower_sexpr(req_binding(lst, "first"))?;
                     let mut elems = vec![first];
                     for r in children_by_binding(lst, "rest") {
                         elems.push(lower_sexpr(r)?);
                     }
                     let mut acc = if let Some(tail) = child_by_binding(lst, "tail") {
-                        lower_sexpr(
-                            child_by_binding(tail, "cdr")
-                                .ok_or_else(|| err_at(tail.span(), "missing dotted cdr"))?,
-                        )?
+                        lower_sexpr(req_binding(tail, "cdr"))?
                     } else {
                         SExpr {
                             kind: SExprKind::Nil,
@@ -160,12 +157,11 @@ fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
                     acc.range = range;
                     Ok(acc)
                 }
-                _ => Err(err_at(lst.span(), "invalid list")),
+                _ => unreachable!("grammar guarantees valid alternative"),
             }
         }
         Some("int") => {
-            let il = child_by_rule(node, "int-lit")
-                .ok_or_else(|| err_at(node.span(), "missing int-lit"))?;
+            let il = req_rule(node, "int-lit");
             let val: i64 = il
                 .text()
                 .parse()
@@ -176,8 +172,7 @@ fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
             })
         }
         Some("symbol") => {
-            let sym = child_by_rule(node, "symbol")
-                .ok_or_else(|| err_at(node.span(), "missing symbol"))?;
+            let sym = req_rule(node, "symbol");
             let upper = sym.text().to_ascii_uppercase();
             if upper == "NIL" {
                 Ok(SExpr {
@@ -191,6 +186,6 @@ fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
                 })
             }
         }
-        _ => Err(err_at(node.span(), "invalid S-expression")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }

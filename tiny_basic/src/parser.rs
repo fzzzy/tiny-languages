@@ -61,14 +61,7 @@ pub fn parse_program(source: &str) -> Result<BasicProgram, ParseError> {
                 .parser()
                 .parse("line", line_slice, line_start)
                 .map_err(from_grammar_error)?;
-            let number_node =
-                child_by_binding(parsed.matched().expect("matched root node"), "number")
-                    .ok_or_else(|| {
-                        err_at(
-                            parsed.matched().expect("matched root node").span(),
-                            "expected line number",
-                        )
-                    })?;
+            let number_node = req_binding(parsed.matched().expect("matched root node"), "number");
             let number = parse_line_number_node(number_node)?;
 
             if let Some(body_node) =
@@ -150,6 +143,14 @@ fn child_by_rule<'t, 'g, 's>(
     node.children().find(|child| child.is_rule(rule))
 }
 
+fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
+    child_by_binding(node, binding).expect("grammar guarantees required binding")
+}
+
+fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
+    child_by_rule(node, rule).expect("grammar guarantees required rule")
+}
+
 fn parse_line_number_node(node: SyntaxNode<'_, '_, '_>) -> Result<u16, ParseError> {
     let n: u16 = node.text().parse().map_err(|_| {
         err_at(
@@ -167,18 +168,8 @@ fn parse_line_number_node(node: SyntaxNode<'_, '_, '_>) -> Result<u16, ParseErro
 }
 
 fn parse_var_node(node: SyntaxNode<'_, '_, '_>) -> Result<u8, ParseError> {
-    let b = node
-        .text()
-        .as_bytes()
-        .first()
-        .copied()
-        .ok_or_else(|| err_at(node.span(), "expected variable (A-Z)"))?;
-    if node.text().len() != 1 || !b.is_ascii_alphabetic() {
-        return Err(err_at(
-            node.span(),
-            "Tiny BASIC variables must be a single letter A-Z",
-        ));
-    }
+    let b = node.text().as_bytes()[0];
+    debug_assert!(node.text().len() == 1 && b.is_ascii_alphabetic());
     Ok(b.to_ascii_uppercase() - b'A')
 }
 
@@ -192,31 +183,24 @@ fn parse_string_node(node: SyntaxNode<'_, '_, '_>) -> Result<String, ParseError>
 fn lower_lvalue(node: SyntaxNode<'_, '_, '_>) -> Result<LValue, ParseError> {
     match node.element().alternative_name {
         Some("var") => {
-            let v = child_by_rule(node, "var")
-                .ok_or_else(|| err_at(node.span(), "missing variable in lvalue"))?;
+            let v = req_rule(node, "var");
             Ok(LValue::Var(parse_var_node(v)?))
         }
         Some("array") => {
-            let arr = child_by_rule(node, "array-access")
-                .ok_or_else(|| err_at(node.span(), "missing array-access"))?;
-            let idx = lower_expr(
-                child_by_binding(arr, "index")
-                    .ok_or_else(|| err_at(arr.span(), "missing array index"))?,
-            )?;
+            let arr = req_rule(node, "array-access");
+            let idx = lower_expr(req_binding(arr, "index"))?;
             Ok(LValue::Array(idx))
         }
-        _ => Err(err_at(node.span(), "expected variable or @(expr)")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
 
 fn lower_stmt_list(node: SyntaxNode<'_, '_, '_>) -> Result<Vec<Stmt>, ParseError> {
     let mut stmts = Vec::new();
-    let first =
-        child_by_binding(node, "first").ok_or_else(|| err_at(node.span(), "missing statement"))?;
+    let first = req_binding(node, "first");
     stmts.push(lower_statement(first)?);
     for tail in node.children().filter(|c| c.is_rule("stmt-tail")) {
-        let s = child_by_binding(tail, "stmt")
-            .ok_or_else(|| err_at(tail.span(), "missing statement after separator"))?;
+        let s = req_binding(tail, "stmt");
         stmts.push(lower_statement(s)?);
     }
     Ok(stmts)
@@ -225,55 +209,44 @@ fn lower_stmt_list(node: SyntaxNode<'_, '_, '_>) -> Result<Vec<Stmt>, ParseError
 fn lower_print_item(item: SyntaxNode<'_, '_, '_>) -> Result<PrintElem, ParseError> {
     match item.element().alternative_name {
         Some("width") => {
-            let w_node = child_by_rule(item, "width-item")
-                .ok_or_else(|| err_at(item.span(), "missing width specifier"))?;
-            let expr = lower_expr(
-                child_by_binding(w_node, "width")
-                    .ok_or_else(|| err_at(w_node.span(), "missing width expression"))?,
-            )?;
+            let w_node = req_rule(item, "width-item");
+            let expr = lower_expr(req_binding(w_node, "width"))?;
             Ok(PrintElem::Width(expr))
         }
         Some("string") => {
-            let s_node = child_by_rule(item, "string-literal")
-                .ok_or_else(|| err_at(item.span(), "missing string literal"))?;
+            let s_node = req_rule(item, "string-literal");
             Ok(PrintElem::Str(parse_string_node(s_node)?))
         }
         Some("expr") => {
-            let e_node = child_by_rule(item, "expr")
-                .ok_or_else(|| err_at(item.span(), "missing expression in PRINT"))?;
+            let e_node = req_rule(item, "expr");
             Ok(PrintElem::Expr(lower_expr(e_node)?))
         }
-        _ => Err(err_at(item.span(), "invalid PRINT item")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
 
 fn lower_statement(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
     match node.element().alternative_name {
         Some("rem") => {
-            let rem_stmt = child_by_rule(node, "rem-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing REM body"))?;
+            let rem_stmt = req_rule(node, "rem-stmt");
             let text = child_by_rule(rem_stmt, "rem-rest")
                 .map(|n| n.text().trim().to_string())
                 .unwrap_or_default();
             Ok(Stmt::Rem(text))
         }
         Some("print") => {
-            let print_stmt = child_by_rule(node, "print-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing PRINT body"))?;
+            let print_stmt = req_rule(node, "print-stmt");
             let mut items = Vec::new();
             let mut newline = true;
             if let Some(body) = child_by_rule(print_stmt, "print-body") {
-                let first = child_by_binding(body, "first")
-                    .ok_or_else(|| err_at(body.span(), "missing first PRINT item"))?;
+                let first = req_binding(body, "first");
                 let mut width_active = first.element().alternative_name == Some("width");
                 let mut prev_kind = first.element().alternative_name;
                 items.push(lower_print_item(first)?);
 
                 for tail in body.children().filter(|c| c.is_rule("print-tail")) {
-                    let sep = child_by_binding(tail, "sep")
-                        .ok_or_else(|| err_at(tail.span(), "missing PRINT separator"))?;
-                    let next_item = child_by_binding(tail, "item")
-                        .ok_or_else(|| err_at(tail.span(), "missing PRINT item after separator"))?;
+                    let sep = req_binding(tail, "sep");
+                    let next_item = req_binding(tail, "item");
                     let next_kind = next_item.element().alternative_name;
                     // In PATB, strings print verbatim with `,`; emit a single space between
                     // unformatted comma-separated numeric values (e.g. `PRINT 1, 2` or
@@ -305,37 +278,19 @@ fn lower_statement(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
             Ok(Stmt::Print { items, newline })
         }
         Some("if") => {
-            let if_stmt = child_by_rule(node, "if-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing IF body"))?;
-            let cond = lower_expr(
-                child_by_binding(if_stmt, "cond")
-                    .ok_or_else(|| err_at(if_stmt.span(), "missing IF condition"))?,
-            )?;
-            let then_body = child_by_binding(if_stmt, "then_body")
-                .ok_or_else(|| err_at(if_stmt.span(), "missing THEN statement"))?;
+            let if_stmt = req_rule(node, "if-stmt");
+            let cond = lower_expr(req_binding(if_stmt, "cond"))?;
+            let then_body = req_binding(if_stmt, "then_body");
             let then_stmts = lower_stmt_list(then_body)?;
             Ok(Stmt::If { cond, then_stmts })
         }
         Some("for") => {
-            let for_stmt = child_by_rule(node, "for-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing FOR body"))?;
-            let var = parse_var_node(
-                child_by_rule(for_stmt, "var")
-                    .ok_or_else(|| err_at(for_stmt.span(), "missing loop variable in FOR"))?,
-            )?;
-            let start = lower_expr(
-                child_by_binding(for_stmt, "start")
-                    .ok_or_else(|| err_at(for_stmt.span(), "missing FOR start expr"))?,
-            )?;
-            let limit = lower_expr(
-                child_by_binding(for_stmt, "limit")
-                    .ok_or_else(|| err_at(for_stmt.span(), "missing FOR TO limit expr"))?,
-            )?;
+            let for_stmt = req_rule(node, "for-stmt");
+            let var = parse_var_node(req_rule(for_stmt, "var"))?;
+            let start = lower_expr(req_binding(for_stmt, "start"))?;
+            let limit = lower_expr(req_binding(for_stmt, "limit"))?;
             let step = if let Some(step_node) = child_by_binding(for_stmt, "step") {
-                Some(lower_expr(
-                    child_by_binding(step_node, "value")
-                        .ok_or_else(|| err_at(step_node.span(), "missing FOR STEP expr"))?,
-                )?)
+                Some(lower_expr(req_binding(step_node, "value"))?)
             } else {
                 None
             };
@@ -347,102 +302,72 @@ fn lower_statement(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
             })
         }
         Some("next") => {
-            let next_stmt = child_by_rule(node, "next-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing NEXT body"))?;
-            let var = parse_var_node(
-                child_by_rule(next_stmt, "var")
-                    .ok_or_else(|| err_at(next_stmt.span(), "missing loop variable in NEXT"))?,
-            )?;
+            let next_stmt = req_rule(node, "next-stmt");
+            let var = parse_var_node(req_rule(next_stmt, "var"))?;
             Ok(Stmt::Next(var))
         }
         Some("goto") => {
-            let goto_stmt = child_by_rule(node, "goto-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing GOTO body"))?;
-            let target = lower_expr(
-                child_by_binding(goto_stmt, "target")
-                    .ok_or_else(|| err_at(goto_stmt.span(), "missing GOTO target"))?,
-            )?;
+            let goto_stmt = req_rule(node, "goto-stmt");
+            let target = lower_expr(req_binding(goto_stmt, "target"))?;
             Ok(Stmt::Goto(target))
         }
         Some("gosub") => {
-            let gosub_stmt = child_by_rule(node, "gosub-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing GOSUB body"))?;
-            let target = lower_expr(
-                child_by_binding(gosub_stmt, "target")
-                    .ok_or_else(|| err_at(gosub_stmt.span(), "missing GOSUB target"))?,
-            )?;
+            let gosub_stmt = req_rule(node, "gosub-stmt");
+            let target = lower_expr(req_binding(gosub_stmt, "target"))?;
             Ok(Stmt::Gosub(target))
         }
         Some("return") => Ok(Stmt::Return),
         Some("input") => {
-            let input_stmt = child_by_rule(node, "input-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing INPUT body"))?;
+            let input_stmt = req_rule(node, "input-stmt");
             let mut items = Vec::new();
-            let first = child_by_binding(input_stmt, "first")
-                .ok_or_else(|| err_at(input_stmt.span(), "missing INPUT item"))?;
+            let first = req_binding(input_stmt, "first");
             items.push(lower_input_item(first)?);
             for tail in input_stmt.children().filter(|c| c.is_rule("input-tail")) {
-                let it = child_by_binding(tail, "item")
-                    .ok_or_else(|| err_at(tail.span(), "missing INPUT item"))?;
+                let it = req_binding(tail, "item");
                 items.push(lower_input_item(it)?);
             }
             Ok(Stmt::Input(items))
         }
         Some("let") => {
-            let let_stmt = child_by_rule(node, "let-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing LET body"))?;
+            let let_stmt = req_rule(node, "let-stmt");
             Ok(Stmt::Let(lower_assigns(let_stmt)?))
         }
         Some("implicit_let") => {
-            let let_stmt = child_by_rule(node, "implicit-let-stmt")
-                .ok_or_else(|| err_at(node.span(), "missing assignment body"))?;
+            let let_stmt = req_rule(node, "implicit-let-stmt");
             Ok(Stmt::Let(lower_assigns(let_stmt)?))
         }
         Some("end") => Ok(Stmt::End),
         Some("stop") => Ok(Stmt::Stop),
-        _ => Err(err_at(
-            node.span(),
-            "expected Tiny BASIC statement (PRINT, IF, FOR, NEXT, GOTO, GOSUB, RETURN, INPUT, LET, END, STOP, REM)",
-        )),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
 
 fn lower_input_item(node: SyntaxNode<'_, '_, '_>) -> Result<InputItem, ParseError> {
     match node.element().alternative_name {
         Some("prompt") => {
-            let s = child_by_rule(node, "string-literal")
-                .ok_or_else(|| err_at(node.span(), "missing prompt string in INPUT"))?;
+            let s = req_rule(node, "string-literal");
             Ok(InputItem::Prompt(parse_string_node(s)?))
         }
         Some("target") => {
-            let lv = child_by_rule(node, "lvalue")
-                .ok_or_else(|| err_at(node.span(), "missing target in INPUT"))?;
+            let lv = req_rule(node, "lvalue");
             Ok(InputItem::Target(lower_lvalue(lv)?))
         }
-        _ => Err(err_at(node.span(), "invalid INPUT item")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
 
 fn lower_assign(node: SyntaxNode<'_, '_, '_>) -> Result<(LValue, Expr), ParseError> {
-    let target = lower_lvalue(
-        child_by_binding(node, "target")
-            .ok_or_else(|| err_at(node.span(), "missing target in assignment"))?,
-    )?;
-    let expr = lower_expr(
-        child_by_binding(node, "value")
-            .ok_or_else(|| err_at(node.span(), "missing value in assignment"))?,
-    )?;
+    let target = lower_lvalue(req_binding(node, "target"))?;
+    let expr = lower_expr(req_binding(node, "value"))?;
     Ok((target, expr))
 }
 
 fn lower_assigns(node: SyntaxNode<'_, '_, '_>) -> Result<Vec<(LValue, Expr)>, ParseError> {
     let mut out = Vec::new();
-    let first = child_by_binding(node, "first")
-        .ok_or_else(|| err_at(node.span(), "missing first assignment"))?;
+    let first = req_binding(node, "first");
     out.push(lower_assign(first)?);
     for tail in node.children().filter(|c| c.is_rule("assign-tail")) {
-        let a = child_by_binding(tail, "assign")
-            .ok_or_else(|| err_at(tail.span(), "missing assignment after ','"))?;
+        let a = req_binding(tail, "assign");
         out.push(lower_assign(a)?);
     }
     Ok(out)
@@ -451,12 +376,8 @@ fn lower_assigns(node: SyntaxNode<'_, '_, '_>) -> Result<Vec<(LValue, Expr)>, Pa
 fn lower_expr(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
     match node.element().alternative_name {
         Some("rel") => {
-            let lhs = lower_arith(
-                child_by_binding(node, "lhs")
-                    .ok_or_else(|| err_at(node.span(), "missing lhs in relational expr"))?,
-            )?;
-            let op_node = child_by_binding(node, "op")
-                .ok_or_else(|| err_at(node.span(), "missing relational operator"))?;
+            let lhs = lower_arith(req_binding(node, "lhs"))?;
+            let op_node = req_binding(node, "op");
             let op = match op_node.element().alternative_name {
                 Some("eq") => RelOp::Eq,
                 Some("ne" | "ne_rev" | "ne_hash") => RelOp::Ne,
@@ -464,12 +385,9 @@ fn lower_expr(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
                 Some("le") => RelOp::Le,
                 Some("gt") => RelOp::Gt,
                 Some("ge") => RelOp::Ge,
-                _ => return Err(err_at(op_node.span(), "unknown relational operator")),
+                _ => unreachable!("grammar guarantees valid alternative"),
             };
-            let rhs = lower_arith(
-                child_by_binding(node, "rhs")
-                    .ok_or_else(|| err_at(node.span(), "missing rhs in relational expr"))?,
-            )?;
+            let rhs = lower_arith(req_binding(node, "rhs"))?;
             Ok(Expr {
                 kind: ExprKind::Rel {
                     op,
@@ -480,11 +398,10 @@ fn lower_expr(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             })
         }
         Some("arith") => {
-            let a = child_by_rule(node, "arith")
-                .ok_or_else(|| err_at(node.span(), "missing arith in expr"))?;
+            let a = req_rule(node, "arith");
             lower_arith(a)
         }
-        _ => Err(err_at(node.span(), "invalid expression")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
 
@@ -496,14 +413,8 @@ fn lower_arith(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             } else {
                 BinOp::Sub
             };
-            let lhs = lower_arith(
-                child_by_binding(node, "lhs")
-                    .ok_or_else(|| err_at(node.span(), "missing lhs in binary expr"))?,
-            )?;
-            let rhs = lower_term(
-                child_by_binding(node, "rhs")
-                    .ok_or_else(|| err_at(node.span(), "missing rhs in binary expr"))?,
-            )?;
+            let lhs = lower_arith(req_binding(node, "lhs"))?;
+            let rhs = lower_term(req_binding(node, "rhs"))?;
             Ok(Expr {
                 kind: ExprKind::Binary {
                     op,
@@ -514,10 +425,8 @@ fn lower_arith(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             })
         }
         Some("unary") => {
-            let u = child_by_rule(node, "unary-expr")
-                .ok_or_else(|| err_at(node.span(), "missing unary-expr"))?;
-            let val_node = child_by_binding(u, "value")
-                .ok_or_else(|| err_at(u.span(), "missing unary operand"))?;
+            let u = req_rule(node, "unary-expr");
+            let val_node = req_binding(u, "value");
             match u.element().alternative_name {
                 Some("neg") => {
                     // Preserve Tiny BASIC's literal `-32768` (i16::MIN) handling
@@ -536,15 +445,14 @@ fn lower_arith(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
                     })
                 }
                 Some("pos") => lower_term(val_node),
-                _ => Err(err_at(u.span(), "unknown unary expression")),
+                _ => unreachable!("grammar guarantees valid alternative"),
             }
         }
         Some("term") => {
-            let t = child_by_rule(node, "term")
-                .ok_or_else(|| err_at(node.span(), "missing term in expr"))?;
+            let t = req_rule(node, "term");
             lower_term(t)
         }
-        _ => Err(err_at(node.span(), "invalid arithmetic expression")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
 
@@ -570,14 +478,8 @@ fn lower_term(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             } else {
                 BinOp::Div
             };
-            let lhs = lower_term(
-                child_by_binding(node, "lhs")
-                    .ok_or_else(|| err_at(node.span(), "missing lhs in term"))?,
-            )?;
-            let rhs = lower_factor(
-                child_by_binding(node, "rhs")
-                    .ok_or_else(|| err_at(node.span(), "missing rhs in term"))?,
-            )?;
+            let lhs = lower_term(req_binding(node, "lhs"))?;
+            let rhs = lower_factor(req_binding(node, "rhs"))?;
             Ok(Expr {
                 kind: ExprKind::Binary {
                     op,
@@ -588,55 +490,39 @@ fn lower_term(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             })
         }
         Some("factor") => {
-            let f = child_by_rule(node, "factor")
-                .ok_or_else(|| err_at(node.span(), "missing factor in term"))?;
+            let f = req_rule(node, "factor");
             lower_factor(f)
         }
-        _ => Err(err_at(node.span(), "invalid term")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
 
 fn lower_factor(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
     match node.element().alternative_name {
         Some("paren") => {
-            let mut inner = lower_expr(
-                child_by_binding(node, "inner")
-                    .ok_or_else(|| err_at(node.span(), "missing parenthesized expr"))?,
-            )?;
+            let mut inner = lower_expr(req_binding(node, "inner"))?;
             inner.range = node.span().start..node.span().end;
             Ok(inner)
         }
         Some("array") => {
-            let arr = child_by_rule(node, "array-access")
-                .ok_or_else(|| err_at(node.span(), "missing array-access"))?;
-            let idx = lower_expr(
-                child_by_binding(arr, "index")
-                    .ok_or_else(|| err_at(arr.span(), "missing array index"))?,
-            )?;
+            let arr = req_rule(node, "array-access");
+            let idx = lower_expr(req_binding(arr, "index"))?;
             Ok(Expr {
                 kind: ExprKind::Array(Box::new(idx)),
                 range: node.span().start..node.span().end,
             })
         }
         Some("rnd") => {
-            let call = child_by_rule(node, "rnd-call")
-                .ok_or_else(|| err_at(node.span(), "missing RND call"))?;
-            let arg = lower_expr(
-                child_by_binding(call, "arg")
-                    .ok_or_else(|| err_at(call.span(), "missing RND argument"))?,
-            )?;
+            let call = req_rule(node, "rnd-call");
+            let arg = lower_expr(req_binding(call, "arg"))?;
             Ok(Expr {
                 kind: ExprKind::Rnd(Box::new(arg)),
                 range: node.span().start..node.span().end,
             })
         }
         Some("abs") => {
-            let call = child_by_rule(node, "abs-call")
-                .ok_or_else(|| err_at(node.span(), "missing ABS call"))?;
-            let arg = lower_expr(
-                child_by_binding(call, "arg")
-                    .ok_or_else(|| err_at(call.span(), "missing ABS argument"))?,
-            )?;
+            let call = req_rule(node, "abs-call");
+            let arg = lower_expr(req_binding(call, "arg"))?;
             Ok(Expr {
                 kind: ExprKind::Abs(Box::new(arg)),
                 range: node.span().start..node.span().end,
@@ -647,8 +533,7 @@ fn lower_factor(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             range: node.span().start..node.span().end,
         }),
         Some("number") => {
-            let num_node = child_by_rule(node, "number")
-                .ok_or_else(|| err_at(node.span(), "missing number literal"))?;
+            let num_node = req_rule(node, "number");
             let val: i32 = num_node.text().parse().map_err(|_| {
                 err_at(
                     num_node.span(),
@@ -667,17 +552,13 @@ fn lower_factor(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             })
         }
         Some("var") => {
-            let v_node = child_by_rule(node, "var")
-                .ok_or_else(|| err_at(node.span(), "missing variable"))?;
+            let v_node = req_rule(node, "var");
             let var = parse_var_node(v_node)?;
             Ok(Expr {
                 kind: ExprKind::Var(var),
                 range: node.span().start..node.span().end,
             })
         }
-        _ => Err(err_at(
-            node.span(),
-            "expected number, variable, @(expr), RND, ABS, SIZE, or '('",
-        )),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }

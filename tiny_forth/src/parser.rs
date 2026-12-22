@@ -98,6 +98,14 @@ fn child_by_rule<'t, 'g, 's>(
     node.children().find(|child| child.is_rule(rule))
 }
 
+fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
+    child_by_binding(node, binding).expect("grammar guarantees required binding")
+}
+
+fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
+    child_by_rule(node, rule).expect("grammar guarantees required rule")
+}
+
 /// Normalize Forth word names to uppercase (Forth-2012 Core words are case-insensitive;
 /// e.g. `DUP` and `dup` refer to the same word).
 pub(crate) fn normalize_word(name: &str) -> String {
@@ -107,10 +115,8 @@ pub(crate) fn normalize_word(name: &str) -> String {
 fn lower_top_item(node: SyntaxNode<'_, '_, '_>) -> Result<TopItem, ParseError> {
     match node.element().alternative_name {
         Some("colon_def") => {
-            let def = child_by_rule(node, "colon-def")
-                .ok_or_else(|| err_at(node.span(), "missing colon definition"))?;
-            let name_node = child_by_binding(def, "name")
-                .ok_or_else(|| err_at(def.span(), "missing word name after ':'"))?;
+            let def = req_rule(node, "colon-def");
+            let name_node = req_binding(def, "name");
             let body = children_by_binding(def, "body")
                 .into_iter()
                 .map(lower_body_item)
@@ -122,41 +128,34 @@ fn lower_top_item(node: SyntaxNode<'_, '_, '_>) -> Result<TopItem, ParseError> {
             })
         }
         Some("variable") => {
-            let decl = child_by_rule(node, "variable-decl")
-                .ok_or_else(|| err_at(node.span(), "missing VARIABLE declaration"))?;
-            let name_node = child_by_binding(decl, "name")
-                .ok_or_else(|| err_at(decl.span(), "missing name after VARIABLE"))?;
+            let decl = req_rule(node, "variable-decl");
+            let name_node = req_binding(decl, "name");
             Ok(TopItem::Variable {
                 name: normalize_word(name_node.text()),
                 range: decl.span().start..decl.span().end,
             })
         }
         Some("constant") => {
-            let decl = child_by_rule(node, "constant-decl")
-                .ok_or_else(|| err_at(node.span(), "missing CONSTANT declaration"))?;
-            let name_node = child_by_binding(decl, "name")
-                .ok_or_else(|| err_at(decl.span(), "missing name after CONSTANT"))?;
+            let decl = req_rule(node, "constant-decl");
+            let name_node = req_binding(decl, "name");
             Ok(TopItem::Constant {
                 name: normalize_word(name_node.text()),
                 range: decl.span().start..decl.span().end,
             })
         }
         Some("create") => {
-            let decl = child_by_rule(node, "create-decl")
-                .ok_or_else(|| err_at(node.span(), "missing CREATE declaration"))?;
-            let name_node = child_by_binding(decl, "name")
-                .ok_or_else(|| err_at(decl.span(), "missing name after CREATE"))?;
+            let decl = req_rule(node, "create-decl");
+            let name_node = req_binding(decl, "name");
             Ok(TopItem::Create {
                 name: normalize_word(name_node.text()),
                 range: decl.span().start..decl.span().end,
             })
         }
         Some("body") => {
-            let b = child_by_rule(node, "body-item")
-                .ok_or_else(|| err_at(node.span(), "missing body item"))?;
+            let b = req_rule(node, "body-item");
             Ok(TopItem::Exec(lower_body_item(b)?))
         }
-        _ => Err(err_at(node.span(), "invalid top-level Forth item")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
 
@@ -164,8 +163,7 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
     let range = node.span().start..node.span().end;
     let kind = match node.element().alternative_name {
         Some("if") => {
-            let blk = child_by_rule(node, "if-block")
-                .ok_or_else(|| err_at(node.span(), "missing IF block"))?;
+            let blk = req_rule(node, "if-block");
             let then_body = children_by_binding(blk, "then_body")
                 .into_iter()
                 .map(lower_body_item)
@@ -184,14 +182,12 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
             }
         }
         Some("begin") => {
-            let blk = child_by_rule(node, "begin-block")
-                .ok_or_else(|| err_at(node.span(), "missing BEGIN block"))?;
+            let blk = req_rule(node, "begin-block");
             let head = children_by_binding(blk, "head")
                 .into_iter()
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
-            let tail = child_by_binding(blk, "tail")
-                .ok_or_else(|| err_at(blk.span(), "missing UNTIL / AGAIN / WHILE..REPEAT"))?;
+            let tail = req_binding(blk, "tail");
             match tail.element().alternative_name {
                 Some("until") => NodeKind::BeginUntil { body: head },
                 Some("again") => NodeKind::BeginAgain { body: head },
@@ -202,42 +198,36 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
                         .collect::<Result<Vec<_>, _>>()?;
                     NodeKind::BeginWhileRepeat { cond: head, body }
                 }
-                _ => return Err(err_at(tail.span(), "invalid BEGIN loop terminator")),
+                _ => unreachable!("grammar guarantees valid alternative"),
             }
         }
         Some("do") => {
-            let blk = child_by_rule(node, "do-block")
-                .ok_or_else(|| err_at(node.span(), "missing DO block"))?;
+            let blk = req_rule(node, "do-block");
             let body = children_by_binding(blk, "body")
                 .into_iter()
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
-            let end_kw = child_by_binding(blk, "end_kw")
-                .ok_or_else(|| err_at(blk.span(), "missing LOOP or +LOOP"))?;
+            let end_kw = req_binding(blk, "end_kw");
             let plus = end_kw.element().alternative_name == Some("plus_loop");
             NodeKind::DoLoop { body, plus }
         }
         Some("dot_quote") => {
-            let dq = child_by_rule(node, "dot-quote")
-                .ok_or_else(|| err_at(node.span(), "missing .\" string"))?;
+            let dq = req_rule(node, "dot-quote");
             // Strip opening `." ` (3 bytes) and closing `"` (1 byte)
             let raw = dq.text();
             let text = &raw[3..raw.len() - 1];
             NodeKind::DotQuote(text.to_string())
         }
         Some("s_quote") => {
-            let sq = child_by_rule(node, "s-quote")
-                .ok_or_else(|| err_at(node.span(), "missing S\" string"))?;
+            let sq = req_rule(node, "s-quote");
             // Strip opening `S" ` (3 bytes) and closing `"` (1 byte)
             let raw = sq.text();
             let text = &raw[3..raw.len() - 1];
             NodeKind::SQuote(text.to_string())
         }
         Some("char_lit") => {
-            let cl = child_by_rule(node, "char-lit")
-                .ok_or_else(|| err_at(node.span(), "missing CHAR literal"))?;
-            let ch_node = child_by_binding(cl, "ch")
-                .ok_or_else(|| err_at(cl.span(), "missing character after CHAR"))?;
+            let cl = req_rule(node, "char-lit");
+            let ch_node = req_binding(cl, "ch");
             let ch = ch_node
                 .text()
                 .chars()
@@ -247,11 +237,10 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
         }
 
         Some("word") => {
-            let wc = child_by_rule(node, "word-call")
-                .ok_or_else(|| err_at(node.span(), "missing word"))?;
+            let wc = req_rule(node, "word-call");
             NodeKind::Word(normalize_word(wc.text()))
         }
-        _ => return Err(err_at(node.span(), "invalid Forth token")),
+        _ => unreachable!("grammar guarantees valid alternative"),
     };
     Ok(Node { kind, range })
 }
