@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "arbeto"
 version = "0.1.0"
-source = "git+https://github.com/forest-rs/interloko?rev=e7b80734#e7b8073453066dee7ffffcb6b37b8e0e0ac6ecdc"
+source = "git+https://github.com/forest-rs/interloko?rev=7cab92aa#7cab92aabee120c9c18f0dce5cabff56b26c652c"
 dependencies = [
  "opinionated",
 ]
