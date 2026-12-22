@@ -292,3 +292,73 @@ fn compiler_validation_errors_coverage() {
         assert!(!err.to_string().is_empty());
     }
 }
+
+#[test]
+fn runtime_edge_cases_and_traps_coverage() {
+    use tiny_scheme::runtime::run_source_captured;
+
+    // Valid edge cases: unary `/`, exact int `/`, float `string->number`, mixed int-float `-`
+    let (_, val) = run_source_captured(
+        r#"(list (/ 4) (/ 2.0) (/ 12 3) (- 10 2.5) (string->number "3.5") (string->number "nope"))"#,
+    )
+    .unwrap();
+    assert_eq!(val, "(0.25 0.5 4 7.5 3.5 #f)");
+
+    // Runtime type, arity, and bounds traps across core primitives
+    for trap_src in [
+        "(/ 1 0)",
+        "(/ 0)",
+        "(/ 1.0 0.0)",
+        "(quotient 1 0)",
+        "(quotient 1)",
+        "(remainder 1 0)",
+        "(remainder 1)",
+        "(car 42)",
+        "(car)",
+        "(cdr 42)",
+        "(set-car! 42 1)",
+        "(set-car! 42)",
+        "(set-cdr! 42 1)",
+        "(vector-ref #(1 2) 5)",
+        "(vector-ref 42 0)",
+        "(vector-ref #(1))",
+        "(vector-set! #(1 2) 5 0)",
+        "(vector-set! 42 0 1)",
+        "(vector-set! #(1) 0)",
+        "(vector->list 42)",
+        "(vector->list)",
+        "(list->vector 42)",
+        "(string-length 42)",
+        "(string-length)",
+        "(string->number 42)",
+        "(string->number)",
+        "(substring 42 0 1)",
+        "(substring \"abc\" 2 1)",
+        "(substring \"abc\" 0 9)",
+        "(substring)",
+        "(string=? 42 \"a\")",
+        "(string=? \"a\")",
+        "(boolean=? 1 #t)",
+        "(boolean=? #t)",
+        "(symbol=? 1 'a)",
+        "(symbol=? 'a)",
+        "(member 1)",
+        "(list-set! '(1 2) 5 9)",
+        "(list-set! '(1 2) 0)",
+        "(vector-copy 42)",
+        "(vector-copy #(1 2) 5)",
+        "(vector-copy! 42 0 #(1))",
+        "(vector-copy! #(1) 0 #(1 2))",
+        "(vector-fill! 42 0)",
+        "(vector-fill! #(1 2) 0 5)",
+        "(set! nonexistent 1)",
+        "nonexistent",
+        "((lambda (x) x) 1 2)",
+        "(42 1)",
+    ] {
+        assert!(
+            run_source_captured(trap_src).is_err(),
+            "expected runtime trap for {trap_src:?}"
+        );
+    }
+}

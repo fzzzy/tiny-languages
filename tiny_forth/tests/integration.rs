@@ -271,3 +271,52 @@ fn recurse_outside_colon_is_compile_error() {
     let err = compile_program("bad.fs", "RECURSE", &p).err().unwrap();
     assert!(err.to_string().contains("RECURSE"));
 }
+
+#[test]
+fn runtime_key_and_bounds_traps_coverage() {
+    use tiny_forth::runtime::run_source_captured;
+
+    // KEY reading a byte from real reader (`Cursor`) + trapping cleanly on EOF!
+    use execution_tape::vm::Limits;
+    use std::io::Cursor;
+    use tiny_forth::compiler::compile_program;
+    use tiny_forth::parser::parse_program;
+    use tiny_forth::runtime::{ForthHostState, run_compiled};
+
+    let p = parse_program("KEY .").unwrap();
+    let (c, entry) = compile_program("k.fs", "KEY .", &p).unwrap();
+    let st = ForthHostState::new(Cursor::new(vec![65u8]), Vec::<u8>::new());
+    let vm = run_compiled(&c, entry, st, Limits::default()).unwrap();
+    assert_eq!(
+        String::from_utf8(vm.host().state().writer.clone()).unwrap(),
+        "65 "
+    );
+
+    // KEY on EOF traps cleanly
+    assert!(run_source_captured("KEY", []).is_err());
+
+    for trap_src in [
+        "-1 PICK",
+        "99 PICK",
+        "-1 @",
+        "9999999 @",
+        "1 -1 !",
+        "1 9999999 !",
+        "-1 5 TYPE",
+        "0 -1 TYPE",
+        "-1 5 65 FILL",
+        "-1 0 5 MOVE",
+        "DROP",
+        "SWAP",
+        "OVER",
+        "ROT",
+        "2DUP",
+        "2OVER",
+        ">R",
+    ] {
+        assert!(
+            run_source_captured(trap_src, []).is_err(),
+            "expected runtime trap for {trap_src:?}"
+        );
+    }
+}

@@ -270,3 +270,36 @@ fn compiler_validation_errors_and_progn_coverage() {
         assert!(!err.to_string().is_empty());
     }
 }
+
+#[test]
+fn runtime_traps_and_first_class_terpri_coverage() {
+    use tiny_lisp::runtime::run_source_captured;
+
+    // First-class PRIM_TERPRI via higher-order call
+    let (printed, _) =
+        run_source_captured("(DEFUN CALL0 (F) (F)) (CALL0 TERPRI) (QUOTE OK)").unwrap();
+    assert_eq!(printed, "\n");
+
+    for trap_src in [
+        "(QUOTIENT 10 0)",
+        "(QUOTIENT 10)",
+        "(REMAINDER 10 0)",
+        "(REMAINDER 10)",
+        "(GREATERP 1)",
+        "(MEMBER 1)",
+        "(CAR 42)",
+        "(CDR 42)",
+        "(+ 1 (QUOTE A))",
+        "(REVERSE (QUOTE (1 . 2)))",
+        "(DEFUN CALL1 (F X) (F X)) (CALL1 ATOM 1 2)",
+        "(DEFUN CALL1 (F X) (F X)) (CALL1 NUMBERP 1 2)",
+        "(DEFUN F (X) X) (F 1 2)",
+        "(42 1)",
+        "UNBOUND_SYM_XYZ",
+    ] {
+        assert!(
+            run_source_captured(trap_src).is_err(),
+            "expected runtime trap for {trap_src:?}"
+        );
+    }
+}

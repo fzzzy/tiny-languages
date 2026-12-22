@@ -280,3 +280,30 @@ fn malformed_logo_syntax_errors() {
         assert!(!err.to_string().is_empty());
     }
 }
+
+#[test]
+fn runtime_edge_cases_and_bg_coverage() {
+    use tiny_logo::runtime::LogoHostState;
+
+    let src = "\
+MAKE \"flag 1
+IF :flag [ PRINT 1.5 ]
+FD 0
+PU
+ARC 90 30
+PD
+ARC 0 30
+ARC 90 0
+";
+    let (out, state) = run_source_captured(src).unwrap();
+    assert_eq!(out, "1.5\n");
+    let custom = state.with_bg((10, 20, 30));
+    assert_eq!(custom.bg_color, (10, 20, 30));
+    assert_eq!(&custom.render_png(32, 32)[..8], b"\x89PNG\r\n\x1a\n");
+
+    let _ = LogoHostState::new(Vec::<u8>::new()).with_bg((0, 0, 0));
+    // RANDOM 0 runtime trap
+    assert!(run_source_captured("PRINT RANDOM 0").is_err());
+    // Unbound global variable trap
+    assert!(run_source_captured("PRINT :NO_SUCH_VAR").is_err());
+}

@@ -431,3 +431,45 @@ fn malformed_basic_syntax_and_range_errors() {
             .is_empty()
     );
 }
+
+#[test]
+fn input_retry_eof_and_edge_traps_coverage() {
+    use execution_tape::vm::Limits;
+    use std::io::Cursor;
+    use tiny_basic::compiler::compile_program;
+    use tiny_basic::parser::parse_program;
+    use tiny_basic::runtime::{BasicHostState, run_compiled};
+
+    let src = "10 INPUT A
+20 PRINT A, RND(10)
+30 END
+";
+    let parsed = parse_program(src).unwrap();
+    let compiled = compile_program("in.bas", src, &parsed).unwrap();
+    let state = BasicHostState::new(
+        Cursor::new(
+            b"oops
+42
+"
+            .to_vec(),
+        ),
+        Vec::<u8>::new(),
+    )
+    .with_rng_seed(0);
+    let vm = run_compiled(&compiled, state, Limits::default()).unwrap();
+    let out = String::from_utf8(vm.host().state().writer.clone()).unwrap();
+    assert!(out.contains("REDO FROM START"), "out={out:?}");
+    assert!(out.contains("42"), "out={out:?}");
+
+    // INPUT on EOF traps cleanly
+    let eof_st = BasicHostState::new(Cursor::new(Vec::<u8>::new()), Vec::<u8>::new());
+    assert!(run_compiled(&compiled, eof_st, Limits::default()).is_err());
+
+    // RND(0) runtime trap
+    let bad = "10 PRINT RND(0)
+";
+    let p = parse_program(bad).unwrap();
+    let c = compile_program("rnd0.bas", bad, &p).unwrap();
+    let st = BasicHostState::new(Cursor::new(Vec::<u8>::new()), Vec::<u8>::new());
+    assert!(run_compiled(&c, st, Limits::default()).is_err());
+}
