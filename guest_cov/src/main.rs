@@ -1,5 +1,6 @@
 //! Collects real guest-program line coverage across all five `tiny-languages`
-//! example programs by running every compiled `execution_tape` binary with
+//! example programs AND official conformance suites (`core.fr` and
+//! `r7rs-tests.scm`) by running every compiled `execution_tape` binary with
 //! `TraceMask::INSTR`, mapping every executed `(FuncId, Pc)` back through the
 //! tape's verified `SourceMap`, and writing a JSON coverage summary + per-line
 //! hit counts to `coverage/guest-coverage.json`.
@@ -57,7 +58,6 @@ fn collect_line_coverage(
     let mut executable_lines: BTreeSet<usize> = BTreeSet::new();
     let mut line_hits: BTreeMap<usize, u64> = BTreeMap::new();
 
-    // Enumerate every instruction in every compiled function and check its mapped source line.
     for (func_idx, _) in program.functions.iter().enumerate() {
         let fid = FuncId(func_idx as u32);
         let dis =
@@ -95,37 +95,42 @@ fn collect_line_coverage(
     })
 }
 
-fn trace_basic(
+/// Trace a Tiny BASIC program across one or more scripted sessions and merge line hits!
+fn trace_basic_sessions(
     root: &Path,
     rel: &str,
-    stdin_text: &str,
+    sessions: &[&str],
 ) -> Result<GuestFileReport, Box<dyn std::error::Error>> {
     let source = std::fs::read_to_string(root.join(rel))?;
     let parsed = tiny_basic::parser::parse_program(&source)?;
     let compiled = tiny_basic::compiler::compile_program(rel, &source, &parsed)?;
-    let state = tiny_basic::runtime::BasicHostState::new(
-        Cursor::new(stdin_text.as_bytes().to_vec()),
-        Vec::<u8>::new(),
-    );
-    let mut sink = PcHitSink::default();
-    let limits = Limits {
-        fuel: 10_000_000,
-        ..Limits::default()
-    };
-    tiny_basic::runtime::run_compiled_traced(
-        &compiled,
-        state,
-        limits,
-        TraceMask::INSTR,
-        Some(&mut sink),
-    )?;
+    let mut merged = PcHitSink::default();
+
+    for stdin_text in sessions {
+        let state = tiny_basic::runtime::BasicHostState::new(
+            Cursor::new(stdin_text.as_bytes().to_vec()),
+            Vec::<u8>::new(),
+        );
+        let limits = Limits {
+            fuel: 10_000_000,
+            ..Limits::default()
+        };
+        tiny_basic::runtime::run_compiled_traced(
+            &compiled,
+            state,
+            limits,
+            TraceMask::INSTR,
+            Some(&mut merged),
+        )?;
+    }
+
     collect_line_coverage(
         "tiny_basic",
         rel,
         &source,
         &compiled.program,
         &compiled.source_map,
-        &sink,
+        &merged,
     )
 }
 
@@ -155,6 +160,199 @@ fn trace_forth(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::e
         &compiled.source_map,
         &sink,
     )
+}
+
+/// Trace the official Forth-2012 `core.fr` conformance suite line-by-line against `core.fr`!
+fn trace_forth_core_fr(root: &Path) -> Result<GuestFileReport, Box<dyn std::error::Error>> {
+    const REL: &str = "tiny_forth/tests/forth2012/core.fr";
+    const ENABLED_SECTIONS: &[&str] = &[
+        "TESTING BASIC ASSUMPTIONS",
+        "TESTING BOOLEANS: INVERT AND OR XOR",
+        "TESTING 2* 2/ LSHIFT RSHIFT",
+        "TESTING COMPARISONS: 0= = 0< < > U< MIN MAX",
+        "TESTING STACK OPS: 2DROP 2DUP 2OVER 2SWAP ?DUP DEPTH DROP DUP OVER ROT SWAP",
+        "TESTING >R R> R@",
+        "TESTING ADD/SUBTRACT: + - 1+ 1- ABS NEGATE",
+        "TESTING MULTIPLY: S>D * M* UM*",
+        "TESTING DIVIDE: FM/MOD SM/REM UM/MOD */ */MOD / /MOD MOD",
+        "TESTING HERE , @ ! CELL+ CELLS C, C@ C! CHARS 2@ 2! ALIGN ALIGNED +! ALLOT",
+        "TESTING CHAR [CHAR] [ ] BL S\"",
+        "TESTING IF ELSE THEN BEGIN WHILE REPEAT UNTIL RECURSE",
+        "TESTING DO LOOP +LOOP I J UNLOOP LEAVE EXIT",
+        "TESTING FILL MOVE",
+    ];
+
+    let source = std::fs::read_to_string(root.join(REL))?;
+    let mut line_hits: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut total_instrs: u64 = 0;
+
+    // Mark every non-comment `T{ ...` assertion line in the entire file as an executable test line
+    // (0 hits initially) so the report honestly shows how much of `core.fr` our subset executes!
+    for (idx, raw) in source.lines().enumerate() {
+        let t = raw.trim();
+        if t.starts_with("T{") || t.starts_with(": ") || t.starts_with("VARIABLE ") {
+            line_hits.insert(idx + 1, 0);
+        }
+    }
+
+    fn strip_comment(line: &str) -> &str {
+        let b = line.as_bytes();
+        for i in 0..b.len() {
+            if b[i] == b'\\'
+                && (i == 0 || b[i - 1].is_ascii_whitespace())
+                && (i + 1 == b.len() || b[i + 1].is_ascii_whitespace())
+            {
+                return &line[..i];
+            }
+        }
+        line
+    }
+
+    let mut prelude = String::from("HEX\n");
+    let mut in_enabled = false;
+    let mut pending_t: Option<(usize, String)> = None;
+    let mut pending_colon: Option<(usize, String)> = None;
+
+    for (idx, raw_line) in source.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if let Some(rest) = trimmed.strip_prefix("TESTING ") {
+            let section = format!("TESTING {}", rest.trim());
+            in_enabled = ENABLED_SECTIONS.contains(&section.as_str());
+            pending_t = None;
+            pending_colon = None;
+            continue;
+        }
+        if !in_enabled {
+            continue;
+        }
+        if trimmed.contains("[ GC1 ] LITERAL")
+            || trimmed.contains("GC3")
+            || trimmed.contains("GI5")
+            || trimmed.contains("WHILE DUP 5 < WHILE")
+            || trimmed.starts_with("TESTING ")
+            || trimmed.starts_with(": IFFLOORED")
+            || trimmed.starts_with(": IFSYM")
+            || trimmed.contains("POSTPONE \\")
+            || trimmed.starts_with("IFFLOORED")
+        {
+            continue;
+        }
+        let stripped = trimmed
+            .strip_prefix("IFSYM")
+            .map(str::trim_start)
+            .unwrap_or(raw_line);
+        let code = strip_comment(stripped).trim();
+        if code.is_empty() {
+            continue;
+        }
+
+        if let Some((start_ln, mut buf)) = pending_t.take() {
+            buf.push('\n');
+            buf.push_str(code);
+            if buf.contains("}T") {
+                let hits = trace_core_fr_assertion(&mut prelude, &buf)?;
+                total_instrs += hits;
+                for ln in start_ln..=line_no {
+                    *line_hits.entry(ln).or_insert(0) += hits.max(1);
+                }
+            } else {
+                pending_t = Some((start_ln, buf));
+            }
+            continue;
+        }
+
+        if let Some((start_ln, mut buf)) = pending_colon.take() {
+            buf.push('\n');
+            buf.push_str(code);
+            if code.ends_with(';') || code.contains(" ;") {
+                prelude.push_str(&buf);
+                prelude.push('\n');
+                *line_hits.entry(start_ln).or_insert(0) += 1;
+            } else {
+                pending_colon = Some((start_ln, buf));
+            }
+            continue;
+        }
+
+        if code.starts_with("T{") {
+            if code.contains("}T") {
+                let hits = trace_core_fr_assertion(&mut prelude, code)?;
+                total_instrs += hits;
+                *line_hits.entry(line_no).or_insert(0) += hits.max(1);
+            } else {
+                pending_t = Some((line_no, code.to_string()));
+            }
+        } else if code.starts_with(": ") && !(code.ends_with(';') || code.contains(" ;")) {
+            pending_colon = Some((line_no, code.to_string()));
+        } else if !code.starts_with('(') || !code.ends_with(')') {
+            prelude.push_str(code);
+            prelude.push('\n');
+            *line_hits.entry(line_no).or_insert(0) += 1;
+        }
+    }
+
+    Ok(GuestFileReport {
+        language: "tiny_forth",
+        rel_path: REL.to_string(),
+        source,
+        line_hits,
+        executed_instrs: total_instrs,
+    })
+}
+
+fn trace_core_fr_assertion(
+    prelude: &mut String,
+    block: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let start = block.find("T{").ok_or("missing T{")? + 2;
+    let end = block.rfind("}T").ok_or("missing }T")?;
+    let inner = block[start..end].trim();
+    let (lhs, rhs) = inner.split_once("->").ok_or("missing ->")?;
+    let lhs = lhs.trim();
+    let rhs = rhs.trim();
+
+    let run_one = |src: &str| -> Result<u64, Box<dyn std::error::Error>> {
+        let parsed = tiny_forth::parser::parse_program(src)?;
+        let (compiled, entry) = tiny_forth::compiler::compile_program("core.fr", src, &parsed)?;
+        let state = tiny_forth::runtime::ForthHostState::new(io::empty(), Vec::<u8>::new());
+        let mut sink = PcHitSink::default();
+        let limits = Limits {
+            fuel: 10_000_000,
+            ..Limits::default()
+        };
+        tiny_forth::runtime::run_compiled_traced(
+            &compiled,
+            entry,
+            state,
+            limits,
+            TraceMask::INSTR,
+            Some(&mut sink),
+        )?;
+        Ok(sink.hits.values().copied().sum())
+    };
+
+    if rhs.is_empty()
+        && (lhs.starts_with(": ")
+            || lhs.starts_with("VARIABLE ")
+            || lhs.contains(" CONSTANT ")
+            || lhs.starts_with("CREATE ")
+            || lhs.contains(" ! ")
+            || lhs.ends_with('!')
+            || lhs.contains(" +!")
+            || lhs.contains(" FILL")
+            || lhs.contains(" MOVE"))
+    {
+        let probe = format!("{prelude}\n{lhs}\n");
+        let n = run_one(&probe)?;
+        prelude.push_str(lhs);
+        prelude.push('\n');
+        return Ok(n);
+    }
+
+    let n1 = run_one(&format!("{prelude}\n{lhs}\n"))?;
+    let n2 = run_one(&format!("{prelude}\n{rhs}\n"))?;
+    Ok(n1 + n2)
 }
 
 fn trace_lisp(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::error::Error>> {
@@ -211,6 +409,147 @@ fn trace_scheme(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::
         &compiled.source_map,
         &sink,
     )
+}
+
+/// Trace the enabled sections of Chibi-Scheme's official `r7rs-tests.scm` directly on `execution_tape`!
+fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error::Error>> {
+    const REL: &str = "tiny_scheme/tests/r7rs/r7rs-tests.scm";
+    const SECTIONS: &[&str] = &[
+        "4.1 Primitive expression types",
+        "4.2 Derived expression types",
+        "6.1 Equivalence Predicates",
+        "6.3 Booleans",
+        "6.4 Lists",
+        "6.5 Symbols",
+        "6.8 Vectors",
+    ];
+    const PRELUDE: &str = r#"
+(define __pass 0)
+(define (test-begin . args) #t)
+(define (test-end . args) #t)
+(define (test expected actual)
+  (if (equal? expected actual) (set! __pass (+ __pass 1)) #f))
+(define (map proc . lists)
+  (if (null? (car lists)) '()
+      (cons (apply proc (let loop ((ls lists))
+                          (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
+            (apply map proc (let loop ((ls lists))
+                              (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
+(define (for-each proc . lists)
+  (if (null? (car lists)) #t
+      (begin (apply proc (let loop ((ls lists))
+                           (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
+             (apply for-each proc (let loop ((ls lists))
+                                    (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
+"#;
+
+    let source = std::fs::read_to_string(root.join(REL))?;
+    let orig_lines: Vec<&str> = source.lines().collect();
+    let mut line_hits: BTreeMap<usize, u64> = BTreeMap::new();
+    let mut total_instrs: u64 = 0;
+
+    // Mark every `(test ...` line in `r7rs-tests.scm` so we see exact section coverage!
+    for (idx, line) in orig_lines.iter().enumerate() {
+        if line.trim_start().starts_with("(test ") {
+            line_hits.insert(idx + 1, 0);
+        }
+    }
+
+    let prelude_line_count = PRELUDE.lines().count();
+
+    for title in SECTIONS {
+        let marker = format!("(test-begin \"{title}\")");
+        let Some(start_idx) = orig_lines.iter().position(|l| l.trim() == marker) else {
+            continue;
+        };
+        let end_idx = orig_lines[start_idx + 1..]
+            .iter()
+            .position(|l| l.trim() == "(test-end)")
+            .map(|off| start_idx + 1 + off)
+            .unwrap_or(orig_lines.len());
+
+        // Replace out-of-scope lines with blank lines (preserving exact 1-to-1 line numbering!)
+        let mut body_lines: Vec<&str> = orig_lines[start_idx + 1..end_idx].to_vec();
+        if *title == "4.2 Derived expression types"
+            && let Some(cut) = body_lines
+                .iter()
+                .position(|l| l.contains("(define (means ton)"))
+        {
+            for l in &mut body_lines[cut..] {
+                *l = "";
+            }
+        }
+        for l in &mut body_lines {
+            if l.contains("string-ci=?)")
+                || l.contains("((1 1) (2 4) (3 9)) =")
+                || l.contains("#\\")
+                || l.contains("string->vector")
+                || l.contains("vector->string")
+                || l.contains("(acos -1)")
+                || l.contains("(if (inexact? i)")
+                || l.contains("(exact i)")
+                || l.trim() == "i))))"
+                || l.contains("(test 13 (vector-ref")
+            {
+                *l = "";
+            }
+        }
+        let body = body_lines.join("\n");
+        let full = format!("{PRELUDE}\n{body}\n__pass\n");
+        let datums = tiny_scheme::parser::parse_program(&full)?;
+        let (compiled, entry) = tiny_scheme::compiler::compile_program(REL, &full, &datums)?;
+        let state = tiny_scheme::runtime::SchemeHostState::new(Vec::<u8>::new());
+        let mut sink = PcHitSink::default();
+        let limits = Limits {
+            fuel: 50_000_000,
+            ..Limits::default()
+        };
+        tiny_scheme::runtime::run_compiled_traced(
+            &compiled,
+            entry,
+            state,
+            limits,
+            TraceMask::INSTR,
+            Some(&mut sink),
+        )?;
+
+        let bound = compiled.source_map.bind(&compiled.program)?;
+        for (func_idx, _) in compiled.program.functions.iter().enumerate() {
+            let fid = FuncId(func_idx as u32);
+            let dis = disassemble_function(&compiled.program, fid)
+                .map_err(|e| format!("disasm failed: {e:?}"))?;
+            let mut active_line: Option<usize> = None;
+            for instr in dis.instrs() {
+                let loc = CodeLocation {
+                    func: fid,
+                    pc: instr.pc(),
+                };
+                if let Some(sr) = bound.lookup(loc) {
+                    active_line = Some(sr.start().line);
+                }
+                if let Some(full_line) = active_line
+                    && full_line > prelude_line_count
+                    && let Some(&count) = sink.hits.get(&(fid.0, instr.pc()))
+                {
+                    // Map line inside `full` back to 1-based line inside `r7rs-tests.scm`!
+                    let offset_in_body = full_line - prelude_line_count - 1;
+                    let orig_line_no = start_idx + 2 + offset_in_body;
+                    if orig_line_no <= end_idx {
+                        *line_hits.entry(orig_line_no).or_insert(0) += count;
+                    }
+                }
+            }
+        }
+        total_instrs += sink.hits.values().copied().sum::<u64>();
+    }
+
+    Ok(GuestFileReport {
+        language: "tiny_scheme",
+        rel_path: REL.to_string(),
+        source,
+        line_hits,
+        executed_instrs: total_instrs,
+    })
 }
 
 fn trace_logo(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::error::Error>> {
@@ -310,21 +649,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .expect("workspace root");
 
     let reports = vec![
-        // Tiny BASIC (5 guest programs!)
-        trace_basic(root, "tiny_basic/examples/fibonacci.bas", "")?,
-        trace_basic(root, "tiny_basic/examples/patb/PATB-test.txt", "1\n2\n3\n")?,
-        trace_basic(root, "tiny_basic/examples/patb/REVERSE.BAS", "0\n0\n0\n")?,
-        trace_basic(root, "tiny_basic/examples/patb/BATNUM.BAS", "-1\n")?,
-        trace_basic(root, "tiny_basic/examples/patb/TICTAC.BAS", "1\n5\n0\n")?,
-        // Tiny Forth
+        // Tiny BASIC (full gameplay sessions covering rules, illegal moves, wins/losses, replays!)
+        trace_basic_sessions(root, "tiny_basic/examples/fibonacci.bas", &[""])?,
+        trace_basic_sessions(
+            root,
+            "tiny_basic/examples/patb/PATB-test.txt",
+            &["1\n2\n3\n"],
+        )?,
+        // REVERSE.BAS: view rules (1), try invalid reverse (12), make valid reversals (4, 3, 2),
+        // quit (0), replay (1), then quit (0, 0)!
+        trace_basic_sessions(
+            root,
+            "tiny_basic/examples/patb/REVERSE.BAS",
+            &["1\n12\n4\n3\n2\n0\n1\n0\n0\n"],
+        )?,
+        // BATNUM.BAS: exercise invalid pile (0), win-option=1 (take last) computer-first + player-win,
+        // win-option=2 (avoid last) player-first + illegal moves + forfeit(0) + computer-loses, then -1!
+        trace_basic_sessions(
+            root,
+            "tiny_basic/examples/patb/BATNUM.BAS",
+            &[
+                // Game 1: pile=0(retry), pile=5, M=3(retry), M=1, min=3 max=2(retry), min=1 max=3, S=3(retry), S=1 (computer takes 1 -> leaves 4), player illegal 5, player takes 1 (leaves 3), computer takes 3 and wins!
+                "0\n5\n3\n1\n3\n2\n1\n3\n3\n1\n5\n1\n-1\n",
+                // Game 2: pile=3, M=1, min=1 max=3, S=2 (player first), player takes 3 -> CONGRATULATIONS, YOU WIN!
+                "3\n1\n1\n3\n2\n3\n-1\n",
+                // Game 3: pile=4, M=2 (avoid last), min=1 max=2, S=2, player takes 0 (forfeit!)
+                "4\n2\n1\n2\n2\n0\n-1\n",
+                // Game 4: pile=1, M=2 (avoid last), min=1 max=2, S=1 (computer takes 1 and loses!)
+                "1\n2\n1\n2\n1\n-1\n",
+                // Game 5: pile=1, M=2 (avoid last), min=1 max=2, S=2 (player takes 1 -> tough luck you lose!)
+                "1\n2\n1\n2\n2\n1\n-1\n",
+            ],
+        )?,
+        // TICTAC.BAS: play full multi-move games both as X (1) and as O (0), including occupied square retry!
+        trace_basic_sessions(
+            root,
+            "tiny_basic/examples/patb/TICTAC.BAS",
+            &[
+                "1\n5\n5\n10\n2\n7\n9\n0\n",
+                "0\n1\n3\n8\n4\n0\n",
+                "1\n1\n9\n3\n7\n0\n",
+            ],
+        )?,
+        // Tiny Forth (example + official Forth-2012 core.fr conformance suite!)
         trace_forth(root, "tiny_forth/examples/fibonacci.fs")?,
+        trace_forth_core_fr(root)?,
         // Tiny Lisp (all 4 classic 1960/1962 programs!)
         trace_lisp(root, "tiny_lisp/examples/metacircular.lisp")?,
         trace_lisp(root, "tiny_lisp/examples/classic_1960.lisp")?,
         trace_lisp(root, "tiny_lisp/examples/diff.lisp")?,
         trace_lisp(root, "tiny_lisp/examples/wang_prover.lisp")?,
-        // Tiny Scheme
+        // Tiny Scheme (SICP demo + Chibi-Scheme's official r7rs-tests.scm!)
         trace_scheme(root, "tiny_scheme/examples/sicp_demo.scm")?,
+        trace_scheme_r7rs(root)?,
         // Tiny Logo (all 4 turtle graphics programs!)
         trace_logo(root, "tiny_logo/examples/spirograph.logo")?,
         trace_logo(root, "tiny_logo/examples/koch.logo")?,

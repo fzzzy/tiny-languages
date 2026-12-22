@@ -949,10 +949,7 @@ impl<'a> FunctionEmitter<'a> {
                     ret_types: vec![],
                 },
             )
-            .map_err(|e| CompileError {
-                message: format!("bytecode build failed: {e}"),
-                range: None,
-            })?;
+            .expect("compiler emits valid function bytecode");
         if let Some(n) = name {
             let _ = self.builder.set_function_name(fid, n);
         }
@@ -1212,10 +1209,9 @@ pub fn compile_program(
         all_mappings.push((main_fid, pc, r));
     }
 
-    let verified = builder.build_verified().map_err(|e| CompileError {
-        message: format!("execution_tape verification failed: {e}"),
-        range: None,
-    })?;
+    let verified = builder
+        .build_verified()
+        .expect("compiler emits valid execution_tape bytecode");
     let program_out = verified.program().clone();
     let mappings = all_mappings
         .into_iter()
@@ -1231,10 +1227,7 @@ pub fn compile_program(
         mappings,
         SourceLimits::default(),
     )
-    .map_err(|e| CompileError {
-        message: format!("source map error: {e}"),
-        range: None,
-    })?;
+    .expect("compiler emits valid SourceMap spans");
 
     Ok((
         CompiledForth {

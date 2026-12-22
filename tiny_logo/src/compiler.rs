@@ -176,10 +176,8 @@ impl<'a> FunctionEmitter<'a> {
         let self_tail = if let Some(name) = proc_name {
             let entry_lbl = asm.label();
             asm.jmp(entry_lbl);
-            asm.place(entry_lbl).map_err(|e| CompileError {
-                message: format!("failed to place procedure entry label: {e}"),
-                range: None,
-            })?;
+            asm.place(entry_lbl)
+                .expect("compiler label placement succeeds");
             Some((name.to_string(), entry_lbl))
         } else {
             None
@@ -697,12 +695,12 @@ impl<'a> FunctionEmitter<'a> {
     fn place(
         &mut self,
         lbl: execution_tape::asm::Label,
-        range: &Range<usize>,
+        _range: &Range<usize>,
     ) -> Result<(), CompileError> {
-        self.asm.place(lbl).map_err(|e| CompileError {
-            message: format!("label placement error: {e}"),
-            range: Some(range.clone()),
-        })
+        self.asm
+            .place(lbl)
+            .expect("compiler label placement succeeds");
+        Ok(())
     }
 
     fn finish(mut self, name: &str, arity: usize) -> Result<(FuncId, SpanMappings), CompileError> {
@@ -716,10 +714,7 @@ impl<'a> FunctionEmitter<'a> {
                     ret_types: vec![],
                 },
             )
-            .map_err(|e| CompileError {
-                message: format!("bytecode build failed for '{name}': {e}"),
-                range: None,
-            })?;
+            .expect("compiler emits valid function bytecode");
         let _ = self.builder.set_function_name(fid, name);
         Ok((fid, self.ranges))
     }
@@ -869,10 +864,9 @@ pub fn compile_program(
         all_mappings.push((main_fid, pc, r));
     }
 
-    let verified = builder.build_verified().map_err(|e| CompileError {
-        message: format!("execution_tape verification failed: {e}"),
-        range: None,
-    })?;
+    let verified = builder
+        .build_verified()
+        .expect("compiler emits valid execution_tape bytecode");
     let program_out = verified.program().clone();
     let mappings = all_mappings
         .into_iter()
@@ -888,10 +882,7 @@ pub fn compile_program(
         mappings,
         SourceLimits::default(),
     )
-    .map_err(|e| CompileError {
-        message: format!("source map error: {e}"),
-        range: None,
-    })?;
+    .expect("compiler emits valid SourceMap spans");
 
     Ok((
         CompiledLogo {

@@ -476,10 +476,9 @@ impl Compiler {
                 if falls {
                     self.asm.jmp(after_lbl);
                 }
-                self.asm.place(after_lbl).map_err(|e| CompileError {
-                    message: format!("label placement error: {e}"),
-                    range: Some(range.clone()),
-                })?;
+                self.asm
+                    .place(after_lbl)
+                    .expect("compiler label placement succeeds");
             } else {
                 return Ok(falls);
             }
@@ -618,10 +617,7 @@ impl Compiler {
                 self.asm.global_set(u32::from(*var), r_start);
 
                 let site_id =
-                    i32::try_from(self.for_loops.len() + 1).map_err(|_| CompileError {
-                        message: "too many FOR loops".into(),
-                        range: Some(range.clone()),
-                    })?;
+                    i32::try_from(self.for_loops.len() + 1).expect("FOR loop count fits in i32");
                 let body_lbl = self.asm.label_named(&format!("for_body_{site_id}"));
                 self.for_loops.push((site_id, body_lbl));
 
@@ -638,10 +634,9 @@ impl Compiler {
                 );
                 // Fall into the first iteration body right after FOR
                 self.asm.jmp(body_lbl);
-                self.asm.place(body_lbl).map_err(|e| CompileError {
-                    message: format!("label placement error: {e}"),
-                    range: Some(range.clone()),
-                })?;
+                self.asm
+                    .place(body_lbl)
+                    .expect("compiler label placement succeeds");
                 Ok(true)
             }
             Stmt::Next(var) => {
@@ -669,10 +664,9 @@ impl Compiler {
                 let not_done_lbl = self.asm.label();
                 self.asm.i32_eq(is_done, r_site, self.r_zero);
                 self.asm.br(is_done, next_label, not_done_lbl);
-                self.asm.place(not_done_lbl).map_err(|e| CompileError {
-                    message: format!("label placement error: {e}"),
-                    range: Some(range.clone()),
-                })?;
+                self.asm
+                    .place(not_done_lbl)
+                    .expect("compiler label placement succeeds");
 
                 let loops = self.for_loops.clone();
                 for (site_id, body_lbl) in loops {
@@ -682,10 +676,9 @@ impl Compiler {
                     self.asm.const_i32(c_id, site_id);
                     self.asm.i32_eq(is_match, r_site, c_id);
                     self.asm.br(is_match, body_lbl, next_check);
-                    self.asm.place(next_check).map_err(|e| CompileError {
-                        message: format!("label placement error: {e}"),
-                        range: Some(range.clone()),
-                    })?;
+                    self.asm
+                        .place(next_check)
+                        .expect("compiler label placement succeeds");
                 }
                 self.asm.trap(TRAP_BAD_NEXT);
                 Ok(false)
@@ -724,11 +717,8 @@ impl Compiler {
                     None
                 };
 
-                let site_id =
-                    i32::try_from(self.gosub_returns.len() + 1).map_err(|_| CompileError {
-                        message: "too many GOSUB sites".into(),
-                        range: Some(range.clone()),
-                    })?;
+                let site_id = i32::try_from(self.gosub_returns.len() + 1)
+                    .expect("GOSUB site count fits in i32");
                 let resume_lbl = self.asm.label_named(&format!("gosub_ret_{site_id}"));
                 self.gosub_returns.push((site_id, resume_lbl));
 
@@ -758,10 +748,9 @@ impl Compiler {
                     self.asm.jmp(self.dispatch_label);
                 }
 
-                self.asm.place(resume_lbl).map_err(|e| CompileError {
-                    message: format!("label placement error: {e}"),
-                    range: Some(range.clone()),
-                })?;
+                self.asm
+                    .place(resume_lbl)
+                    .expect("compiler label placement succeeds");
                 Ok(true)
             }
             Stmt::Return => {
@@ -790,10 +779,9 @@ impl Compiler {
                 };
                 let then_lbl = self.asm.label();
                 self.asm.br(cond_reg, then_lbl, next_label);
-                self.asm.place(then_lbl).map_err(|e| CompileError {
-                    message: format!("label placement error: {e}"),
-                    range: Some(range.clone()),
-                })?;
+                self.asm
+                    .place(then_lbl)
+                    .expect("compiler label placement succeeds");
                 let falls = self.emit_stmt_seq(then_stmts, range, next_label)?;
                 if falls {
                     self.asm.jmp(next_label);
@@ -818,10 +806,9 @@ impl Compiler {
                 .map(|l| self.line_labels[&l.number])
                 .unwrap_or(self.end_label);
 
-            self.asm.place(this_lbl).map_err(|e| CompileError {
-                message: format!("label placement error: {e}"),
-                range: Some(line.range.clone()),
-            })?;
+            self.asm
+                .place(this_lbl)
+                .expect("compiler label placement succeeds");
             let falls = self.emit_stmt_seq(&line.stmts, &line.range, next_lbl)?;
             if falls {
                 self.asm.jmp(next_lbl);
@@ -831,10 +818,7 @@ impl Compiler {
         // Emit shared RETURN dispatch block
         self.asm
             .place(self.return_label)
-            .map_err(|e| CompileError {
-                message: format!("label placement error: {e}"),
-                range: None,
-            })?;
+            .expect("compiler label placement succeeds");
         if self.gosub_returns.is_empty() {
             self.asm.trap(TRAP_BAD_RETURN);
         } else {
@@ -854,10 +838,9 @@ impl Compiler {
                 self.asm.const_i32(c_id, site_id);
                 self.asm.i32_eq(is_match, ret_id, c_id);
                 self.asm.br(is_match, target_lbl, next_check);
-                self.asm.place(next_check).map_err(|e| CompileError {
-                    message: format!("label placement error: {e}"),
-                    range: None,
-                })?;
+                self.asm
+                    .place(next_check)
+                    .expect("compiler label placement succeeds");
             }
             self.asm.trap(TRAP_BAD_RETURN);
         }
@@ -865,10 +848,7 @@ impl Compiler {
         // Emit shared computed GOTO/GOSUB target dispatch block
         self.asm
             .place(self.dispatch_label)
-            .map_err(|e| CompileError {
-                message: format!("label placement error: {e}"),
-                range: None,
-            })?;
+            .expect("compiler label placement succeeds");
         if !self.uses_computed_dispatch || self.ordered_lines.is_empty() {
             self.asm.trap(TRAP_BAD_TARGET);
         } else {
@@ -882,19 +862,17 @@ impl Compiler {
                 self.asm.const_i32(c_num, i32::from(line_num));
                 self.asm.i32_eq(is_match, target_reg, c_num);
                 self.asm.br(is_match, target_lbl, next_check);
-                self.asm.place(next_check).map_err(|e| CompileError {
-                    message: format!("label placement error: {e}"),
-                    range: None,
-                })?;
+                self.asm
+                    .place(next_check)
+                    .expect("compiler label placement succeeds");
             }
             self.asm.trap(TRAP_BAD_TARGET);
         }
 
         // Emit unified END block
-        self.asm.place(self.end_label).map_err(|e| CompileError {
-            message: format!("label placement error: {e}"),
-            range: None,
-        })?;
+        self.asm
+            .place(self.end_label)
+            .expect("compiler label placement succeeds");
         self.asm.ret(Reg::EFFECT, &[]);
         Ok(())
     }
@@ -909,15 +887,12 @@ impl Compiler {
                     ret_types: vec![],
                 },
             )
-            .map_err(|e| CompileError {
-                message: format!("bytecode build failed: {e}"),
-                range: None,
-            })?;
+            .expect("compiler emits valid function bytecode");
         let _ = self.builder.set_function_name(entry, "main");
-        let verified = self.builder.build_verified().map_err(|e| CompileError {
-            message: format!("execution_tape verification failed: {e}"),
-            range: None,
-        })?;
+        let verified = self
+            .builder
+            .build_verified()
+            .expect("compiler emits valid execution_tape bytecode");
         let program = verified.program().clone();
         let mappings = self
             .ranges
@@ -934,10 +909,7 @@ impl Compiler {
             mappings,
             SourceLimits::default(),
         )
-        .map_err(|e| CompileError {
-            message: format!("source map error: {e}"),
-            range: None,
-        })?;
+        .expect("compiler emits valid SourceMap spans");
         Ok(CompiledBasic {
             program,
             verified,

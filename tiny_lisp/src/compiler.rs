@@ -274,10 +274,7 @@ impl ModuleCompiler {
                     ret_types: vec![ValueType::I64],
                 },
             )
-            .map_err(|e| CompileError {
-                message: format!("lambda bytecode build failed: {e}"),
-                range: Some(range.clone()),
-            })?;
+            .expect("compiler emits valid function bytecode");
         let fn_label = self_name
             .map(|n| format!("lisp_{n}"))
             .unwrap_or_else(|| format!("lambda_{}", fid.0));
@@ -828,7 +825,7 @@ impl ModuleCompiler {
         r_env: Reg,
         r_nil: Reg,
         r_t: Reg,
-        range: &Range<usize>,
+        _range: &Range<usize>,
     ) -> Result<Reg, CompileError> {
         let r_res = asm.alloc_register(ValueType::I64);
         asm.mov(r_res, r_nil);
@@ -854,24 +851,18 @@ impl ModuleCompiler {
             asm.i64_eq(is_nil, r_test, r_nil);
             asm.br(is_nil, next_lbl, then_lbl);
 
-            asm.place(then_lbl).map_err(|e| CompileError {
-                message: format!("label error: {e}"),
-                range: Some(range.clone()),
-            })?;
+            asm.place(then_lbl)
+                .expect("compiler label placement succeeds");
             let r_val = self.emit_expr(asm, ranges, parts[1], r_env, r_nil, r_t)?;
             asm.mov(r_res, r_val);
             asm.jmp(done_lbl);
 
-            asm.place(next_lbl).map_err(|e| CompileError {
-                message: format!("label error: {e}"),
-                range: Some(range.clone()),
-            })?;
+            asm.place(next_lbl)
+                .expect("compiler label placement succeeds");
         }
         asm.jmp(done_lbl);
-        asm.place(done_lbl).map_err(|e| CompileError {
-            message: format!("label error: {e}"),
-            range: Some(range.clone()),
-        })?;
+        asm.place(done_lbl)
+            .expect("compiler label placement succeeds");
         Ok(r_res)
     }
 
@@ -884,7 +875,7 @@ impl ModuleCompiler {
         r_env: Reg,
         r_nil: Reg,
         r_t: Reg,
-        range: &Range<usize>,
+        _range: &Range<usize>,
     ) -> Result<Reg, CompileError> {
         let r_res = asm.alloc_register(ValueType::I64);
         asm.mov(r_res, r_t);
@@ -896,16 +887,12 @@ impl ModuleCompiler {
             let next_lbl = asm.label();
             asm.i64_eq(is_nil, v, r_nil);
             asm.br(is_nil, done_lbl, next_lbl);
-            asm.place(next_lbl).map_err(|e| CompileError {
-                message: format!("label error: {e}"),
-                range: Some(range.clone()),
-            })?;
+            asm.place(next_lbl)
+                .expect("compiler label placement succeeds");
         }
         asm.jmp(done_lbl);
-        asm.place(done_lbl).map_err(|e| CompileError {
-            message: format!("label error: {e}"),
-            range: Some(range.clone()),
-        })?;
+        asm.place(done_lbl)
+            .expect("compiler label placement succeeds");
         Ok(r_res)
     }
 
@@ -918,7 +905,7 @@ impl ModuleCompiler {
         r_env: Reg,
         r_nil: Reg,
         r_t: Reg,
-        range: &Range<usize>,
+        _range: &Range<usize>,
     ) -> Result<Reg, CompileError> {
         let r_res = asm.alloc_register(ValueType::I64);
         asm.mov(r_res, r_nil);
@@ -930,16 +917,12 @@ impl ModuleCompiler {
             let next_lbl = asm.label();
             asm.i64_eq(is_nil, v, r_nil);
             asm.br(is_nil, next_lbl, done_lbl);
-            asm.place(next_lbl).map_err(|e| CompileError {
-                message: format!("label error: {e}"),
-                range: Some(range.clone()),
-            })?;
+            asm.place(next_lbl)
+                .expect("compiler label placement succeeds");
         }
         asm.jmp(done_lbl);
-        asm.place(done_lbl).map_err(|e| CompileError {
-            message: format!("label error: {e}"),
-            range: Some(range.clone()),
-        })?;
+        asm.place(done_lbl)
+            .expect("compiler label placement succeeds");
         Ok(r_res)
     }
 
@@ -972,10 +955,8 @@ impl ModuleCompiler {
         asm.i64_eq(is_prim, r_fid, c_neg1);
         asm.br(is_prim, prim_lbl, closure_lbl);
 
-        asm.place(prim_lbl).map_err(|e| CompileError {
-            message: format!("apply prim label error: {e}"),
-            range: None,
-        })?;
+        asm.place(prim_lbl)
+            .expect("compiler label placement succeeds");
         asm.host_call(
             Reg::EFFECT,
             self.imports.prim_apply,
@@ -985,10 +966,8 @@ impl ModuleCompiler {
         );
         asm.ret(Reg::EFFECT, &[r_out]);
 
-        asm.place(closure_lbl).map_err(|e| CompileError {
-            message: format!("apply closure label error: {e}"),
-            range: None,
-        })?;
+        asm.place(closure_lbl)
+            .expect("compiler label placement succeeds");
 
         let lambdas = self.lambda_funcs.clone();
         for fid in lambdas {
@@ -1000,10 +979,8 @@ impl ModuleCompiler {
             asm.i64_eq(is_match, r_fid, c_fid);
             asm.br(is_match, hit_lbl, next_lbl);
 
-            asm.place(hit_lbl).map_err(|e| CompileError {
-                message: format!("apply label error: {e}"),
-                range: None,
-            })?;
+            asm.place(hit_lbl)
+                .expect("compiler label placement succeeds");
             asm.call(
                 Reg::EFFECT,
                 fid,
@@ -1013,10 +990,8 @@ impl ModuleCompiler {
             );
             asm.ret(Reg::EFFECT, &[r_out]);
 
-            asm.place(next_lbl).map_err(|e| CompileError {
-                message: format!("apply label error: {e}"),
-                range: None,
-            })?;
+            asm.place(next_lbl)
+                .expect("compiler label placement succeeds");
         }
         asm.trap(TRAP_LISP_ERROR);
 
@@ -1029,10 +1004,7 @@ impl ModuleCompiler {
                     ret_types: vec![ValueType::I64],
                 },
             )
-            .map_err(|e| CompileError {
-                message: format!("apply bytecode build failed: {e}"),
-                range: None,
-            })?;
+            .expect("compiler emits valid function bytecode");
         let _ = self.builder.set_function_name(fid, "lisp_apply");
         Ok(fid)
     }
@@ -1282,19 +1254,16 @@ pub fn compile_program(
                 ret_types: vec![ValueType::I64],
             },
         )
-        .map_err(|e| CompileError {
-            message: format!("main bytecode build failed: {e}"),
-            range: None,
-        })?;
+        .expect("compiler emits valid function bytecode");
     let _ = mc.builder.set_function_name(main_fid, "main");
     for (pc, r) in main_ranges {
         mc.all_mappings.push((main_fid, pc, r));
     }
 
-    let verified = mc.builder.build_verified().map_err(|e| CompileError {
-        message: format!("execution_tape verification failed: {e}"),
-        range: None,
-    })?;
+    let verified = mc
+        .builder
+        .build_verified()
+        .expect("compiler emits valid execution_tape bytecode");
     let program = verified.program().clone();
     let mappings = mc
         .all_mappings
@@ -1311,10 +1280,7 @@ pub fn compile_program(
         mappings,
         SourceLimits::default(),
     )
-    .map_err(|e| CompileError {
-        message: format!("source map error: {e}"),
-        range: None,
-    })?;
+    .expect("compiler emits valid SourceMap spans");
 
     Ok((
         CompiledLisp {
