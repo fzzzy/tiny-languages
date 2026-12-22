@@ -261,3 +261,13 @@ fn malformed_forth_syntax_errors() {
         assert!(!err.to_string().is_empty());
     }
 }
+
+#[test]
+fn recurse_outside_colon_is_compile_error() {
+    use tiny_forth::compiler::compile_program;
+    use tiny_forth::parser::parse_program;
+
+    let p = parse_program("RECURSE").unwrap();
+    let err = compile_program("bad.fs", "RECURSE", &p).err().unwrap();
+    assert!(err.to_string().contains("RECURSE"));
+}

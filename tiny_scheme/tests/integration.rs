@@ -247,3 +247,48 @@ fn malformed_scheme_syntax_and_overflow_errors() {
         assert!(!err.to_string().is_empty());
     }
 }
+
+#[test]
+fn compiler_validation_errors_coverage() {
+    use tiny_scheme::compiler::compile_program;
+    use tiny_scheme::parser::parse_program;
+
+    for bad in [
+        "(lambda (1) 2)",
+        "(lambda (x . 1) 2)",
+        "(lambda (x))",
+        "(define (f x))",
+        "(1 . 2)",
+        "(quote)",
+        "(quote 1 2)",
+        "(quasiquote)",
+        "(quasiquote 1 2)",
+        "(cond 1)",
+        "(cond ())",
+        "(case 1)",
+        "(case 1 2)",
+        "(case 1 ((1)))",
+        "(lambda)",
+        "(define x)",
+        "(define x 1 2)",
+        "(define (1 x) x)",
+        "(define 42 1)",
+        "(set! x)",
+        "(set! x 1 2)",
+        "(let)",
+        "(let loop ((x 1)))",
+        "(let*)",
+        "(letrec)",
+        "(let (1) 2)",
+        "(let ((x)) 2)",
+        "(let ((1 2)) 3)",
+        "(let ((x 1) . 2) 3)",
+        "(let loop 1 2)",
+    ] {
+        let datums = parse_program(bad).unwrap_or_else(|e| panic!("failed to parse {bad:?}: {e}"));
+        let err = compile_program("bad.scm", bad, &datums)
+            .err()
+            .unwrap_or_else(|| panic!("expected compile error for {bad:?}"));
+        assert!(!err.to_string().is_empty());
+    }
+}

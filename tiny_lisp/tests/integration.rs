@@ -234,3 +234,39 @@ fn malformed_lisp_syntax_and_overflow_errors() {
         assert!(!err.to_string().is_empty());
     }
 }
+
+#[test]
+fn compiler_validation_errors_and_progn_coverage() {
+    use tiny_lisp::compiler::compile_program;
+    use tiny_lisp::parser::parse_program;
+    use tiny_lisp::runtime::run_source_captured;
+
+    // Exercise PROGN (empty and multi-expression)
+    let (_, v1) = run_source_captured("(PROGN)").unwrap();
+    assert_eq!(v1, "NIL");
+    let (_, v2) = run_source_captured("(PROGN 1 2 3)").unwrap();
+    assert_eq!(v2, "3");
+
+    for bad in [
+        "(1 . 2)",
+        "(LABEL F)",
+        "(LABEL F 123)",
+        "(LABEL F (NOTLAMBDA (X) X))",
+        "(DEFUN F (X))",
+        "(DEFINE)",
+        "(DEFINE 123)",
+        "(DEFINE (123))",
+        "(DEFINE ((F)))",
+        "(DEFINE ((123 (LAMBDA (X) X))))",
+        "(COND 123)",
+        "(COND (T))",
+        "(LAMBDA (X))",
+        "(LAMBDA (123) 1)",
+    ] {
+        let exprs = parse_program(bad).unwrap_or_else(|e| panic!("failed to parse {bad:?}: {e}"));
+        let err = compile_program("bad.lisp", bad, &exprs)
+            .err()
+            .unwrap_or_else(|| panic!("expected compile error for {bad:?}"));
+        assert!(!err.to_string().is_empty());
+    }
+}
