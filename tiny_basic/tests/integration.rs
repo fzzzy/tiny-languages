@@ -391,3 +391,15 @@ fn extra_basic_runtime_and_error_coverage() {
             .is_empty()
     );
 }
+
+#[test]
+fn unary_plus_and_negated_term_coverage() {
+    use tiny_basic::runtime::run_source_captured;
+
+    let src = "10 PRINT +42, -2*3, +3*4\n20 END\n";
+    let out = run_source_captured(src, []).unwrap();
+    assert!(
+        out.contains("42") && out.contains("-6") && out.contains("12"),
+        "out={out:?}"
+    );
+}

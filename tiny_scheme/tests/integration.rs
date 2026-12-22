@@ -217,3 +217,13 @@ fn extra_r7rs_features_and_floats_coverage() {
     let pe = parse_program("(").unwrap_err();
     assert!(!pe.to_string().is_empty());
 }
+
+#[test]
+fn string_escape_sequences_coverage() {
+    use tiny_scheme::runtime::run_source_captured;
+
+    let src = r#"(define s "a\nb\rc\td\"e\\f\zg") (display s) (string-length s)"#;
+    let (printed, val) = run_source_captured(src).unwrap();
+    assert_eq!(printed, "a\nb\rc\td\"e\\fzg");
+    assert_eq!(val, "13");
+}

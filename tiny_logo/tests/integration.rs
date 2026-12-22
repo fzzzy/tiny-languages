@@ -247,3 +247,18 @@ ST
             .success()
     );
 }
+
+#[test]
+fn logo_output_statement_coverage() {
+    let src = "\
+TO EARLY :x
+  FD :x
+  OUTPUT :x * 2
+  FD 999
+END
+EARLY 25
+";
+    let (_, state) = run_source_captured(src).unwrap();
+    assert_eq!(state.segments.len(), 1);
+    assert!((state.y - 25.0).abs() < 1e-9);
+}
