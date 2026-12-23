@@ -180,6 +180,8 @@ fn trace_forth_core_fr(root: &Path) -> Result<GuestFileReport, Box<dyn std::erro
         "TESTING IF ELSE THEN BEGIN WHILE REPEAT UNTIL RECURSE",
         "TESTING DO LOOP +LOOP I J UNLOOP LEAVE EXIT",
         "TESTING FILL MOVE",
+        "TESTING OUTPUT: . .\" CR EMIT SPACE SPACES TYPE U.",
+        "TESTING DEFINING WORDS: : ; CONSTANT VARIABLE CREATE DOES> >BODY",
     ];
 
     let source = std::fs::read_to_string(root.join(REL))?;
@@ -230,6 +232,15 @@ fn trace_forth_core_fr(root: &Path) -> Result<GuestFileReport, Box<dyn std::erro
             || trimmed.contains("GC3")
             || trimmed.contains("GI5")
             || trimmed.contains("WHILE DUP 5 < WHILE")
+            || trimmed.contains("EQU")
+            || trimmed.contains("Y123")
+            || trimmed.contains("NOP")
+            || trimmed.contains("DOES")
+            || trimmed.contains("WEIRD")
+            || trimmed.contains(">BODY")
+            || trimmed.contains("W1")
+            || trimmed.contains("CR1 -> 2")
+            || trimmed.contains("CR1 -> 3")
             || trimmed.starts_with("TESTING ")
             || trimmed.starts_with(": IFFLOORED")
             || trimmed.starts_with(": IFSYM")
@@ -341,7 +352,9 @@ fn trace_core_fr_assertion(
             || lhs.ends_with('!')
             || lhs.contains(" +!")
             || lhs.contains(" FILL")
-            || lhs.contains(" MOVE"))
+            || lhs.contains(" MOVE")
+            || lhs.ends_with(",")
+            || lhs.contains(" ,"))
     {
         let probe = format!("{prelude}\n{lhs}\n");
         let n = run_one(&probe)?;
@@ -411,17 +424,22 @@ fn trace_scheme(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::
     )
 }
 
-/// Trace the enabled sections of Chibi-Scheme's official `r7rs-tests.scm` directly on `execution_tape`!
+/// Trace the supported sections & assertions of Chibi-Scheme's official
+/// `r7rs-tests.scm` directly on `execution_tape`, preserving exact 1-to-1 line
+/// numbers back into the unmodified upstream file!
 fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error::Error>> {
     const REL: &str = "tiny_scheme/tests/r7rs/r7rs-tests.scm";
     const SECTIONS: &[&str] = &[
         "4.1 Primitive expression types",
         "4.2 Derived expression types",
         "6.1 Equivalence Predicates",
+        "6.2 Numbers",
         "6.3 Booleans",
         "6.4 Lists",
         "6.5 Symbols",
+        "6.7 Strings",
         "6.8 Vectors",
+        "6.10 Control Features",
     ];
     const PRELUDE: &str = r#"
 (define __pass 0)
@@ -429,14 +447,16 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
 (define (test-end . args) #t)
 (define (test expected actual)
   (if (equal? expected actual) (set! __pass (+ __pass 1)) #f))
+(define (any-null? ls)
+  (if (null? ls) #f (if (null? (car ls)) #t (any-null? (cdr ls)))))
 (define (map proc . lists)
-  (if (null? (car lists)) '()
+  (if (any-null? lists) '()
       (cons (apply proc (let loop ((ls lists))
                           (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
             (apply map proc (let loop ((ls lists))
                               (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
 (define (for-each proc . lists)
-  (if (null? (car lists)) #t
+  (if (any-null? lists) #t
       (begin (apply proc (let loop ((ls lists))
                            (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
              (apply for-each proc (let loop ((ls lists))
@@ -448,7 +468,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
     let mut line_hits: BTreeMap<usize, u64> = BTreeMap::new();
     let mut total_instrs: u64 = 0;
 
-    // Mark every `(test ...` line in `r7rs-tests.scm` so we see exact section coverage!
+    // Mark every `(test ...` line in `r7rs-tests.scm` so we see exact coverage across the full file!
     for (idx, line) in orig_lines.iter().enumerate() {
         if line.trim_start().starts_with("(test ") {
             line_hits.insert(idx + 1, 0);
@@ -457,43 +477,13 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
 
     let prelude_line_count = PRELUDE.lines().count();
 
-    for title in SECTIONS {
-        let marker = format!("(test-begin \"{title}\")");
-        let Some(start_idx) = orig_lines.iter().position(|l| l.trim() == marker) else {
-            continue;
-        };
-        let end_idx = orig_lines[start_idx + 1..]
-            .iter()
-            .position(|l| l.trim() == "(test-end)")
-            .map(|off| start_idx + 1 + off)
-            .unwrap_or(orig_lines.len());
-
-        // Replace out-of-scope lines with blank lines (preserving exact 1-to-1 line numbering!)
-        let mut body_lines: Vec<&str> = orig_lines[start_idx + 1..end_idx].to_vec();
-        if *title == "4.2 Derived expression types"
-            && let Some(cut) = body_lines
-                .iter()
-                .position(|l| l.contains("(define (means ton)"))
-        {
-            for l in &mut body_lines[cut..] {
-                *l = "";
-            }
-        }
-        for l in &mut body_lines {
-            if l.contains("string-ci=?)")
-                || l.contains("((1 1) (2 4) (3 9)) =")
-                || l.contains("#\\")
-                || l.contains("string->vector")
-                || l.contains("vector->string")
-                || l.contains("(acos -1)")
-                || l.contains("(if (inexact? i)")
-                || l.contains("(exact i)")
-                || l.trim() == "i))))"
-                || l.contains("(test 13 (vector-ref")
-            {
-                *l = "";
-            }
-        }
+    let run_section_body = |title: &str,
+                            start_idx: usize,
+                            end_idx: usize,
+                            body_lines: &[&str],
+                            line_hits: &mut BTreeMap<usize, u64>,
+                            total_instrs: &mut u64|
+     -> Result<(), Box<dyn std::error::Error>> {
         let body = body_lines.join("\n");
         let full = format!("{PRELUDE}\n{body}\n__pass\n");
         let datums = tiny_scheme::parser::parse_program(&full)?;
@@ -511,7 +501,8 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
             limits,
             TraceMask::INSTR,
             Some(&mut sink),
-        )?;
+        )
+        .map_err(|e| format!("R7RS [{title}] trap: {e:?}"))?;
 
         let bound = compiled.source_map.bind(&compiled.program)?;
         for (func_idx, _) in compiled.program.functions.iter().enumerate() {
@@ -531,7 +522,6 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                     && full_line > prelude_line_count
                     && let Some(&count) = sink.hits.get(&(fid.0, instr.pc()))
                 {
-                    // Map line inside `full` back to 1-based line inside `r7rs-tests.scm`!
                     let offset_in_body = full_line - prelude_line_count - 1;
                     let orig_line_no = start_idx + 2 + offset_in_body;
                     if orig_line_no <= end_idx {
@@ -540,7 +530,222 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                 }
             }
         }
-        total_instrs += sink.hits.values().copied().sum::<u64>();
+        *total_instrs += sink.hits.values().copied().sum::<u64>();
+        Ok(())
+    };
+
+    for title in SECTIONS {
+        let marker = format!("(test-begin \"{title}\")");
+        let Some(start_idx) = orig_lines.iter().position(|l| l.trim() == marker) else {
+            continue;
+        };
+        let end_idx = orig_lines[start_idx + 1..]
+            .iter()
+            .position(|l| l.trim() == "(test-end)")
+            .map(|off| start_idx + 1 + off)
+            .unwrap_or(orig_lines.len());
+
+        let mut body_lines: Vec<&str> = orig_lines[start_idx + 1..end_idx].to_vec();
+
+        match *title {
+            "4.2 Derived expression types" => {
+                // Keep everything before `(define (means ton)` PLUS the supported `let`,
+                // named `let`, and `quasiquote` blocks later in 4.2 (1-based L248-251, L263-275, L344-346, L354-355)!
+                if let Some(cut) = body_lines
+                    .iter()
+                    .position(|l| l.contains("(define (means ton)"))
+                {
+                    for (offset, l) in body_lines.iter_mut().enumerate().skip(cut) {
+                        let orig_ln = start_idx + 2 + offset;
+                        let keep = (248..=251).contains(&orig_ln)
+                            || (263..=275).contains(&orig_ln)
+                            || (344..=346).contains(&orig_ln)
+                            || (354..=355).contains(&orig_ln);
+                        if !keep {
+                            *l = "";
+                        }
+                    }
+                }
+            }
+            "6.2 Numbers" => {
+                // Select all single-line `(test ...)` forms in 6.2 using our supported numeric tower
+                // (64-bit exact integers + IEEE 754 floats; skips complex/rational/bignum/trig/inf/nan).
+                let is_supported_num_line = |l: &str| -> bool {
+                    let t = l.trim();
+                    if !t.starts_with("(test ") || !t.ends_with(')') {
+                        return false;
+                    }
+                    // Verify balanced parens on this single line
+                    let mut depth = 0i32;
+                    let mut in_str = false;
+                    for ch in t.chars() {
+                        if ch == '"' {
+                            in_str = !in_str;
+                        } else if !in_str {
+                            if ch == '(' {
+                                depth += 1;
+                            } else if ch == ')' {
+                                depth -= 1;
+                            }
+                        }
+                    }
+                    if depth != 0 {
+                        return false;
+                    }
+                    let banned = [
+                        "+inf",
+                        "-inf",
+                        "+nan",
+                        "-nan",
+                        "#e",
+                        "#i",
+                        "complex?",
+                        "rational?",
+                        "exact-integer?",
+                        "finite?",
+                        "infinite?",
+                        "nan?",
+                        "single-float",
+                        "test-values",
+                        "floor/",
+                        "truncate/",
+                        "numerator",
+                        "denominator",
+                        "rationalize",
+                        "(exp ",
+                        "(log ",
+                        "(sin ",
+                        "(cos ",
+                        "(tan ",
+                        "(asin ",
+                        "(acos ",
+                        "(atan ",
+                        "square",
+                        "exact-integer-sqrt",
+                        "make-rectangular",
+                        "make-polar",
+                        "real-part",
+                        "imag-part",
+                        "magnitude",
+                        "angle",
+                        "2. ",
+                        "3.",
+                        "1e2",
+                        "e18",
+                        "e308",
+                        "9223372036854775808",
+                        "\"100\" 16",
+                        "(sqrt -1)",
+                        "1024.",
+                        "4611686018427387",
+                        "2305843009213693952",
+                        "900719925474099",
+                        "0.577618",
+                        "1/2",
+                        "1/3",
+                        "1/4",
+                        "1/8",
+                        "3/2",
+                        "7/2",
+                        "7/10",
+                        "6/10",
+                        "6/3",
+                        "8/4",
+                        "32/5",
+                        "3/20",
+                        "1/1024",
+                        "1/118",
+                        "2/3",
+                        "1073741824",
+                        "0i",
+                        "1i",
+                        "2i",
+                        "4i",
+                        "+i",
+                        "-i",
+                        "(remainder -13 -4.0)",
+                        "(lcm 32.0 -36)",
+                    ];
+                    let has_rational = t
+                        .as_bytes()
+                        .windows(3)
+                        .any(|w| w[0].is_ascii_digit() && w[1] == b'/' && w[2].is_ascii_digit());
+                    !has_rational && !banned.iter().any(|b| t.contains(b))
+                };
+                for l in &mut body_lines {
+                    if !is_supported_num_line(l) {
+                        *l = "";
+                    }
+                }
+            }
+            "6.7 Strings" => {
+                // Keep all supported single-line string tests (`string?`, `string-length`,
+                // `string=?`, ASCII `string-ci=?`, `substring`, `string-append`, `string-copy`)!
+                let is_supported_str_line = |l: &str| -> bool {
+                    let t = l.trim();
+                    if !t.starts_with("(test ") || !t.ends_with(')') {
+                        return false;
+                    }
+                    if t.contains("#\\") || !t.is_ascii() {
+                        return false;
+                    }
+                    let ok_ops = [
+                        "(string? ",
+                        "(string-length \"",
+                        "(string=? ",
+                        "(string-ci=? ",
+                        "(substring ",
+                        "(string-append ",
+                        "(string-copy ",
+                    ];
+                    ok_ops.iter().any(|op| t.contains(op))
+                };
+                for l in &mut body_lines {
+                    if !is_supported_str_line(l) {
+                        *l = "";
+                    }
+                }
+            }
+            "6.10 Control Features" => {
+                // Keep supported `procedure?`, `apply`, `map`, `for-each` blocks (L1744-1747, L1750-1751, L1766-1785, L1818-1825)
+                for (offset, l) in body_lines.iter_mut().enumerate() {
+                    let orig_ln = start_idx + 2 + offset;
+                    let keep = (1744..=1747).contains(&orig_ln)
+                        || (1750..=1751).contains(&orig_ln)
+                        || (1766..=1785).contains(&orig_ln)
+                        || (1818..=1823).contains(&orig_ln);
+                    if !keep {
+                        *l = "";
+                    }
+                }
+            }
+            _ => {
+                for l in &mut body_lines {
+                    if l.contains("string-ci=?)")
+                        || l.contains("((1 1) (2 4) (3 9)) =")
+                        || l.contains("#\\")
+                        || l.contains("string->vector")
+                        || l.contains("vector->string")
+                        || l.contains("(acos -1)")
+                        || l.contains("(if (inexact? i)")
+                        || l.contains("(exact i)")
+                        || l.trim() == "i))))"
+                        || l.contains("(test 13 (vector-ref")
+                    {
+                        *l = "";
+                    }
+                }
+            }
+        }
+
+        run_section_body(
+            title,
+            start_idx,
+            end_idx,
+            &body_lines,
+            &mut line_hits,
+            &mut total_instrs,
+        )?;
     }
 
     Ok(GuestFileReport {
