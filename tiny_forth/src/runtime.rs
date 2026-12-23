@@ -5,12 +5,12 @@ use crate::compiler::{
     CELL_BYTES, CompiledForth, SYM_2DROP, SYM_2DUP, SYM_2OVER, SYM_2SWAP, SYM_ABORT, SYM_ACCEPT,
     SYM_ALIGN, SYM_ALLOC_STR, SYM_ALLOC_VAR, SYM_ALLOT, SYM_BASE_ADDR, SYM_C_COMMA, SYM_CFETCH,
     SYM_COMMA, SYM_CR, SYM_CSTORE, SYM_DEPTH, SYM_DO_I, SYM_DO_J, SYM_DO_PUSH, SYM_DO_STEP,
-    SYM_DO_UNLOOP, SYM_DOT, SYM_DOT_S, SYM_DROP, SYM_DUP, SYM_EMIT, SYM_FETCH, SYM_FILL,
+    SYM_DO_UNLOOP, SYM_DOT, SYM_DOT_S, SYM_DROP, SYM_DUP, SYM_EMIT, SYM_FETCH, SYM_FILL, SYM_FIND,
     SYM_FM_DIV_MOD, SYM_FROM_R, SYM_HERE, SYM_KEY, SYM_M_STAR, SYM_MOVE, SYM_NIP, SYM_OVER,
     SYM_PIC_DIG, SYM_PIC_DIGS, SYM_PIC_END, SYM_PIC_HOLD, SYM_PIC_SIGN, SYM_PIC_START, SYM_PICK,
-    SYM_POP, SYM_PRINT_STR, SYM_PUSH, SYM_QDUP, SYM_R_FETCH, SYM_ROT, SYM_SET_BASE, SYM_SM_DIV_REM,
-    SYM_STAR_SLASH, SYM_STAR_SLASH_MOD, SYM_STORE, SYM_SWAP, SYM_TO_NUMBER, SYM_TO_R, SYM_TUCK,
-    SYM_TYPE, SYM_UDOT, SYM_UM_DIV_MOD, SYM_UM_STAR,
+    SYM_POP, SYM_PRINT_STR, SYM_PUSH, SYM_QDUP, SYM_R_FETCH, SYM_REG_WORD, SYM_ROT, SYM_SET_BASE,
+    SYM_SET_STATE, SYM_SM_DIV_REM, SYM_STAR_SLASH, SYM_STAR_SLASH_MOD, SYM_STATE_ADDR, SYM_STORE,
+    SYM_SWAP, SYM_TO_NUMBER, SYM_TO_R, SYM_TUCK, SYM_TYPE, SYM_UDOT, SYM_UM_DIV_MOD, SYM_UM_STAR,
 };
 use execution_tape::host::{HostContext, HostError, HostSig, ValueRef};
 use execution_tape::host_binding::HostFunctions;
@@ -18,7 +18,7 @@ use execution_tape::program::ValueType;
 use execution_tape::trace::TraceMask;
 use execution_tape::value::{FuncId, FuncRef, Value};
 use execution_tape::vm::{Limits, TrapInfo, Vm};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
@@ -53,13 +53,16 @@ pub struct ForthHostState<R, W> {
     pub here: usize,
     /// Current downward cursor in the pictured numeric output buffer at the top of `memory`.
     pic_pos: usize,
+    /// Runtime dictionary mapping uppercase word name -> `(xt, find_flag)` (`1` = immediate, `-1` = normal).
+    dict_find: HashMap<String, (i64, i64)>,
 }
 
 impl<R, W> ForthHostState<R, W> {
     pub fn new(reader: R, writer: W) -> Self {
         let mut memory = vec![0u8; DEFAULT_MEM_BYTES];
-        // Cell 0 (`addr = 0..8`) holds the standard Forth `BASE` variable (default 10).
+        // Cell 0 (`addr = 0..8`) = `BASE` (default 10); Cell 1 (`addr = 8..16`) = `STATE` (default 0).
         memory[0..8].copy_from_slice(&10i64.to_le_bytes());
+        memory[8..16].copy_from_slice(&0i64.to_le_bytes());
         Self {
             reader,
             writer,
@@ -68,8 +71,9 @@ impl<R, W> ForthHostState<R, W> {
             return_stack: Vec::new(),
             do_stack: Vec::new(),
             memory,
-            here: 8,
+            here: 16,
             pic_pos: DEFAULT_MEM_BYTES,
+            dict_find: HashMap::new(),
         }
     }
 
@@ -1186,6 +1190,73 @@ fn h_accept<R: Read, W>(
     Ok(0)
 }
 
+fn h_state_addr<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    s.push(8)?;
+    Ok(0)
+}
+
+fn h_set_state<R, W>(
+    s: &mut ForthHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let [ValueRef::I64(val)] = args else {
+        unreachable!("verified HostSig");
+    };
+    s.memory[8..16].copy_from_slice(&val.to_le_bytes());
+    Ok(0)
+}
+
+fn h_reg_word<R, W>(
+    s: &mut ForthHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let [ValueRef::Str(name), ValueRef::I64(xt), ValueRef::I64(flag)] = args else {
+        unreachable!("verified HostSig");
+    };
+    s.dict_find
+        .insert((*name).to_ascii_uppercase(), (*xt, *flag));
+    Ok(0)
+}
+
+fn h_find<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    // ( c-addr -- c-addr 0 | xt 1 | xt -1 )
+    let addr = s.pop()?;
+    if addr < 0 || (addr as usize) >= s.memory.len() {
+        return Err(HostError::Failed);
+    }
+    let a = addr as usize;
+    let len = usize::from(s.memory[a]);
+    let end = a + 1 + len;
+    if end > s.memory.len() {
+        return Err(HostError::Failed);
+    }
+    let name = std::str::from_utf8(&s.memory[a + 1..end])
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    if let Some(&(xt, flag)) = s.dict_find.get(&name) {
+        s.push(xt)?;
+        s.push(flag)?;
+    } else {
+        s.push(addr)?;
+        s.push(0)?;
+    }
+    Ok(0)
+}
+
 /// Build the `HostFunctions` registry for Forth-2012 tapes.
 pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
 -> HostFunctions<ForthHostState<R, W>> {
@@ -1332,6 +1403,20 @@ pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
         .expect("to_number");
     f.register(SYM_ACCEPT, void_sig(), h_accept)
         .expect("accept");
+    f.register(SYM_STATE_ADDR, void_sig(), h_state_addr)
+        .expect("state_addr");
+    f.register(SYM_SET_STATE, one_i64(), h_set_state)
+        .expect("set_state");
+    f.register(
+        SYM_REG_WORD,
+        HostSig {
+            args: vec![ValueType::Str, ValueType::I64, ValueType::I64],
+            rets: vec![],
+        },
+        h_reg_word,
+    )
+    .expect("reg_word");
+    f.register(SYM_FIND, void_sig(), h_find).expect("find");
     f
 }
 

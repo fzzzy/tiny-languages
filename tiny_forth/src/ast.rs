@@ -14,6 +14,7 @@ pub enum TopItem {
     ColonDef {
         name: String,
         body: Vec<Node>,
+        immediate: bool,
         range: Range<usize>,
     },
     Variable {
@@ -44,6 +45,12 @@ pub enum NodeKind {
     DotQuote(String),
     /// `S" text"` — push `( addr u )` of string bytes in memory.
     SQuote(String),
+    /// `' NAME` or `['] NAME` — push execution token of `NAME`.
+    Tick(String),
+    /// `POSTPONE NAME` — compile-time postponement of `NAME`.
+    Postpone(String),
+    /// `[ ... ]` — switch to interpret state during compilation, evaluate body, resume compiling.
+    BracketEval(Vec<Node>),
     /// Ordinary word invocation (primitive, user word, variable, constant, or RECURSE/EXIT/LEAVE).
     Word(String),
     /// `IF then_body [ELSE else_body] THEN`

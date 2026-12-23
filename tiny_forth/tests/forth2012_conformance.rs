@@ -25,6 +25,7 @@ const ENABLED_SECTIONS: &[&str] = &[
     "TESTING DIVIDE: FM/MOD SM/REM UM/MOD */ */MOD / /MOD MOD",
     "TESTING HERE , @ ! CELL+ CELLS C, C@ C! CHARS 2@ 2! ALIGN ALIGNED +! ALLOT",
     "TESTING CHAR [CHAR] [ ] BL S\"",
+    "TESTING ' ['] FIND EXECUTE IMMEDIATE COUNT LITERAL POSTPONE STATE",
     "TESTING IF ELSE THEN BEGIN WHILE REPEAT UNTIL RECURSE",
     "TESTING DO LOOP +LOOP I J UNLOOP LEAVE EXIT",
     "TESTING FILL MOVE",
@@ -39,15 +40,12 @@ const ENABLED_SECTIONS: &[&str] = &[
 /// features (`[ ... ] LITERAL` or double-WHILE `BEGIN .. WHILE .. WHILE .. REPEAT .. ELSE .. THEN`
 /// or `T{ ... }` comments inside a colon body).
 fn is_skipped_case(line: &str) -> bool {
-    line.contains("[ GC1 ] LITERAL")
-        || line.contains("GC3")
-        || line.contains("EQU ")
+    line.contains("EQU ")
         || line.contains("GN'")
         || line.contains("Y123")
         || line.contains("NOP")
         || line.contains("DOES")
         || line.contains("WEIRD")
-        || line.contains(">BODY")
         || line.contains("W1")
         || line.contains("CR1 -> 2")
         || line.contains("CR1 -> 3")

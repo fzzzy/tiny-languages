@@ -10,8 +10,8 @@ rule trivia raw = ws | line-comment | paren-comment
 rule program = item*
 rule item = colon-def #colon_def | variable-decl #variable | constant-decl #constant | create-decl #create | body-item #body
 
-// Colon word definition: `: NAME body... ;`
-rule colon-def = kw-colon name:word-name body:body-item* kw-semi
+// Colon word definition: `: NAME body... ; [IMMEDIATE]`
+rule colon-def = kw-colon name:word-name body:body-item* kw-semi imm:kw-immediate?
 
 // Data declarations: `VARIABLE NAME`, `CONSTANT NAME`, `CREATE NAME`
 rule variable-decl = kw-variable name:word-name
@@ -19,7 +19,7 @@ rule constant-decl = kw-constant name:word-name
 rule create-decl = kw-create name:word-name
 
 // Executable body items (used inside colon definitions AND at top level)
-rule body-item = if-block #if | begin-block #begin | do-block #do | dot-quote #dot_quote | s-quote #s_quote | char-lit #char_lit | word-call #word
+rule body-item = if-block #if | begin-block #begin | do-block #do | dot-quote #dot_quote | s-quote #s_quote | char-lit #char_lit | tick-expr #tick | postpone-expr #postpone | bracket-eval #bracket_eval | word-call #word
 
 // Structured control flow (Forth-2012 Core)
 rule if-block = kw-if then_body:body-item* else_part:else-branch? kw-then
@@ -38,8 +38,11 @@ rule dot-quote-raw raw = `."` [ \t] [^"]* `"`
 rule s-quote = s-quote-raw
 rule s-quote-raw raw = (`S"` | `s"`) [ \t] [^"]* `"`
 
-// Character literal: `CHAR X` or `[CHAR] X`
+// Character literal, tick, postpone, and `[ ... ]` bracketed evaluation
 rule char-lit = (kw-char | kw-bchar) ch:word-name
+rule tick-expr = (kw-tick | kw-btick) target:word-name
+rule postpone-expr = kw-postpone target:word-name
+rule bracket-eval = kw-lbrack body:body-item* kw-rbrack
 
 // General Forth word/number token (any run of non-whitespace characters, excluding block delimiters)
 rule word-name = word-name-raw
@@ -47,7 +50,7 @@ rule word-name-raw raw = [^ \t\r\n]+
 
 rule word-call = !block-delimiter word-name
 
-rule block-delimiter = kw-semi | kw-else | kw-then | kw-until | kw-while | kw-repeat | kw-again | kw-loop | kw-plus-loop
+rule block-delimiter = kw-semi | kw-else | kw-then | kw-until | kw-while | kw-repeat | kw-again | kw-loop | kw-plus-loop | kw-rbrack
 
 // Structural keywords (all uppercase or all lowercase, whitespace-delimited)
 rule kw-colon = kw-colon-raw
@@ -103,5 +106,23 @@ rule kw-char-raw raw = (`CHAR` | `char`) ![^ \t\r\n]
 
 rule kw-bchar = kw-bchar-raw
 rule kw-bchar-raw raw = (`[CHAR]` | `[char]`) ![^ \t\r\n]
+
+rule kw-immediate = kw-immediate-raw
+rule kw-immediate-raw raw = (`IMMEDIATE` | `immediate`) ![^ \t\r\n]
+
+rule kw-tick = kw-tick-raw
+rule kw-tick-raw raw = `'` ![^ \t\r\n]
+
+rule kw-btick = kw-btick-raw
+rule kw-btick-raw raw = `[']` ![^ \t\r\n]
+
+rule kw-postpone = kw-postpone-raw
+rule kw-postpone-raw raw = (`POSTPONE` | `postpone`) ![^ \t\r\n]
+
+rule kw-lbrack = kw-lbrack-raw
+rule kw-lbrack-raw raw = `[` ![^ \t\r\n]
+
+rule kw-rbrack = kw-rbrack-raw
+rule kw-rbrack-raw raw = `]` ![^ \t\r\n]
 
 end

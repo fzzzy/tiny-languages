@@ -177,6 +177,7 @@ fn trace_forth_core_fr(root: &Path) -> Result<GuestFileReport, Box<dyn std::erro
         "TESTING DIVIDE: FM/MOD SM/REM UM/MOD */ */MOD / /MOD MOD",
         "TESTING HERE , @ ! CELL+ CELLS C, C@ C! CHARS 2@ 2! ALIGN ALIGNED +! ALLOT",
         "TESTING CHAR [CHAR] [ ] BL S\"",
+        "TESTING ' ['] FIND EXECUTE IMMEDIATE COUNT LITERAL POSTPONE STATE",
         "TESTING IF ELSE THEN BEGIN WHILE REPEAT UNTIL RECURSE",
         "TESTING DO LOOP +LOOP I J UNLOOP LEAVE EXIT",
         "TESTING FILL MOVE",
@@ -231,15 +232,12 @@ fn trace_forth_core_fr(root: &Path) -> Result<GuestFileReport, Box<dyn std::erro
         if !in_enabled {
             continue;
         }
-        if trimmed.contains("[ GC1 ] LITERAL")
-            || trimmed.contains("GC3")
-            || trimmed.contains("EQU ")
+        if trimmed.contains("EQU ")
             || trimmed.contains("GN'")
             || trimmed.contains("Y123")
             || trimmed.contains("NOP")
             || trimmed.contains("DOES")
             || trimmed.contains("WEIRD")
-            || trimmed.contains(">BODY")
             || trimmed.contains("W1")
             || trimmed.contains("CR1 -> 2")
             || trimmed.contains("CR1 -> 3")

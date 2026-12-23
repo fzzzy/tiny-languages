@@ -25,6 +25,7 @@ use execution_tape::verifier::VerifiedProgram;
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Host ABI symbols used by compiled Forth tapes.
 pub const SYM_PUSH: &str = "f.push";
@@ -94,6 +95,10 @@ pub const SYM_PIC_DIGS: &str = "f.pic_digs";
 pub const SYM_PIC_END: &str = "f.pic_end";
 pub const SYM_TO_NUMBER: &str = "f.to_number";
 pub const SYM_ACCEPT: &str = "f.accept";
+pub const SYM_STATE_ADDR: &str = "f.state_addr";
+pub const SYM_SET_STATE: &str = "f.set_state";
+pub const SYM_REG_WORD: &str = "f.reg_word";
+pub const SYM_FIND: &str = "f.find";
 
 /// Trap code raised by `ABORT`.
 pub const TRAP_ABORT: u32 = 1;
@@ -197,14 +202,23 @@ struct HostImports {
     pic_end: HostSigId,
     to_number: HostSigId,
     accept: HostSigId,
+    state_addr: HostSigId,
+    set_state: HostSigId,
+    reg_word: HostSigId,
+    find: HostSigId,
 }
 
 /// Dictionary entry visible during compilation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum WordEntry {
-    /// Compiled colon definition -> `execution_tape` `FuncId`.
-    Colon(FuncId),
-    /// `VARIABLE` -> VM global index storing its memory address (`I64`).
+    /// Compiled colon definition -> `execution_tape` `FuncId` + immediate metadata.
+    Colon {
+        fid: FuncId,
+        immediate: bool,
+        body: Vec<Node>,
+        def_dict: Arc<HashMap<String, WordEntry>>,
+    },
+    /// `VARIABLE` / `CREATE` -> VM global index storing its memory address (`I64`).
     Variable(u32),
     /// `CONSTANT` -> VM global index storing its immutable value (`I64`).
     Constant(u32),
@@ -215,6 +229,7 @@ struct FunctionEmitter<'a> {
     imports: HostImports,
     asm: Asm,
     current_func: Option<FuncId>,
+    execute_fid: FuncId,
     /// Stack of active `DO ... LOOP` exit labels for `LEAVE`.
     do_exit_labels: Vec<Label>,
     /// Active compile-time numeric radix (10 for DECIMAL, 16 for HEX).
@@ -231,6 +246,7 @@ impl<'a> FunctionEmitter<'a> {
         builder: &'a mut ProgramBuilder,
         imports: HostImports,
         current_func: Option<FuncId>,
+        execute_fid: FuncId,
         base: u32,
     ) -> Self {
         let mut asm = Asm::new();
@@ -246,6 +262,7 @@ impl<'a> FunctionEmitter<'a> {
             imports,
             asm,
             current_func,
+            execute_fid,
             do_exit_labels: Vec::new(),
             base,
             ranges: Vec::new(),
@@ -486,6 +503,49 @@ impl<'a> FunctionEmitter<'a> {
                 self.place(end_lbl, &node.range)?;
                 Ok(())
             }
+            NodeKind::Tick(target) => {
+                let Some(entry) = dict.get(target) else {
+                    return Err(CompileError {
+                        message: format!("undefined Forth word '{target}' in tick"),
+                        range: Some(node.range.clone()),
+                    });
+                };
+                match entry {
+                    WordEntry::Colon { fid, .. } => {
+                        self.push_const(i64::from(fid.0));
+                        Ok(())
+                    }
+                    WordEntry::Variable(g) => {
+                        self.push_const(-(i64::from(*g) + 1));
+                        Ok(())
+                    }
+                    WordEntry::Constant(g) => {
+                        self.push_const(-(i64::from(*g) + 100_001));
+                        Ok(())
+                    }
+                }
+            }
+            NodeKind::Postpone(target) => {
+                let Some(entry) = dict.get(target) else {
+                    return Err(CompileError {
+                        message: format!("undefined Forth word '{target}' in POSTPONE"),
+                        range: Some(node.range.clone()),
+                    });
+                };
+                match entry {
+                    WordEntry::Colon { fid, .. } => {
+                        self.asm.call(Reg::EFFECT, *fid, Reg::EFFECT, &[], &[]);
+                        Ok(())
+                    }
+                    WordEntry::Variable(g) | WordEntry::Constant(g) => {
+                        let v = self.asm.alloc_register(ValueType::I64);
+                        self.asm.global_get(v, *g);
+                        self.push_reg(v);
+                        Ok(())
+                    }
+                }
+            }
+            NodeKind::BracketEval(body) => self.emit_nodes(body, dict),
             NodeKind::Word(word) => self.emit_word(word, &node.range, dict),
         }
     }
@@ -498,13 +558,24 @@ impl<'a> FunctionEmitter<'a> {
     ) -> Result<(), CompileError> {
         // User-defined dictionary entries shadow primitives (standard Forth rule!)
         if let Some(entry) = dict.get(word) {
-            match *entry {
-                WordEntry::Colon(fid) => {
-                    self.asm.call(Reg::EFFECT, fid, Reg::EFFECT, &[], &[]);
+            match entry {
+                WordEntry::Colon {
+                    fid,
+                    immediate,
+                    body,
+                    def_dict,
+                } => {
+                    if *immediate && self.current_func.is_some() {
+                        self.call_void(self.imports.set_state, &[self.r_neg_one]);
+                        self.emit_nodes(body, def_dict)?;
+                        self.call_void(self.imports.set_state, &[self.r_zero]);
+                    } else {
+                        self.asm.call(Reg::EFFECT, *fid, Reg::EFFECT, &[], &[]);
+                    }
                 }
                 WordEntry::Variable(gidx) | WordEntry::Constant(gidx) => {
                     let r = self.asm.alloc_register(ValueType::I64);
-                    self.asm.global_get(r, gidx);
+                    self.asm.global_get(r, *gidx);
                     self.push_reg(r);
                 }
             }
@@ -963,6 +1034,13 @@ impl<'a> FunctionEmitter<'a> {
             "TYPE" => self.call_void(self.imports.type_str, &[]),
             "KEY" => self.call_void(self.imports.key, &[]),
             "ACCEPT" => self.call_void(self.imports.accept, &[]),
+            "STATE" => self.call_void(self.imports.state_addr, &[]),
+            "FIND" => self.call_void(self.imports.find, &[]),
+            "LITERAL" => {}
+            "EXECUTE" | ">BODY" => {
+                self.asm
+                    .call(Reg::EFFECT, self.execute_fid, Reg::EFFECT, &[], &[]);
+            }
             "BASE" => self.call_void(self.imports.base_addr, &[]),
             "<#" => self.call_void(self.imports.pic_start, &[]),
             "HOLD" => self.call_void(self.imports.pic_hold, &[]),
@@ -1147,6 +1225,16 @@ fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
         pic_end: builder.host_sig_for(SYM_PIC_END, void_sig()),
         to_number: builder.host_sig_for(SYM_TO_NUMBER, void_sig()),
         accept: builder.host_sig_for(SYM_ACCEPT, void_sig()),
+        state_addr: builder.host_sig_for(SYM_STATE_ADDR, void_sig()),
+        set_state: builder.host_sig_for(SYM_SET_STATE, one_i64()),
+        reg_word: builder.host_sig_for(
+            SYM_REG_WORD,
+            HostSig {
+                args: vec![ValueType::Str, ValueType::I64, ValueType::I64],
+                rets: vec![],
+            },
+        ),
+        find: builder.host_sig_for(SYM_FIND, void_sig()),
     }
 }
 
@@ -1172,10 +1260,19 @@ pub fn compile_program(
     builder.set_program_name(&name);
     let imports = declare_imports(&mut builder);
 
+    let num_colons: u32 = program
+        .items
+        .iter()
+        .filter(|it| matches!(it, TopItem::ColonDef { .. }))
+        .count() as u32;
+    let execute_fid = FuncId(num_colons);
+
     let mut dict: HashMap<String, WordEntry> = HashMap::new();
     let mut next_global: u32 = 0;
     let mut next_func_index: u32 = 0;
     let mut all_mappings: Vec<(FuncId, Pc, Range<usize>)> = Vec::new();
+    let mut colon_fids: Vec<FuncId> = Vec::new();
+    let mut global_xts: Vec<(i64, u32)> = Vec::new();
 
     // First compile every colon word in source order while recording top-level
     // actions (VARIABLE/CONSTANT initializations and Exec nodes) in order,
@@ -1193,6 +1290,11 @@ pub fn compile_program(
             gidx: u32,
             range: Range<usize>,
         },
+        RegWord {
+            name: String,
+            xt: i64,
+            flag: i64,
+        },
         Exec {
             node: &'p Node,
             dict: HashMap<String, WordEntry>,
@@ -1204,12 +1306,23 @@ pub fn compile_program(
 
     for item in &program.items {
         match item {
-            TopItem::ColonDef { name, body, range } => {
+            TopItem::ColonDef {
+                name,
+                body,
+                immediate,
+                range,
+            } => {
                 let my_fid = FuncId(next_func_index);
                 next_func_index += 1;
+                let def_dict = Arc::new(dict.clone());
 
-                let mut emitter =
-                    FunctionEmitter::new(&mut builder, imports, Some(my_fid), compile_base);
+                let mut emitter = FunctionEmitter::new(
+                    &mut builder,
+                    imports,
+                    Some(my_fid),
+                    execute_fid,
+                    compile_base,
+                );
                 emitter.note_span(range);
                 emitter.emit_nodes(body, &dict)?;
                 let (actual_fid, ranges) = emitter.finish(Some(name))?;
@@ -1217,33 +1330,68 @@ pub fn compile_program(
                 for (pc, r) in ranges {
                     all_mappings.push((actual_fid, pc, r));
                 }
-                dict.insert(name.clone(), WordEntry::Colon(actual_fid));
+                colon_fids.push(actual_fid);
+                main_steps.push(MainStep::RegWord {
+                    name: name.clone(),
+                    xt: i64::from(actual_fid.0),
+                    flag: if *immediate { 1 } else { -1 },
+                });
+                dict.insert(
+                    name.clone(),
+                    WordEntry::Colon {
+                        fid: actual_fid,
+                        immediate: *immediate,
+                        body: body.clone(),
+                        def_dict,
+                    },
+                );
             }
             TopItem::Variable { name, range } => {
                 let gidx = next_global;
                 next_global += 1;
+                let xt = -(i64::from(gidx) + 1);
+                global_xts.push((xt, gidx));
                 dict.insert(name.clone(), WordEntry::Variable(gidx));
                 main_steps.push(MainStep::AllocVar {
                     gidx,
                     range: range.clone(),
                 });
+                main_steps.push(MainStep::RegWord {
+                    name: name.clone(),
+                    xt,
+                    flag: -1,
+                });
             }
             TopItem::Constant { name, range } => {
                 let gidx = next_global;
                 next_global += 1;
+                let xt = -(i64::from(gidx) + 100_001);
+                global_xts.push((xt, gidx));
                 dict.insert(name.clone(), WordEntry::Constant(gidx));
                 main_steps.push(MainStep::BindConst {
                     gidx,
                     range: range.clone(),
                 });
+                main_steps.push(MainStep::RegWord {
+                    name: name.clone(),
+                    xt,
+                    flag: -1,
+                });
             }
             TopItem::Create { name, range } => {
                 let gidx = next_global;
                 next_global += 1;
+                let xt = -(i64::from(gidx) + 1);
+                global_xts.push((xt, gidx));
                 dict.insert(name.clone(), WordEntry::Variable(gidx));
                 main_steps.push(MainStep::BindCreate {
                     gidx,
                     range: range.clone(),
+                });
+                main_steps.push(MainStep::RegWord {
+                    name: name.clone(),
+                    xt,
+                    flag: -1,
                 });
             }
             TopItem::Exec(node) => {
@@ -1263,8 +1411,58 @@ pub fn compile_program(
         }
     }
 
+    // Emit indirect `forth_execute` dispatcher at `FuncId(num_colons)`
+    {
+        let mut ex_asm = Asm::new();
+        ex_asm.set_register_types(vec![ValueType::Unit]);
+        let r_xt = ex_asm.alloc_register(ValueType::I64);
+        ex_asm.host_call(Reg::EFFECT, imports.pop, Reg::EFFECT, &[], &[r_xt]);
+
+        for &fid in &colon_fids {
+            let c_xt = ex_asm.alloc_register(ValueType::I64);
+            let is_match = ex_asm.alloc_register(ValueType::Bool);
+            let hit = ex_asm.label();
+            let next = ex_asm.label();
+            ex_asm.const_i64(c_xt, i64::from(fid.0));
+            ex_asm.i64_eq(is_match, r_xt, c_xt);
+            ex_asm.br(is_match, hit, next);
+            ex_asm.place(hit).expect("execute label");
+            ex_asm.call(Reg::EFFECT, fid, Reg::EFFECT, &[], &[]);
+            ex_asm.ret(Reg::EFFECT, &[]);
+            ex_asm.place(next).expect("execute label");
+        }
+        for &(xt, gidx) in &global_xts {
+            let c_xt = ex_asm.alloc_register(ValueType::I64);
+            let is_match = ex_asm.alloc_register(ValueType::Bool);
+            let hit = ex_asm.label();
+            let next = ex_asm.label();
+            ex_asm.const_i64(c_xt, xt);
+            ex_asm.i64_eq(is_match, r_xt, c_xt);
+            ex_asm.br(is_match, hit, next);
+            ex_asm.place(hit).expect("execute label");
+            let val = ex_asm.alloc_register(ValueType::I64);
+            ex_asm.global_get(val, gidx);
+            ex_asm.host_call(Reg::EFFECT, imports.push, Reg::EFFECT, &[val], &[]);
+            ex_asm.ret(Reg::EFFECT, &[]);
+            ex_asm.place(next).expect("execute label");
+        }
+        ex_asm.trap(1);
+
+        let actual_ex = builder
+            .push_function_checked(
+                ex_asm,
+                FunctionSig {
+                    arg_types: vec![],
+                    ret_types: vec![],
+                },
+            )
+            .expect("compiler emits valid execute dispatcher");
+        debug_assert_eq!(actual_ex, execute_fid);
+        let _ = builder.set_function_name(actual_ex, "forth_execute");
+    }
+
     // Emit top-level `main` function
-    let mut main_em = FunctionEmitter::new(&mut builder, imports, None, 10);
+    let mut main_em = FunctionEmitter::new(&mut builder, imports, None, execute_fid, 10);
     for step in main_steps {
         match step {
             MainStep::AllocVar { gidx, range } => {
@@ -1287,6 +1485,16 @@ pub fn compile_program(
                 main_em.call_void(imports.here, &[]);
                 let addr = main_em.pop_reg();
                 main_em.asm.global_set(gidx, addr);
+            }
+            MainStep::RegWord { name, xt, flag } => {
+                let cid = main_em.builder.const_str(&name);
+                let r_name = main_em.asm.alloc_register(ValueType::Str);
+                let r_xt = main_em.asm.alloc_register(ValueType::I64);
+                let r_flag = main_em.asm.alloc_register(ValueType::I64);
+                main_em.asm.const_pool(r_name, cid);
+                main_em.asm.const_i64(r_xt, xt);
+                main_em.asm.const_i64(r_flag, flag);
+                main_em.call_void(imports.reg_word, &[r_name, r_xt, r_flag]);
             }
             MainStep::Exec { node, dict, base } => {
                 main_em.base = base;

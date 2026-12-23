@@ -110,9 +110,11 @@ fn lower_top_item(node: SyntaxNode<'_, '_, '_>) -> Result<TopItem, ParseError> {
                 .into_iter()
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
+            let immediate = child_by_binding(def, "imm").is_some();
             Ok(TopItem::ColonDef {
                 name: normalize_word(name_node.text()),
                 body,
+                immediate,
                 range: def.span().start..def.span().end,
             })
         }
@@ -242,6 +244,24 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
             let raw = sq.text();
             let text = &raw[3..raw.len() - 1];
             NodeKind::SQuote(text.to_string())
+        }
+        Some("tick") => {
+            let te = req_rule(node, "tick-expr");
+            let target = req_binding(te, "target");
+            NodeKind::Tick(target.text().to_ascii_uppercase())
+        }
+        Some("postpone") => {
+            let pe = req_rule(node, "postpone-expr");
+            let target = req_binding(pe, "target");
+            NodeKind::Postpone(target.text().to_ascii_uppercase())
+        }
+        Some("bracket_eval") => {
+            let be = req_rule(node, "bracket-eval");
+            let body = children_by_binding(be, "body")
+                .into_iter()
+                .map(lower_body_item)
+                .collect::<Result<Vec<_>, _>>()?;
+            NodeKind::BracketEval(body)
         }
         Some("char_lit") => {
             let cl = req_rule(node, "char-lit");
