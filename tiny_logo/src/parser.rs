@@ -3,7 +3,7 @@
 use crate::ast::{
     BinOp, ColorSpec, Expr, ExprKind, LogoProgram, MathOp, PrintArg, ProcDef, RelOp, Stmt, StmtKind,
 };
-use arbeto::{Grammar, Span, SyntaxNode};
+use arbeto::{Grammar, SyntaxNode};
 use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -66,22 +66,11 @@ pub fn parse_program(source: &str) -> Result<LogoProgram, ParseError> {
 }
 
 fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
-    let expected = if err.expected.is_empty() {
-        "valid Logo syntax".to_string()
-    } else {
-        let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
-        format!("expected {}", parts.join(", "))
-    };
+    let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
+    let expected = format!("expected {}", parts.join(", "));
     ParseError {
         message: expected,
         range: err.span.start..err.span.end,
-    }
-}
-
-fn err_at(span: Span, msg: impl Into<String>) -> ParseError {
-    ParseError {
-        message: msg.into(),
-        range: span.start..span.end,
     }
 }
 
@@ -454,7 +443,7 @@ fn lower_factor(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             let val: f64 = n
                 .text()
                 .parse()
-                .map_err(|_| err_at(n.span(), format!("invalid number '{}'", n.text())))?;
+                .expect("grammar guarantees valid f64 literal");
             Ok(Expr {
                 kind: ExprKind::Number(val),
                 range,

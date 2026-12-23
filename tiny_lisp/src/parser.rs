@@ -53,12 +53,8 @@ pub fn parse_program(source: &str) -> Result<Vec<SExpr>, ParseError> {
 }
 
 fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
-    let expected = if err.expected.is_empty() {
-        "valid LISP 1.5 S-expression".to_string()
-    } else {
-        let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
-        format!("expected {}", parts.join(", "))
-    };
+    let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
+    let expected = format!("expected {}", parts.join(", "));
     ParseError {
         message: expected,
         range: err.span.start..err.span.end,

@@ -1,9 +1,12 @@
 """Print Lambda Town-style coverage tables (Guest Programs + Rust Implementation)
 and build the combined static HTML site at `coverage/site/`:
   - `coverage/site/index.html` — unified landing page with top anchor links to
-    BOTH Guest Program Coverage (shown first!) and Rust Implementation Coverage,
-    with clickable per-file source-highlighted views for every guest program and
-    every Rust source file!
+    BOTH Guest Program Coverage (shown first!) and Rust Implementation Coverage
+    (with `unreachable!(...)` invariant lines explicitly marked as unreachable
+    and excluded from the executable denominator!).
+  - Clickable per-file annotated source views for EVERY guest program AND EVERY
+    Rust file (green = hit, red = uncovered, muted grey = unreachable invariant),
+    plus the raw llvm-cov HTML report at `rust/index.html`.
 """
 
 import html
@@ -49,7 +52,8 @@ CSS = """
   --mid-ink: #713f12;
   --lo-bg: #fee2e2;
   --lo-ink: #7f1d1d;
-  --code-bg: #ffffff;
+  --unreach-bg: #e2e8f0;
+  --unreach-ink: #475569;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -65,7 +69,8 @@ CSS = """
     --mid-ink: #fef9c3;
     --lo-bg: #7f1d1d;
     --lo-ink: #fee2e2;
-    --code-bg: #0b1220;
+    --unreach-bg: #1e293b;
+    --unreach-ink: #64748b;
   }
 }
 body {
@@ -135,10 +140,66 @@ a { color: var(--accent); }
 .src-table { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
 .src-table td { padding: 1px 8px; border-bottom: none; white-space: pre; }
 .src-table td.ln { color: var(--muted); text-align: right; width: 48px; user-select: none; }
-.src-table td.hits { text-align: right; width: 72px; color: var(--muted); }
+.src-table td.hits { text-align: right; width: 88px; color: var(--muted); }
 .src-table tr.hit { background: var(--hi-bg); color: var(--hi-ink); }
 .src-table tr.miss { background: var(--lo-bg); color: var(--lo-ink); }
+.src-table tr.unreach { background: var(--unreach-bg); color: var(--unreach-ink); font-style: italic; }
 """
+
+
+def analyze_rust_file(entry: dict) -> dict:
+    """Compute per-line hits and identify unreachable! invariant lines from llvm-cov segments."""
+    abs_path = Path(entry["filename"])
+    rel = os.path.relpath(abs_path, ROOT)
+    src_lines = abs_path.read_text().splitlines()
+
+    line_max: dict[int, int] = {}
+    segs = entry.get("segments", [])
+    for i, seg in enumerate(segs):
+        l0, _, cnt, has_c, _, is_gap = seg
+        if not has_c or is_gap:
+            continue
+        l1 = segs[i + 1][0] if i + 1 < len(segs) else l0
+        for ln in range(l0, l1 + 1):
+            if 1 <= ln <= len(src_lines) and src_lines[ln - 1].strip():
+                prev = line_max.get(ln)
+                if prev is None or cnt > prev:
+                    line_max[ln] = cnt
+
+    # Mark every 0-hit line containing `unreachable!` (plus immediately wrapping `else {` / `}`)
+    unreach_lines: set[int] = set()
+    for ln, cnt in line_max.items():
+        if cnt == 0 and "unreachable!" in src_lines[ln - 1]:
+            unreach_lines.add(ln)
+    for ln in list(unreach_lines):
+        if ln > 1 and line_max.get(ln - 1) == 0 and src_lines[ln - 2].strip() in ("else {", "{"):
+            unreach_lines.add(ln - 1)
+        if ln < len(src_lines) and line_max.get(ln + 1) == 0 and src_lines[ln].strip() in ("}", "};", "},"):
+            unreach_lines.add(ln + 1)
+
+    lsum = entry["summary"]["lines"]
+    rsum = entry["summary"]["regions"]
+    covered = lsum["covered"]
+    raw_total = lsum["count"]
+    unreach_count = min(len(unreach_lines), raw_total - covered)
+    eff_total = raw_total - unreach_count
+    eff_pct = (covered * 100.0 / eff_total) if eff_total else 100.0
+
+    return {
+        "abs_path": str(abs_path),
+        "rel": rel,
+        "src_lines": src_lines,
+        "line_max": line_max,
+        "unreach_lines": unreach_lines,
+        "covered": covered,
+        "eff_total": eff_total,
+        "eff_pct": eff_pct,
+        "unreach_count": unreach_count,
+        "raw_total": raw_total,
+        "regions_pct": rsum["percent"],
+        "regions_covered": rsum["covered"],
+        "regions_total": rsum["count"],
+    }
 
 
 def write_guest_file_page(dest_dir: Path, entry: dict) -> str:
@@ -174,7 +235,7 @@ def write_guest_file_page(dest_dir: Path, entry: dict) -> str:
   <div class="nav-links">
     <a href="../index.html#guest-coverage">&larr; Guest Coverage</a>
     <a href="../index.html#rust-coverage">Rust Coverage</a>
-    <a href="../rust/index.html">Full llvm-cov HTML</a>
+    <a href="../rust/index.html">Raw llvm-cov HTML</a>
   </div>
 </div>
 <section>
@@ -194,6 +255,63 @@ def write_guest_file_page(dest_dir: Path, entry: dict) -> str:
     return f"guest/{slug}"
 
 
+def write_rust_file_page(dest_dir: Path, info: dict) -> str:
+    slug = slug_for(info["rel"])
+    line_max = info["line_max"]
+    unreach = info["unreach_lines"]
+    raw_llvm_href = f"../rust/coverage{info['abs_path']}.html"
+
+    rows_html = []
+    for idx, text in enumerate(info["src_lines"], start=1):
+        if idx in unreach:
+            cls = "unreach"
+            hits_str = "unreach"
+        elif idx in line_max:
+            hits = line_max[idx]
+            cls = "hit" if hits > 0 else "miss"
+            hits_str = f"{hits:,}"
+        else:
+            cls = ""
+            hits_str = ""
+        rows_html.append(
+            f'<tr class="{cls}"><td class="ln">{idx}</td>'
+            f'<td class="hits">{hits_str}</td>'
+            f"<td>{html.escape(text)}</td></tr>"
+        )
+
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{html.escape(info["rel"])} — Rust Source Coverage</title>
+<style>{CSS}</style>
+</head>
+<body>
+<div class="topbar">
+  <h1>{html.escape(info["rel"])}</h1>
+  <div class="nav-links">
+    <a href="../index.html#guest-coverage">Guest Coverage</a>
+    <a href="../index.html#rust-coverage">&larr; Rust Coverage</a>
+    <a href="{html.escape(raw_llvm_href)}">Raw llvm-cov view &rarr;</a>
+  </div>
+</div>
+<section>
+  <h2>{info["eff_pct"]:.2f}% executable lines ({info["covered"]}/{info["eff_total"]}) &middot; {info["unreach_count"]} unreachable invariants excluded</h2>
+  <p class="meta">Green = covered, red = uncovered executable line, muted grey (<code>unreach</code>) = statically unreachable <code>unreachable!(...)</code> invariant excluded from denominator.</p>
+  <table class="src-table">
+    <thead><tr><th class="ln">Line</th><th class="hits">Hits</th><th>Source</th></tr></thead>
+    <tbody>
+      {"".join(rows_html)}
+    </tbody>
+  </table>
+</section>
+</body>
+</html>
+"""
+    (dest_dir / slug).write_text(page)
+    return f"rust-src/{slug}"
+
+
 def print_guest_table(guest_files: list[dict]) -> None:
     name_w = max(len("All guest files"), *(len(f["path"]) for f in guest_files))
 
@@ -205,9 +323,7 @@ def print_guest_table(guest_files: list[dict]) -> None:
     print(bar)
     print(row("Guest File", "% Lines", "Covered/Tot", "VM Instrs"))
     print(bar)
-    tot_cov = 0
-    tot_all = 0
-    tot_ins = 0
+    tot_cov = tot_all = tot_ins = 0
     for f in guest_files:
         tot_cov += f["covered"]
         tot_all += f["total"]
@@ -226,27 +342,40 @@ def print_guest_table(guest_files: list[dict]) -> None:
     print(bar)
 
 
-def print_rust_table(rust_rows: list[tuple], tot_l: dict, tot_r: dict) -> None:
-    name_w = max(len("All Rust files"), *(len(r[0]) for r in rust_rows))
+def print_rust_table(rust_infos: list[dict], tot_r: dict) -> None:
+    name_w = max(len("All Rust files"), *(len(r["rel"]) for r in rust_infos))
 
-    def row(name: str, lpct: str, lfrac: str, rpct: str, rfrac: str) -> str:
-        return f"{name:<{name_w}} | {lpct:>7} | {lfrac:>11} | {rpct:>9} | {rfrac:>11}"
+    def row(name: str, lpct: str, lfrac: str, unreach: str, rpct: str) -> str:
+        return f"{name:<{name_w}} | {lpct:>7} | {lfrac:>11} | {unreach:>7} | {rpct:>9}"
 
     bar = "-" * len(row("", "", "", "", ""))
-    print("\nRust implementation coverage (cargo llvm-cov --workspace)")
+    print("\nRust implementation coverage (cargo llvm-cov --workspace; unreachable! excluded)")
     print(bar)
-    print(row("Rust File", "% Lines", "Covered/Tot", "% Regions", "Covered/Tot"))
+    print(row("Rust File", "% Lines", "Covered/Tot", "Unreach", "% Regions"))
     print(bar)
-    for rel, lpct, lfrac, rpct, rfrac, _ in rust_rows:
-        print(row(rel, f"{lpct:.2f}", lfrac, f"{rpct:.2f}", rfrac))
+    tot_cov = tot_eff = tot_u = 0
+    for info in rust_infos:
+        tot_cov += info["covered"]
+        tot_eff += info["eff_total"]
+        tot_u += info["unreach_count"]
+        print(
+            row(
+                info["rel"],
+                f"{info['eff_pct']:.2f}",
+                f"{info['covered']}/{info['eff_total']}",
+                str(info["unreach_count"]),
+                f"{info['regions_pct']:.2f}",
+            )
+        )
     print(bar)
+    tot_lpct = (tot_cov * 100.0 / tot_eff) if tot_eff else 100.0
     print(
         row(
             "All Rust files",
-            f"{tot_l['percent']:.2f}",
-            f"{tot_l['covered']}/{tot_l['count']}",
+            f"{tot_lpct:.2f}",
+            f"{tot_cov}/{tot_eff}",
+            str(tot_u),
             f"{tot_r['percent']:.2f}",
-            f"{tot_r['covered']}/{tot_r['count']}",
         )
     )
     print(bar)
@@ -260,26 +389,21 @@ def main() -> int:
         print(f"error: {GUEST_JSON} not found; run `make coverage` first", file=sys.stderr)
         return 1
 
-    guest_data = json.loads(GUEST_JSON.read_text())
-    guest_files = guest_data["files"]
+    guest_files = json.loads(GUEST_JSON.read_text())["files"]
+    rust_data = json.loads(RUST_JSON.read_text())["data"][0]
 
-    rust_raw = json.loads(RUST_JSON.read_text())
-    rust_data = rust_raw["data"][0]
-
-    # Prepare clean `coverage/site/` with `guest/` and `rust/` subdirectories!
     if SITE_DIR.exists():
         shutil.rmtree(SITE_DIR)
     guest_dir = SITE_DIR / "guest"
+    rust_src_dir = SITE_DIR / "rust-src"
     rust_dir = SITE_DIR / "rust"
     guest_dir.mkdir(parents=True, exist_ok=True)
+    rust_src_dir.mkdir(parents=True, exist_ok=True)
     if RUST_HTML_SRC.exists():
         shutil.copytree(RUST_HTML_SRC, rust_dir)
 
-    # Generate per-file HTML for each guest program
     guest_rows_html = []
-    tot_g_cov = 0
-    tot_g_all = 0
-    tot_g_ins = 0
+    tot_g_cov = tot_g_all = tot_g_ins = 0
     for f in guest_files:
         href = write_guest_file_page(guest_dir, f)
         tot_g_cov += f["covered"]
@@ -295,41 +419,25 @@ def main() -> int:
         )
     tot_g_pct = (tot_g_cov * 100.0 / tot_g_all) if tot_g_all else 100.0
 
-    # Build Rust rows (excluding `guest_cov` collector itself? Keep it or mark clearly —
-    # keeping only the 5 language crates matches `cargo llvm-cov --ignore-filename-regex`!)
-    rust_rows = []
-    for entry in rust_data["files"]:
-        abs_path = entry["filename"]
-        rel = os.path.relpath(abs_path, ROOT)
-        lines = entry["summary"]["lines"]
-        regions = entry["summary"]["regions"]
-        # llvm-cov places per-file HTML under `coverage/rust/coverage/<abs_path>.html`
-        html_rel = f"rust/coverage{abs_path}.html"
-        rust_rows.append(
-            (
-                rel,
-                lines["percent"],
-                f"{lines['covered']}/{lines['count']}",
-                regions["percent"],
-                f"{regions['covered']}/{regions['count']}",
-                html_rel,
-            )
-        )
-    rust_rows.sort(key=lambda r: r[0])
-
+    rust_infos = sorted((analyze_rust_file(e) for e in rust_data["files"]), key=lambda x: x["rel"])
     rust_rows_html = []
-    for rel, lpct, lfrac, rpct, rfrac, html_rel in rust_rows:
-        lcls = badge_class(lpct)
-        rcls = badge_class(rpct)
+    tot_r_cov = tot_r_eff = tot_r_unreach = 0
+    for info in rust_infos:
+        href = write_rust_file_page(rust_src_dir, info)
+        tot_r_cov += info["covered"]
+        tot_r_eff += info["eff_total"]
+        tot_r_unreach += info["unreach_count"]
+        lcls = badge_class(info["eff_pct"])
+        rcls = badge_class(info["regions_pct"])
         rust_rows_html.append(
-            f'<tr><td><a href="{html.escape(html_rel)}">{html.escape(rel)}</a></td>'
-            f'<td class="num {lcls}">{lpct:.2f}%</td>'
-            f'<td class="num">{lfrac}</td>'
-            f'<td class="num {rcls}">{rpct:.2f}%</td>'
-            f'<td class="num">{rfrac}</td></tr>'
+            f'<tr><td><a href="{href}">{html.escape(info["rel"])}</a></td>'
+            f'<td class="num {lcls}">{info["eff_pct"]:.2f}%</td>'
+            f'<td class="num">{info["covered"]}/{info["eff_total"]}</td>'
+            f'<td class="num">{info["unreach_count"]}</td>'
+            f'<td class="num {rcls}">{info["regions_pct"]:.2f}%</td></tr>'
         )
 
-    tot_l = rust_data["totals"]["lines"]
+    tot_r_lpct = (tot_r_cov * 100.0 / tot_r_eff) if tot_r_eff else 100.0
     tot_r = rust_data["totals"]["regions"]
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -345,7 +453,7 @@ def main() -> int:
   <h1>tiny-languages Coverage Report</h1>
   <nav class="nav-links">
     <a href="#guest-coverage">Guest Program Coverage ({tot_g_pct:.1f}%)</a>
-    <a href="#rust-coverage">Rust Implementation Coverage ({tot_l["percent"]:.1f}%)</a>
+    <a href="#rust-coverage">Rust Implementation Coverage ({tot_r_lpct:.2f}%)</a>
     <a href="rust/index.html">Raw llvm-cov Report &rarr;</a>
   </nav>
 </div>
@@ -378,25 +486,25 @@ def main() -> int:
 
 <section id="rust-coverage">
   <h2>Rust Implementation Coverage</h2>
-  <p class="meta">Measured with <code>cargo llvm-cov --workspace</code>. Click any file to open its annotated llvm-cov source view, or jump to the <a href="rust/index.html">full llvm-cov index</a>.</p>
+  <p class="meta">Measured with <code>cargo llvm-cov --workspace</code>; statically unreachable <code>unreachable!(...)</code> invariants ({tot_r_unreach} lines) are highlighted in grey and excluded from the executable line denominator. Click any file for its annotated view, or open the <a href="rust/index.html">raw llvm-cov index</a>.</p>
   <table>
     <thead>
       <tr>
         <th>Rust File</th>
         <th class="num">% Lines</th>
-        <th class="num">Covered / Total</th>
+        <th class="num">Covered / Exec</th>
+        <th class="num">Unreach</th>
         <th class="num">% Regions</th>
-        <th class="num">Covered / Total</th>
       </tr>
     </thead>
     <tbody>
       {"".join(rust_rows_html)}
       <tr class="total">
         <td>All Rust files</td>
-        <td class="num {badge_class(tot_l["percent"])}">{tot_l["percent"]:.2f}%</td>
-        <td class="num">{tot_l["covered"]}/{tot_l["count"]}</td>
+        <td class="num {badge_class(tot_r_lpct)}">{tot_r_lpct:.2f}%</td>
+        <td class="num">{tot_r_cov}/{tot_r_eff}</td>
+        <td class="num">{tot_r_unreach}</td>
         <td class="num {badge_class(tot_r["percent"])}">{tot_r["percent"]:.2f}%</td>
-        <td class="num">{tot_r["covered"]}/{tot_r["count"]}</td>
       </tr>
     </tbody>
   </table>
@@ -407,7 +515,7 @@ def main() -> int:
     (SITE_DIR / "index.html").write_text(index_html)
 
     print_guest_table(guest_files)
-    print_rust_table(rust_rows, tot_l, tot_r)
+    print_rust_table(rust_infos, tot_r)
     print(f"\nUnified HTML report: {SITE_DIR / 'index.html'}")
     return 0
 

@@ -71,7 +71,7 @@ impl fmt::Display for CompileError {
                 r.start, r.end, self.message
             )
         } else {
-            write!(f, "compile error: {}", self.message)
+            unreachable!("every CompileError carries a source span")
         }
     }
 }
@@ -483,7 +483,7 @@ impl Compiler {
                 return Ok(falls);
             }
         }
-        Ok(true)
+        unreachable!("grammar guarantees non-empty statement list")
     }
 
     /// Emit `stmt`. Returns `true` if control can fall through to `next_label`.

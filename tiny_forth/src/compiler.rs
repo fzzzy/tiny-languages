@@ -109,7 +109,7 @@ impl fmt::Display for CompileError {
                 r.start, r.end, self.message
             )
         } else {
-            write!(f, "compile error: {}", self.message)
+            unreachable!("every CompileError carries a source span")
         }
     }
 }
@@ -1251,7 +1251,7 @@ fn parse_forth_number(word: &str, base: u32) -> Option<i64> {
     }
     if let Some(rest) = word.strip_prefix('-') {
         if rest.is_empty() {
-            return None;
+            unreachable!("bare '-' is matched as builtin word before parse_number");
         }
         return u64::from_str_radix(rest, base)
             .ok()

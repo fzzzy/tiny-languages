@@ -307,3 +307,52 @@ fn runtime_traps_and_first_class_terpri_coverage() {
         );
     }
 }
+
+#[test]
+fn remaining_lisp_edge_cases_and_prim_traps() {
+    use tiny_lisp::runtime::run_source_captured;
+
+    // Valid edge cases: unary `(- 5)` and false branches of ATOM, NUMBERP, GREATERP via first-class prims
+    let (_, val) = run_source_captured(
+        r#"
+(DEFUN C1 (F X) (F X))
+(DEFUN C2 (F X Y) (F X Y))
+(LIST (- 5) (C1 ATOM (QUOTE (1 2))) (C1 NUMBERP (QUOTE A)) (C2 GREATERP 2 5))
+"#,
+    )
+    .unwrap();
+    assert_eq!(val, "(-5 NIL NIL NIL)");
+
+    for trap_src in [
+        "(DEFUN C0 (F) (F)) (C0 CAR)",
+        "(DEFUN C0 (F) (F)) (C0 ATOM)",
+        "(DEFUN C0 (F) (F)) (C0 NUMBERP)",
+        "(DEFUN C0 (F) (F)) (C0 CDR)",
+        "(DEFUN C0 (F) (F)) (C0 CAAR)",
+        "(DEFUN C0 (F) (F)) (C0 CADR)",
+        "(DEFUN C0 (F) (F)) (C0 CDAR)",
+        "(DEFUN C0 (F) (F)) (C0 CDDR)",
+        "(DEFUN C0 (F) (F)) (C0 CADDR)",
+        "(DEFUN C0 (F) (F)) (C0 CADAR)",
+        "(DEFUN C0 (F) (F)) (C0 CADDAR)",
+        "(DEFUN C0 (F) (F)) (C0 CONS)",
+        "(DEFUN C0 (F) (F)) (C0 EQ)",
+        "(DEFUN C0 (F) (F)) (C0 NULL)",
+        "(DEFUN C0 (F) (F)) (C0 EQUAL)",
+        "(DEFUN C0 (F) (F)) (C0 APPEND)",
+        "(DEFUN C0 (F) (F)) (C0 REVERSE)",
+        "(DEFUN C0 (F) (F)) (C0 LENGTH)",
+        "(DEFUN C0 (F) (F)) (C0 ZEROP)",
+        "(DEFUN C0 (F) (F)) (C0 LESSP)",
+        "(DEFUN C0 (F) (F)) (C0 ADD1)",
+        "(DEFUN C0 (F) (F)) (C0 SUB1)",
+        "(DEFUN C0 (F) (F)) (C0 PRINT)",
+        "(DEFUN C0 (F) (F)) (C0 -)",
+        "(MEMBER 9 (QUOTE (1 . 2)))",
+    ] {
+        assert!(
+            run_source_captured(trap_src).is_err(),
+            "expected runtime trap for Lisp {trap_src:?}"
+        );
+    }
+}

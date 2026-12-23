@@ -281,7 +281,7 @@ impl<W> SchemeHostState<W> {
 
     pub fn get(&self, h: i64) -> Result<&SchemeVal, HostError> {
         if h < 0 {
-            return Err(HostError::Failed);
+            unreachable!("arena handles are non-negative");
         }
         self.heap.get(h as usize).ok_or(HostError::Failed)
     }
@@ -307,7 +307,7 @@ impl<W> SchemeHostState<W> {
 
     pub fn format_val(&self, h: i64, quoted: bool) -> String {
         match self.heap.get(h as usize) {
-            None => "<invalid>".into(),
+            None => unreachable!("valid arena handle"),
             Some(SchemeVal::Nil) => "()".into(),
             Some(SchemeVal::Bool(true)) => "#t".into(),
             Some(SchemeVal::Bool(false)) => "#f".into(),
@@ -467,7 +467,7 @@ fn h_intern<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(name)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.intern(name));
     Ok(0)
@@ -480,7 +480,7 @@ fn h_int<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(n)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.alloc(SchemeVal::Int(*n)));
     Ok(0)
@@ -493,7 +493,7 @@ fn h_float<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(f)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.alloc(SchemeVal::Float(*f)));
     Ok(0)
@@ -506,7 +506,7 @@ fn h_str<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(txt)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.alloc(SchemeVal::Str((*txt).to_string())));
     Ok(0)
@@ -519,7 +519,7 @@ fn h_cons<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(a), ValueRef::I64(d)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.alloc(SchemeVal::Pair(*a, *d)));
     Ok(0)
@@ -532,7 +532,7 @@ fn h_append2<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(a), ValueRef::I64(b)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let xs = s.unpack_list(*a)?;
     rets[0] = Value::I64(s.pack_list(&xs, *b));
@@ -546,7 +546,7 @@ fn h_list_to_vec<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(lst)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let xs = s.unpack_list(*lst)?;
     rets[0] = Value::I64(s.alloc(SchemeVal::Vector(xs)));
@@ -570,7 +570,7 @@ fn h_env_define<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(env), ValueRef::I64(sym), ValueRef::I64(val)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let frame = s.envs.get_mut(*env as usize).ok_or(HostError::Failed)?;
     frame.bindings.insert(*sym, *val);
@@ -584,7 +584,7 @@ fn h_env_set<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(env), ValueRef::I64(sym), ValueRef::I64(val)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let mut cur = Some(*env as usize);
     while let Some(idx) = cur {
@@ -605,7 +605,7 @@ fn h_env_lookup<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(env), ValueRef::I64(sym)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let mut cur = Some(*env as usize);
     while let Some(idx) = cur {
@@ -632,7 +632,7 @@ fn h_env_bind_params<W>(
         ValueRef::I64(args_list),
     ] = args
     else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let params = s.unpack_list(*params_list)?;
     let vals = s.unpack_list(*args_list)?;
@@ -670,7 +670,7 @@ fn h_make_closure<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(fid), ValueRef::I64(env)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.alloc(SchemeVal::Closure {
         func_id: *fid,
@@ -686,7 +686,7 @@ fn h_call_dispatch<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(fn_val)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     match *s.get(*fn_val)? {
         SchemeVal::Closure { func_id, env } => {
@@ -716,7 +716,7 @@ fn h_unpack_apply<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(arg_list)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let argv = s.unpack_list(*arg_list)?;
     if argv.len() < 2 {
@@ -740,7 +740,7 @@ fn h_prim_apply<W: Write>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(pid), ValueRef::I64(arg_list)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let argv = s.unpack_list(*arg_list)?;
     let out = match *pid {
@@ -1833,7 +1833,7 @@ fn h_prim_apply<W: Write>(
             let sub: String = chars[start..end].iter().collect();
             s.alloc(SchemeVal::Str(sub))
         }
-        _ => return Err(HostError::Failed),
+        _ => unreachable!("compiler only emits known primitive IDs"),
     };
     rets[0] = Value::I64(out);
     Ok(0)
@@ -2022,7 +2022,7 @@ pub fn run_compiled_traced<W: Write + 'static>(
     let rets = vm.run(FuncRef::new(unit, entry), &[], mask, sink)?;
     let handle = match rets.first() {
         Some(Value::I64(h)) => *h,
-        _ => VAL_VOID,
+        _ => unreachable!("verified return sig"),
     };
     Ok((vm, handle))
 }

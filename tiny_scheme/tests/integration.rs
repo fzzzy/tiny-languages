@@ -275,6 +275,7 @@ fn compiler_validation_errors_coverage() {
         "(lambda (x . 1) 2)",
         "(lambda (x))",
         "(define (f x))",
+        "(cond (else))",
         "(1 . 2)",
         "(quote)",
         "(quote 1 2)",
@@ -376,6 +377,136 @@ fn runtime_edge_cases_and_traps_coverage() {
         assert!(
             run_source_captured(trap_src).is_err(),
             "expected runtime trap for {trap_src:?}"
+        );
+    }
+}
+
+#[test]
+fn remaining_scheme_edge_cases_and_prim_traps() {
+    use tiny_scheme::runtime::run_source_captured;
+
+    // Valid edge cases: 1-element cond clause, empty begin, bare (), mixed float+int,
+    // string-ci=?, unequal string=?, integer floor/round, non-square int sqrt, lcm with 0,
+    // empty append, assoc miss on empty/non-matching alist
+    let (_, val) = run_source_captured(
+        r#"
+(begin)
+(list
+  (cond (42))
+  ()
+  (+ 1.5 2)
+  (- 5.5 2)
+  (* 2.5 4)
+  (append)
+  (string-ci=? "AbC" "abc")
+  (string-ci=? "AbC" "xyz")
+  (string=? "a" "b")
+  (floor 5)
+  (ceiling 5)
+  (truncate 5)
+  (round 5)
+  (> (sqrt 2) 1.4)
+  (lcm 0 5)
+  (assoc 'z '((a 1) (b 2)))
+  (member 'z '(a b))
+  (list? '(1 2 . 3)))
+"#,
+    )
+    .unwrap();
+    assert!(
+        val.contains("(42 () 3.5 3.5 10.0 () #t #f #f 5 5 5 5 #t 0 #f #f #f)"),
+        "val={val}"
+    );
+
+    // Remaining arity, type, and bounds traps across primitives
+    for trap_src in [
+        "(apply +)",
+        "((lambda (x y . rest) x) 1)",
+        "(+ 1 \"a\")",
+        "(quotient 1.5 2)",
+        "(modulo 1)",
+        "(modulo 1 0)",
+        "(< 1)",
+        "(zero?)",
+        "(positive?)",
+        "(negative?)",
+        "(odd?)",
+        "(even?)",
+        "(abs)",
+        "(not)",
+        "(boolean?)",
+        "(null?)",
+        "(pair?)",
+        "(list?)",
+        "(symbol?)",
+        "(number?)",
+        "(integer?)",
+        "(real?)",
+        "(string?)",
+        "(vector?)",
+        "(procedure?)",
+        "(eq? 1)",
+        "(eqv? 1)",
+        "(equal? 1)",
+        "(cons 1)",
+        "(cdr)",
+        "(set-cdr! 1)",
+        "(caar)",
+        "(cadr)",
+        "(cdar)",
+        "(cddr)",
+        "(caddr)",
+        "(length)",
+        "(reverse)",
+        "(list-ref '(1))",
+        "(list-ref '(1) -1)",
+        "(list-ref '(1) 5)",
+        "(list-tail '(1))",
+        "(list-tail '(1) -1)",
+        "(assoc 1)",
+        "(member 9 '(1 . 2))",
+        "(make-vector -1)",
+        "(vector-length)",
+        "(vector-length 1)",
+        "(vector->list #(1 2) 3)",
+        "(list->vector)",
+        "(string-append 1)",
+        "(number->string)",
+        "(symbol->string)",
+        "(symbol->string 1)",
+        "(string->symbol)",
+        "(string->symbol 1)",
+        "(display)",
+        "(write)",
+        "(boolean=? #t 1)",
+        "(symbol=? 'a 1)",
+        "(string=? \"a\" 1)",
+        "(memq 1)",
+        "(memq 9 '(1 . 2))",
+        "(assq 1)",
+        "(make-list -1)",
+        "(list-set! '(1 2) -1 9)",
+        "(list-set! '(1 . 2) 1 9)",
+        "(list-copy)",
+        "(exact?)",
+        "(inexact?)",
+        "(exact)",
+        "(inexact)",
+        "(floor)",
+        "(sqrt)",
+        "(expt 2)",
+        "(vector-copy)",
+        "(vector-copy! #(1) 0)",
+        "(vector-copy! #(1) 0 42)",
+        "(vector-copy! #(1 2) 0 #(3) 5)",
+        "(vector-fill! #(1))",
+        "(vector-append 42)",
+        "(string-copy)",
+        "(values 1 2)",
+    ] {
+        assert!(
+            run_source_captured(trap_src).is_err(),
+            "expected runtime trap for Scheme {trap_src:?}"
         );
     }
 }

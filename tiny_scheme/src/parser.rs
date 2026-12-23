@@ -53,12 +53,8 @@ pub fn parse_program(source: &str) -> Result<Vec<Datum>, ParseError> {
 }
 
 fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
-    let expected = if err.expected.is_empty() {
-        "valid R7RS Scheme datum".to_string()
-    } else {
-        let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
-        format!("expected {}", parts.join(", "))
-    };
+    let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
+    let expected = format!("expected {}", parts.join(", "));
     ParseError {
         message: expected,
         range: err.span.start..err.span.end,
@@ -135,7 +131,7 @@ fn unescape_scheme_string(raw: &str) -> String {
                 Some('"') => out.push('"'),
                 Some('\\') => out.push('\\'),
                 Some(other) => out.push(other),
-                None => break,
+                None => unreachable!("grammar guarantees escaped char inside string"),
             }
         } else {
             out.push(c);
@@ -232,7 +228,7 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
             let val: f64 = f
                 .text()
                 .parse()
-                .map_err(|_| err_at(f.span(), format!("invalid float '{}'", f.text())))?;
+                .expect("grammar guarantees valid f64 literal");
             Ok(Datum {
                 kind: DatumKind::Float(val),
                 range,

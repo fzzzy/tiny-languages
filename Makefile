@@ -37,7 +37,7 @@ coverage: guest-coverage
 	@mkdir -p $(COVERAGE_DIR)
 	cargo llvm-cov --workspace --exclude guest_cov --no-report
 	cargo llvm-cov report --html --output-dir $(COVERAGE_DIR)
-	cargo llvm-cov report --json --summary-only --output-path $(COVERAGE_JSON)
+	cargo llvm-cov report --json --output-path $(COVERAGE_JSON)
 	@python3 scripts/coverage_report.py
 
 # The certificate for HTTPS/HTTP2, made by mkcert -- whose root this machine

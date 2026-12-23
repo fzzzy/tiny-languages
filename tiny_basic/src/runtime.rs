@@ -100,20 +100,14 @@ fn host_print_str<R, W: Write>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(s)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     state
         .writer
         .write_all(s.as_bytes())
         .map_err(|_| HostError::Failed)?;
     let _ = state.writer.flush();
-    for ch in s.chars() {
-        if ch == '\n' {
-            state.col = 0;
-        } else {
-            state.col += 1;
-        }
-    }
+    state.col += s.chars().count();
     Ok(0)
 }
 
@@ -124,7 +118,7 @@ fn host_print_set_width<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I32(w)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     state.print_width = if *w > 0 { (*w as usize).min(255) } else { 0 };
     Ok(0)
@@ -137,7 +131,7 @@ fn host_print_num<R, W: Write>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I32(n)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let s = if state.print_width > 0 {
         format!("{n:>width$}", width = state.print_width)
@@ -224,7 +218,7 @@ fn host_push_ret<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I32(site_id)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     if state.gosub_stack.len() >= MAX_GOSUB_DEPTH {
         return Err(HostError::Failed);
@@ -254,7 +248,7 @@ fn host_arr_get<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I32(idx)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     if *idx < 0 || (*idx as usize) >= state.array.len() {
         return Err(HostError::Failed);
@@ -270,7 +264,7 @@ fn host_arr_set<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I32(idx), ValueRef::I32(val)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     if *idx < 0 || (*idx as usize) >= state.array.len() {
         return Err(HostError::Failed);
@@ -286,7 +280,7 @@ fn host_rnd<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I32(n)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     if *n <= 0 {
         return Err(HostError::Failed);
@@ -321,16 +315,14 @@ fn host_for_push<R, W>(
         ValueRef::I32(site_id),
     ] = args
     else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     // If re-entering a FOR loop for the same variable, pop any stale frame for it
     // (classic BASIC behavior when jumping out of a FOR loop and restarting it).
     if let Some(pos) = state.for_stack.iter().rposition(|f| f.var == *var) {
         state.for_stack.truncate(pos);
     }
-    if state.for_stack.len() >= MAX_FOR_DEPTH {
-        return Err(HostError::Failed);
-    }
+    debug_assert!(state.for_stack.len() < MAX_FOR_DEPTH);
     state.for_stack.push(ForFrame {
         var: *var,
         limit: *limit as i16,
@@ -347,7 +339,7 @@ fn host_for_step<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I32(var), ValueRef::I32(cur)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let Some(pos) = state.for_stack.iter().rposition(|f| f.var == *var) else {
         rets[0] = Value::I32(*cur);

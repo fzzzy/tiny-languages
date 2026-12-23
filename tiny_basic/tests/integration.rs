@@ -479,3 +479,66 @@ fn input_retry_eof_and_edge_traps_coverage() {
     let st = BasicHostState::new(Cursor::new(Vec::<u8>::new()), Vec::<u8>::new());
     assert!(run_compiled(&c, st, Limits::default()).is_err());
 }
+
+#[test]
+fn remaining_basic_edge_cases_coverage() {
+    use tiny_basic::compiler::compile_program;
+    use tiny_basic::parser::parse_program;
+    use tiny_basic::runtime::run_source_captured;
+
+    // Empty program hits `self.asm.jmp(self.end_label)`
+    assert_eq!(run_source_captured("", []).unwrap(), "");
+
+    // Negated parenthesized expression `-(A)` hits `unwrap_sole_number` returning None for non-number factor
+    assert_eq!(
+        run_source_captured("10 LET A=7\n20 PRINT -(A)\n", [])
+            .unwrap()
+            .trim(),
+        "-7"
+    );
+
+    // GOSUB stack overflow (> 64 nested calls)
+    assert!(run_source_captured("10 GOSUB 10\n", []).is_err());
+
+    // Re-entering a FOR loop for the same variable pops the stale frame cleanly
+    assert_eq!(
+        run_source_captured(
+            "10 FOR A=1 TO 5\n20 FOR A=1 TO 2\n30 PRINT A;\n40 NEXT A\n50 END\n",
+            []
+        )
+        .unwrap(),
+        "12"
+    );
+
+    // Immediate invalid statement in REPL
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let bin = env!("CARGO_BIN_EXE_tiny_basic");
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"GOTO 999\nBYE\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("?ERROR:"));
+
+    // RETURN with empty GOSUB stack when a GOSUB exists elsewhere in the program (hits host_pop_ret returning 0)
+    assert!(
+        run_source_captured(
+            "10 RETURN
+20 GOSUB 10
+",
+            []
+        )
+        .is_err()
+    );
+
+    // Two statements at same start span (empty/REM -> next) or normal empty compile
+    let _ = compile_program("e.bas", "", &parse_program("").unwrap()).unwrap();
+}

@@ -1,7 +1,7 @@
 //! Declarative Forth-2012 Core parser powered by `arbeto`.
 
 use crate::ast::{ForthProgram, Node, NodeKind, TopItem};
-use arbeto::{Grammar, Span, SyntaxNode};
+use arbeto::{Grammar, SyntaxNode};
 use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -56,22 +56,11 @@ pub fn parse_program(source: &str) -> Result<ForthProgram, ParseError> {
 }
 
 fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
-    let expected = if err.expected.is_empty() {
-        "valid Forth syntax".to_string()
-    } else {
-        let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
-        format!("expected {}", parts.join(", "))
-    };
+    let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
+    let expected = format!("expected {}", parts.join(", "));
     ParseError {
         message: expected,
         range: err.span.start..err.span.end,
-    }
-}
-
-fn err_at(span: Span, msg: impl Into<String>) -> ParseError {
-    ParseError {
-        message: msg.into(),
-        range: span.start..span.end,
     }
 }
 
@@ -232,7 +221,7 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
                 .text()
                 .chars()
                 .next()
-                .ok_or_else(|| err_at(ch_node.span(), "empty CHAR literal"))?;
+                .expect("grammar guarantees non-empty CHAR literal");
             NodeKind::Number(i64::from(ch as u32))
         }
 

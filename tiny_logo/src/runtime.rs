@@ -388,7 +388,7 @@ fn h_fd<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(dist)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let rad = s.heading * PI / 180.0;
     let nx = s.x + dist * rad.sin();
@@ -404,7 +404,7 @@ fn h_rt<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(deg)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.heading = (s.heading + deg).rem_euclid(360.0);
     Ok(0)
@@ -417,7 +417,7 @@ fn h_pen<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Bool(down)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.pen_down = *down;
     Ok(0)
@@ -441,7 +441,7 @@ fn h_clear<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Bool(reset_pos)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.segments.clear();
     if *reset_pos {
@@ -459,7 +459,7 @@ fn h_show_turtle<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Bool(vis)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.show_turtle = *vis;
     Ok(0)
@@ -472,7 +472,7 @@ fn h_setxy<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(nx), ValueRef::F64(ny)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.move_to(*nx, *ny);
     Ok(0)
@@ -485,7 +485,7 @@ fn h_setx<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(nx)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let ny = s.y;
     s.move_to(*nx, ny);
@@ -499,7 +499,7 @@ fn h_sety<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(ny)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let nx = s.x;
     s.move_to(nx, *ny);
@@ -513,7 +513,7 @@ fn h_seth<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(h)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.heading = h.rem_euclid(360.0);
     Ok(0)
@@ -526,7 +526,7 @@ fn h_set_color_idx<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(v)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let idx = (v.round() as i64).rem_euclid(16) as usize;
     s.pen_color = UCBLOGO_PALETTE[idx];
@@ -540,7 +540,7 @@ fn h_set_color_name<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(name)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.pen_color = lookup_named_color(name);
     Ok(0)
@@ -553,7 +553,7 @@ fn h_set_color_rgb<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(r), ValueRef::F64(g), ValueRef::F64(b)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.pen_color = (
         r.clamp(0.0, 255.0).round() as u8,
@@ -570,7 +570,7 @@ fn h_set_pensize<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(w)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.pen_size = w.max(0.5);
     Ok(0)
@@ -584,7 +584,7 @@ fn h_arc<W>(
 ) -> Result<u64, HostError> {
     // UCBLogo `ARC angle radius`: draws an arc centered on the turtle without moving it!
     let [ValueRef::F64(angle), ValueRef::F64(radius)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     if !s.pen_down || *radius <= 0.0 || angle.abs() < 1e-6 {
         return Ok(0);
@@ -648,7 +648,7 @@ fn h_random<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(n)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let bound = n.trunc() as i64;
     if bound <= 0 {
@@ -676,7 +676,7 @@ fn h_rep_set<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(v)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     if let Some(top) = s.rep_stack.last_mut() {
         *top = *v;
@@ -711,7 +711,7 @@ fn h_global_set<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(name), ValueRef::F64(val)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.globals.insert((*name).to_string(), *val);
     Ok(0)
@@ -724,7 +724,7 @@ fn h_global_get<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(name)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let val = *s.globals.get(*name).ok_or(HostError::Failed)?;
     rets[0] = Value::F64(val);
@@ -738,7 +738,7 @@ fn h_print_num<W: Write>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::F64(v)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let text = if (v - v.round()).abs() < 1e-9 && v.abs() < 1e15 {
         format!("{}\n", v.round() as i64)
@@ -759,7 +759,7 @@ fn h_print_str<W: Write>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(txt)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let line = format!("{txt}\n");
     s.writer

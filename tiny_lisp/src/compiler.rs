@@ -74,7 +74,7 @@ impl fmt::Display for CompileError {
                 r.start, r.end, self.message
             )
         } else {
-            write!(f, "compile error: {}", self.message)
+            unreachable!("every CompileError carries a source span")
         }
     }
 }

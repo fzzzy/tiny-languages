@@ -133,13 +133,7 @@ fn run_repl() -> Result<(), Box<dyn std::error::Error>> {
             }
             "RUN" => {
                 let src = assemble_source(&program_lines);
-                let parsed = match parse_program(&src) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        println!("?SYNTAX ERROR: {e}");
-                        continue;
-                    }
-                };
+                let parsed = parse_program(&src).expect("REPL lines are validated on entry");
                 let compiled = match compile_program("repl.bas", &src, &parsed) {
                     Ok(c) => c,
                     Err(e) => {

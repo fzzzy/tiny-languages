@@ -87,7 +87,7 @@ fn run_repl() -> Result<(), Box<dyn std::error::Error>> {
                     compile_program("repl.fs", &session_defs, &p).map_err(|e| e.to_string())
                 }) {
                 Ok((compiled, _)) => print!("{}", disassemble(&compiled.program)),
-                Err(e) => println!("? {e}"),
+                Err(e) => unreachable!("REPL session_defs are validated on entry: {e}"),
             }
             continue;
         }

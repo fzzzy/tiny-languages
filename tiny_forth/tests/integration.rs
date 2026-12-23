@@ -324,3 +324,48 @@ fn runtime_key_and_bounds_traps_coverage() {
         );
     }
 }
+
+#[test]
+fn remaining_forth_runtime_limits_and_traps() {
+    use tiny_forth::runtime::run_source_captured;
+
+    // Bare `-` word (hits `rest.is_empty()` in literal parser)
+    assert_eq!(run_source_captured("10 3 - .", []).unwrap().0, "7 ");
+
+    for trap_src in [
+        // Data stack overflow (> 1024)
+        "5000 0 DO 1 LOOP",
+        // Return stack overflow (> 1024)
+        "5000 0 DO 1 >R LOOP",
+        // Memory ALLOT overflow (> 65536 bytes)
+        "100000 ALLOT",
+        "65536 ALLOT 1 ,",
+        ": DEEPDO 1 0 DO RECURSE LOOP ; DEEPDO",
+        // J without outer DO loop
+        "1 0 DO J DROP LOOP",
+        // C@, C!, 2@, 2!, +! out of bounds
+        "-1 C@",
+        "1 -1 C!",
+        "-1 2@",
+        "1 2 -1 2!",
+        "1 -1 +!",
+        // TYPE / FILL / MOVE negative/OOB length
+        "65530 20 TYPE",
+        "65530 20 65 FILL",
+        "0 65530 20 MOVE",
+        // Division by zero across all division words
+        "10 0 /",
+        "10 0 MOD",
+        "10 0 /MOD",
+        "10 2 0 */",
+        "10 2 0 */MOD",
+        "10 0 0 UM/MOD",
+        "10 0 0 FM/MOD",
+        "10 0 0 SM/REM",
+    ] {
+        assert!(
+            run_source_captured(trap_src, []).is_err(),
+            "expected runtime trap for Forth {trap_src:?}"
+        );
+    }
+}

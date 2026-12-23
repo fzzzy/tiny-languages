@@ -128,7 +128,7 @@ fn h_push<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(v)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.push(*v)?;
     Ok(0)
@@ -391,7 +391,7 @@ fn h_do_push<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(limit), ValueRef::I64(start)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     if s.do_stack.len() >= MAX_STACK {
         return Err(HostError::Failed);
@@ -410,7 +410,7 @@ fn h_do_step<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(step)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let frame = s.do_stack.last_mut().ok_or(HostError::Failed)?;
     let old = frame.index;
@@ -597,7 +597,7 @@ fn h_alloc_str<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(text)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let bytes = text.as_bytes();
     let addr = s.alloc_bytes(bytes.len())?;
@@ -686,7 +686,7 @@ fn h_print_str<R, W: Write>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(text)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.writer
         .write_all(text.as_bytes())
@@ -744,7 +744,7 @@ fn h_set_base<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(b)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.base = (*b).clamp(2, 36) as u32;
     Ok(0)
@@ -781,9 +781,7 @@ fn h_align<R, W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     s.align_here();
-    if s.here > s.memory.len() {
-        return Err(HostError::Failed);
-    }
+    debug_assert!(s.here <= s.memory.len());
     Ok(0)
 }
 

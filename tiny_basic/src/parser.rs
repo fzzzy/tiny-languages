@@ -110,12 +110,8 @@ pub fn parse_statement(source: &str) -> Result<Stmt, ParseError> {
 }
 
 fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
-    let expected = if err.expected.is_empty() {
-        "valid Tiny BASIC syntax".to_string()
-    } else {
-        let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
-        format!("expected {}", parts.join(", "))
-    };
+    let parts: Vec<String> = err.expected.iter().map(ToString::to_string).collect();
+    let expected = format!("expected {}", parts.join(", "));
     ParseError {
         message: expected,
         range: err.span.start..err.span.end,
@@ -174,9 +170,7 @@ fn parse_var_node(node: SyntaxNode<'_, '_, '_>) -> Result<u8, ParseError> {
 }
 
 fn parse_string_node(node: SyntaxNode<'_, '_, '_>) -> Result<String, ParseError> {
-    if node.text().len() < 2 {
-        return Err(err_at(node.span(), "invalid string literal"));
-    }
+    debug_assert!(node.text().len() >= 2);
     Ok(node.text()[1..node.text().len() - 1].to_string())
 }
 

@@ -313,3 +313,16 @@ ARC 90 0
     // Unbound global variable trap
     assert!(run_source_captured("PRINT :NO_SUCH_VAR").is_err());
 }
+
+#[test]
+fn make_mutates_procedure_parameter_coverage() {
+    let src = "\
+TO MUT :x
+  MAKE \"x :x + 10
+  PRINT :x
+END
+MUT 32
+";
+    let (out, _) = run_source_captured(src).unwrap();
+    assert_eq!(out, "42\n");
+}

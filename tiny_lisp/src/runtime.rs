@@ -77,14 +77,14 @@ impl<W> LispHostState<W> {
 
     pub fn get(&self, handle: i64) -> Result<&LispVal, HostError> {
         if handle < 0 {
-            return Err(HostError::Failed);
+            unreachable!("arena handles are non-negative");
         }
         self.heap.get(handle as usize).ok_or(HostError::Failed)
     }
 
     pub fn format_val(&self, handle: i64) -> String {
         match self.heap.get(handle as usize) {
-            None => "<invalid>".into(),
+            None => unreachable!("valid arena handle"),
             Some(LispVal::Nil) => "NIL".into(),
             Some(LispVal::T) => "T".into(),
             Some(LispVal::Symbol(s)) => s.clone(),
@@ -176,7 +176,7 @@ fn h_intern<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::Str(name)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.intern(name));
     Ok(0)
@@ -189,7 +189,7 @@ fn h_int<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(n)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.alloc(LispVal::Int(*n)));
     Ok(0)
@@ -202,7 +202,7 @@ fn h_cons<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(a), ValueRef::I64(d)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.alloc(LispVal::Cons(*a, *d)));
     Ok(0)
@@ -215,7 +215,7 @@ fn h_car<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(h)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.car_of(*h)?);
     Ok(0)
@@ -228,7 +228,7 @@ fn h_cdr<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(h)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.cdr_of(*h)?);
     Ok(0)
@@ -241,7 +241,7 @@ fn h_atom<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(h)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let is_atom = !matches!(s.get(*h)?, LispVal::Cons(_, _));
     rets[0] = Value::I64(if is_atom { VAL_T } else { VAL_NIL });
@@ -255,7 +255,7 @@ fn h_eq<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(a), ValueRef::I64(b)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let same = if a == b {
         true
@@ -276,7 +276,7 @@ fn h_equal<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(a), ValueRef::I64(b)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(if s.val_equal(*a, *b) { VAL_T } else { VAL_NIL });
     Ok(0)
@@ -289,7 +289,7 @@ fn h_numberp<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(h)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let is_num = matches!(s.get(*h)?, LispVal::Int(_));
     rets[0] = Value::I64(if is_num { VAL_T } else { VAL_NIL });
@@ -305,7 +305,7 @@ fn h_env_lookup<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(env), ValueRef::I64(sym)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let mut cur = *env;
     loop {
@@ -320,7 +320,7 @@ fn h_env_lookup<W>(
                 }
                 cur = *rest;
             }
-            _ => return Err(HostError::Failed),
+            _ => unreachable!("compiler only constructs valid env alists"),
         }
     }
     if let Some(&v) = s.globals.get(sym) {
@@ -351,7 +351,7 @@ fn h_env_extend<W>(
         ValueRef::I64(args_list),
     ] = args
     else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let params = s.unpack_list(*params_list)?;
     let vals = s.unpack_list(*args_list)?;
@@ -374,7 +374,7 @@ fn h_global_def<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(sym), ValueRef::I64(val)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     s.globals.insert(*sym, *val);
     Ok(0)
@@ -394,7 +394,7 @@ fn h_make_closure<W>(
         ValueRef::I64(self_sym),
     ] = args
     else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let clos_id = s.alloc(LispVal::Closure {
         func_id: *func_id,
@@ -419,7 +419,7 @@ fn h_closure_parts<W>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(fn_val)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     match *s.get(*fn_val)? {
         LispVal::Closure { func_id, env } => {
@@ -443,7 +443,7 @@ fn h_prim_apply<W: Write>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(pid), ValueRef::I64(arg_list)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let argv = s.unpack_list(*arg_list)?;
     let out = match *pid {
@@ -715,7 +715,7 @@ fn h_prim_apply<W: Write>(
             let _ = s.writer.flush();
             VAL_NIL
         }
-        _ => return Err(HostError::Failed),
+        _ => unreachable!("compiler only emits known primitive IDs"),
     };
     rets[0] = Value::I64(out);
     Ok(0)
@@ -728,7 +728,7 @@ fn h_print<W: Write>(
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
     let [ValueRef::I64(h)] = args else {
-        return Err(HostError::Failed);
+        unreachable!("verified HostSig");
     };
     let txt = format!("{}\n", s.format_val(*h));
     s.writer
@@ -936,7 +936,7 @@ pub fn run_compiled_traced<W: Write + 'static>(
     let rets = vm.run(FuncRef::new(unit, entry), &[], mask, sink)?;
     let handle = match rets.first() {
         Some(Value::I64(h)) => *h,
-        _ => VAL_NIL,
+        _ => unreachable!("verified return sig"),
     };
     Ok((vm, handle))
 }
