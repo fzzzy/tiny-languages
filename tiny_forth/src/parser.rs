@@ -180,6 +180,35 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
             match tail.element().alternative_name {
                 Some("until") => NodeKind::BeginUntil { body: head },
                 Some("again") => NodeKind::BeginAgain { body: head },
+                Some("multi_while") => {
+                    let cond2 = children_by_binding(tail, "cond2")
+                        .into_iter()
+                        .map(lower_body_item)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let body = children_by_binding(tail, "body")
+                        .into_iter()
+                        .map(lower_body_item)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let after = children_by_binding(tail, "after")
+                        .into_iter()
+                        .map(lower_body_item)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let else_body = if let Some(ep) = child_by_binding(tail, "else_part") {
+                        children_by_binding(ep, "body")
+                            .into_iter()
+                            .map(lower_body_item)
+                            .collect::<Result<Vec<_>, _>>()?
+                    } else {
+                        Vec::new()
+                    };
+                    NodeKind::BeginMultiWhile {
+                        cond1: head,
+                        cond2,
+                        body,
+                        after,
+                        else_body,
+                    }
+                }
                 Some("while_repeat") => {
                     let body = children_by_binding(tail, "body")
                         .into_iter()

@@ -2,14 +2,15 @@
 //! `execution_tape::vm::Vm`.
 
 use crate::compiler::{
-    CELL_BYTES, CompiledForth, SYM_2DROP, SYM_2DUP, SYM_2OVER, SYM_2SWAP, SYM_ABORT, SYM_ALIGN,
-    SYM_ALLOC_STR, SYM_ALLOC_VAR, SYM_ALLOT, SYM_C_COMMA, SYM_CFETCH, SYM_COMMA, SYM_CR,
-    SYM_CSTORE, SYM_DEPTH, SYM_DO_I, SYM_DO_J, SYM_DO_PUSH, SYM_DO_STEP, SYM_DO_UNLOOP, SYM_DOT,
-    SYM_DOT_S, SYM_DROP, SYM_DUP, SYM_EMIT, SYM_FETCH, SYM_FILL, SYM_FM_DIV_MOD, SYM_FROM_R,
-    SYM_HERE, SYM_KEY, SYM_M_STAR, SYM_MOVE, SYM_NIP, SYM_OVER, SYM_PICK, SYM_POP, SYM_PRINT_STR,
-    SYM_PUSH, SYM_QDUP, SYM_R_FETCH, SYM_ROT, SYM_SET_BASE, SYM_SM_DIV_REM, SYM_STAR_SLASH,
-    SYM_STAR_SLASH_MOD, SYM_STORE, SYM_SWAP, SYM_TO_R, SYM_TUCK, SYM_TYPE, SYM_UDOT,
-    SYM_UM_DIV_MOD, SYM_UM_STAR,
+    CELL_BYTES, CompiledForth, SYM_2DROP, SYM_2DUP, SYM_2OVER, SYM_2SWAP, SYM_ABORT, SYM_ACCEPT,
+    SYM_ALIGN, SYM_ALLOC_STR, SYM_ALLOC_VAR, SYM_ALLOT, SYM_BASE_ADDR, SYM_C_COMMA, SYM_CFETCH,
+    SYM_COMMA, SYM_CR, SYM_CSTORE, SYM_DEPTH, SYM_DO_I, SYM_DO_J, SYM_DO_PUSH, SYM_DO_STEP,
+    SYM_DO_UNLOOP, SYM_DOT, SYM_DOT_S, SYM_DROP, SYM_DUP, SYM_EMIT, SYM_FETCH, SYM_FILL,
+    SYM_FM_DIV_MOD, SYM_FROM_R, SYM_HERE, SYM_KEY, SYM_M_STAR, SYM_MOVE, SYM_NIP, SYM_OVER,
+    SYM_PIC_DIG, SYM_PIC_DIGS, SYM_PIC_END, SYM_PIC_HOLD, SYM_PIC_SIGN, SYM_PIC_START, SYM_PICK,
+    SYM_POP, SYM_PRINT_STR, SYM_PUSH, SYM_QDUP, SYM_R_FETCH, SYM_ROT, SYM_SET_BASE, SYM_SM_DIV_REM,
+    SYM_STAR_SLASH, SYM_STAR_SLASH_MOD, SYM_STORE, SYM_SWAP, SYM_TO_NUMBER, SYM_TO_R, SYM_TUCK,
+    SYM_TYPE, SYM_UDOT, SYM_UM_DIV_MOD, SYM_UM_STAR,
 };
 use execution_tape::host::{HostContext, HostError, HostSig, ValueRef};
 use execution_tape::host_binding::HostFunctions;
@@ -48,14 +49,17 @@ pub struct ForthHostState<R, W> {
     do_stack: Vec<DoFrame>,
     /// Linear byte-addressed Forth data space (`@`, `!`, `C@`, `C!`, `HERE`, `ALLOT`, `,`, `S"`).
     pub memory: Vec<u8>,
-    /// Current `HERE` allocation pointer (byte offset into `memory`).
+    /// Current `HERE` allocation pointer (byte offset into `memory`; cell 0 is `BASE`).
     pub here: usize,
-    /// Active numeric output radix (`DECIMAL` = 10, `HEX` = 16).
-    pub base: u32,
+    /// Current downward cursor in the pictured numeric output buffer at the top of `memory`.
+    pic_pos: usize,
 }
 
 impl<R, W> ForthHostState<R, W> {
     pub fn new(reader: R, writer: W) -> Self {
+        let mut memory = vec![0u8; DEFAULT_MEM_BYTES];
+        // Cell 0 (`addr = 0..8`) holds the standard Forth `BASE` variable (default 10).
+        memory[0..8].copy_from_slice(&10i64.to_le_bytes());
         Self {
             reader,
             writer,
@@ -63,10 +67,20 @@ impl<R, W> ForthHostState<R, W> {
             data_stack: Vec::new(),
             return_stack: Vec::new(),
             do_stack: Vec::new(),
-            memory: vec![0u8; DEFAULT_MEM_BYTES],
-            here: 0,
-            base: 10,
+            memory,
+            here: 8,
+            pic_pos: DEFAULT_MEM_BYTES,
         }
+    }
+
+    /// Read the current Forth `BASE` cell from `memory[0..8]`, clamped to `2..=36`.
+    pub fn current_base(&self) -> u32 {
+        let b = i64::from_le_bytes(self.memory[0..8].try_into().expect("8-byte BASE cell"));
+        b.clamp(2, 36) as u32
+    }
+
+    pub fn set_base(&mut self, b: i64) {
+        self.memory[0..8].copy_from_slice(&b.to_le_bytes());
     }
 
     pub fn with_keys(mut self, keys: impl IntoIterator<Item = u8>) -> Self {
@@ -105,7 +119,7 @@ impl<R, W> ForthHostState<R, W> {
     }
 
     fn format_signed(&self, n: i64) -> String {
-        if self.base == 16 {
+        if self.current_base() == 16 {
             format!("{:X}", n as u64)
         } else {
             format!("{n}")
@@ -113,7 +127,7 @@ impl<R, W> ForthHostState<R, W> {
     }
 
     fn format_unsigned(&self, n: u64) -> String {
-        if self.base == 16 {
+        if self.current_base() == 16 {
             format!("{n:X}")
         } else {
             format!("{n}")
@@ -746,7 +760,7 @@ fn h_set_base<R, W>(
     let [ValueRef::I64(b)] = args else {
         unreachable!("verified HostSig");
     };
-    s.base = (*b).clamp(2, 36) as u32;
+    s.set_base((*b).clamp(2, 36));
     Ok(0)
 }
 
@@ -971,6 +985,207 @@ fn h_star_slash_mod<R, W>(
     Ok(0)
 }
 
+fn h_base_addr<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    s.push(0)?;
+    Ok(0)
+}
+
+fn pic_prepend<R, W>(s: &mut ForthHostState<R, W>, byte: u8) -> Result<(), HostError> {
+    if s.pic_pos == 0 {
+        return Err(HostError::Failed);
+    }
+    s.pic_pos -= 1;
+    s.memory[s.pic_pos] = byte;
+    Ok(())
+}
+
+fn h_pic_start<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    s.pic_pos = s.memory.len();
+    Ok(0)
+}
+
+fn h_pic_hold<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let ch = s.pop()? as u8;
+    pic_prepend(s, ch)?;
+    Ok(0)
+}
+
+fn h_pic_sign<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let n = s.pop()?;
+    if n < 0 {
+        pic_prepend(s, b'-')?;
+    }
+    Ok(0)
+}
+
+fn digit_char(d: u32) -> u8 {
+    if d < 10 {
+        b'0' + (d as u8)
+    } else {
+        b'A' + ((d - 10) as u8)
+    }
+}
+
+fn h_pic_dig<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let hi = s.pop()? as u64;
+    let lo = s.pop()? as u64;
+    let ud = (u128::from(hi) << 64) | u128::from(lo);
+    let base = u128::from(s.current_base());
+    let q = ud / base;
+    let r = (ud % base) as u32;
+    pic_prepend(s, digit_char(r))?;
+    s.push(q as u64 as i64)?;
+    s.push((q >> 64) as u64 as i64)?;
+    Ok(0)
+}
+
+fn h_pic_digs<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let hi = s.pop()? as u64;
+    let lo = s.pop()? as u64;
+    let mut ud = (u128::from(hi) << 64) | u128::from(lo);
+    let base = u128::from(s.current_base());
+    loop {
+        let q = ud / base;
+        let r = (ud % base) as u32;
+        pic_prepend(s, digit_char(r))?;
+        ud = q;
+        if ud == 0 {
+            break;
+        }
+    }
+    s.push(0)?;
+    s.push(0)?;
+    Ok(0)
+}
+
+fn h_pic_end<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let _hi = s.pop()?;
+    let _lo = s.pop()?;
+    let addr = s.pic_pos as i64;
+    let len = (s.memory.len() - s.pic_pos) as i64;
+    s.push(addr)?;
+    s.push(len)?;
+    Ok(0)
+}
+
+fn h_to_number<R, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let u1 = s.pop()?;
+    let addr1 = s.pop()?;
+    let hi = s.pop()? as u64;
+    let lo = s.pop()? as u64;
+    if u1 < 0 || addr1 < 0 {
+        return Err(HostError::Failed);
+    }
+    let mut addr = addr1 as usize;
+    let mut rem = u1 as usize;
+    if addr.checked_add(rem).is_none_or(|e| e > s.memory.len()) {
+        return Err(HostError::Failed);
+    }
+    let mut ud = (u128::from(hi) << 64) | u128::from(lo);
+    let base = s.current_base();
+    while rem > 0 {
+        let b = s.memory[addr];
+        let dig = match b {
+            b'0'..=b'9' => Some(u32::from(b - b'0')),
+            b'A'..=b'Z' => Some(10 + u32::from(b - b'A')),
+            b'a'..=b'z' => Some(10 + u32::from(b - b'a')),
+            _ => None,
+        };
+        let Some(d) = dig.filter(|&d| d < base) else {
+            break;
+        };
+        ud = ud
+            .wrapping_mul(u128::from(base))
+            .wrapping_add(u128::from(d));
+        addr += 1;
+        rem -= 1;
+    }
+    s.push(ud as u64 as i64)?;
+    s.push((ud >> 64) as u64 as i64)?;
+    s.push(addr as i64)?;
+    s.push(rem as i64)?;
+    Ok(0)
+}
+
+fn h_accept<R: Read, W>(
+    s: &mut ForthHostState<R, W>,
+    _: &[ValueRef<'_>],
+    _: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let max_n = s.pop()?;
+    let addr = s.pop()?;
+    if max_n < 0 || addr < 0 {
+        return Err(HostError::Failed);
+    }
+    let start = addr as usize;
+    let limit = max_n as usize;
+    if start.checked_add(limit).is_none_or(|e| e > s.memory.len()) {
+        return Err(HostError::Failed);
+    }
+    let mut count = 0usize;
+    while count < limit {
+        let byte = if let Some(k) = s.scripted_keys.pop_front() {
+            Some(k)
+        } else {
+            let mut buf = [0u8; 1];
+            match s.reader.read(&mut buf) {
+                Ok(1) => Some(buf[0]),
+                _ => None,
+            }
+        };
+        match byte {
+            None | Some(b'\n') | Some(b'\r') => break,
+            Some(b) => {
+                s.memory[start + count] = b;
+                count += 1;
+            }
+        }
+    }
+    s.push(count as i64)?;
+    Ok(0)
+}
+
 /// Build the `HostFunctions` registry for Forth-2012 tapes.
 pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
 -> HostFunctions<ForthHostState<R, W>> {
@@ -1099,6 +1314,24 @@ pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
     f.register(SYM_SET_BASE, one_i64(), h_set_base)
         .expect("set_base");
     f.register(SYM_ABORT, void_sig(), h_abort).expect("abort");
+    f.register(SYM_BASE_ADDR, void_sig(), h_base_addr)
+        .expect("base_addr");
+    f.register(SYM_PIC_START, void_sig(), h_pic_start)
+        .expect("pic_start");
+    f.register(SYM_PIC_HOLD, void_sig(), h_pic_hold)
+        .expect("pic_hold");
+    f.register(SYM_PIC_SIGN, void_sig(), h_pic_sign)
+        .expect("pic_sign");
+    f.register(SYM_PIC_DIG, void_sig(), h_pic_dig)
+        .expect("pic_dig");
+    f.register(SYM_PIC_DIGS, void_sig(), h_pic_digs)
+        .expect("pic_digs");
+    f.register(SYM_PIC_END, void_sig(), h_pic_end)
+        .expect("pic_end");
+    f.register(SYM_TO_NUMBER, void_sig(), h_to_number)
+        .expect("to_number");
+    f.register(SYM_ACCEPT, void_sig(), h_accept)
+        .expect("accept");
     f
 }
 

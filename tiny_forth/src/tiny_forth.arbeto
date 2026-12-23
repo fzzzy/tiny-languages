@@ -26,7 +26,7 @@ rule if-block = kw-if then_body:body-item* else_part:else-branch? kw-then
 rule else-branch = kw-else body:body-item*
 
 rule begin-block = kw-begin head:body-item* tail:begin-tail
-rule begin-tail = kw-while body:body-item* kw-repeat #while_repeat | kw-until #until | kw-again #again
+rule begin-tail = kw-while cond2:body-item* kw-while body:body-item* kw-repeat after:body-item* else_part:else-branch? kw-then #multi_while | kw-while body:body-item* kw-repeat #while_repeat | kw-until #until | kw-again #again
 
 rule do-block = kw-do body:body-item* end_kw:do-end
 rule do-end = kw-plus-loop #plus_loop | kw-loop #loop

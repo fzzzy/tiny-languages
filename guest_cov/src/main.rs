@@ -182,6 +182,9 @@ fn trace_forth_core_fr(root: &Path) -> Result<GuestFileReport, Box<dyn std::erro
         "TESTING FILL MOVE",
         "TESTING OUTPUT: . .\" CR EMIT SPACE SPACES TYPE U.",
         "TESTING DEFINING WORDS: : ; CONSTANT VARIABLE CREATE DOES> >BODY",
+        "TESTING <# # #S #> HOLD SIGN BASE >NUMBER HEX DECIMAL",
+        "TESTING INPUT: ACCEPT",
+        "TESTING DICTIONARY SEARCH RULES",
     ];
 
     let source = std::fs::read_to_string(root.join(REL))?;
@@ -230,9 +233,8 @@ fn trace_forth_core_fr(root: &Path) -> Result<GuestFileReport, Box<dyn std::erro
         }
         if trimmed.contains("[ GC1 ] LITERAL")
             || trimmed.contains("GC3")
-            || trimmed.contains("GI5")
-            || trimmed.contains("WHILE DUP 5 < WHILE")
-            || trimmed.contains("EQU")
+            || trimmed.contains("EQU ")
+            || trimmed.contains("GN'")
             || trimmed.contains("Y123")
             || trimmed.contains("NOP")
             || trimmed.contains("DOES")

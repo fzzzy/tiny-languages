@@ -64,6 +64,14 @@ pub enum NodeKind {
         cond: Vec<Node>,
         body: Vec<Node>,
     },
+    /// `BEGIN cond1 WHILE cond2 WHILE body REPEAT after [ELSE else_body] THEN`
+    BeginMultiWhile {
+        cond1: Vec<Node>,
+        cond2: Vec<Node>,
+        body: Vec<Node>,
+        after: Vec<Node>,
+        else_body: Vec<Node>,
+    },
     /// `DO body LOOP` or `DO body +LOOP`
     DoLoop {
         body: Vec<Node>,

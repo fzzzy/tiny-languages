@@ -30,6 +30,9 @@ const ENABLED_SECTIONS: &[&str] = &[
     "TESTING FILL MOVE",
     "TESTING OUTPUT: . .\" CR EMIT SPACE SPACES TYPE U.",
     "TESTING DEFINING WORDS: : ; CONSTANT VARIABLE CREATE DOES> >BODY",
+    "TESTING <# # #S #> HOLD SIGN BASE >NUMBER HEX DECIMAL",
+    "TESTING INPUT: ACCEPT",
+    "TESTING DICTIONARY SEARCH RULES",
 ];
 
 /// Individual lines inside enabled sections that rely on out-of-scope meta-compiler
@@ -38,9 +41,8 @@ const ENABLED_SECTIONS: &[&str] = &[
 fn is_skipped_case(line: &str) -> bool {
     line.contains("[ GC1 ] LITERAL")
         || line.contains("GC3")
-        || line.contains("GI5")
-        || line.contains("WHILE DUP 5 < WHILE")
-        || line.contains("EQU")
+        || line.contains("EQU ")
+        || line.contains("GN'")
         || line.contains("Y123")
         || line.contains("NOP")
         || line.contains("DOES")

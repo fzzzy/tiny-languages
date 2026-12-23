@@ -369,3 +369,36 @@ fn remaining_forth_runtime_limits_and_traps() {
         );
     }
 }
+
+#[test]
+fn pictured_numeric_accept_count_and_multi_while() {
+    use tiny_forth::runtime::run_source_captured;
+
+    // COUNT on a counted string + >NUMBER with lowercase hex + non-digit stop + ACCEPT with scripted line + multi-WHILE without ELSE!
+    let src = r#"
+CREATE CSTR 3 C, 65 C, 66 C, 67 C,
+CSTR COUNT TYPE SPACE
+S" 1aZ" 0 0 2SWAP HEX >NUMBER DECIMAL SWAP DROP . DROP .
+CREATE INBUF 10 CHARS ALLOT
+INBUF 10 ACCEPT INBUF SWAP TYPE SPACE
+: MW 0 BEGIN DUP 3 < WHILE DUP 2 < WHILE 1+ REPEAT 99 THEN ;
+MW . .
+"#;
+    let (out, _) = run_source_captured(src, b"HI\n".iter().copied()).unwrap();
+    assert_eq!(out, "ABC 1 26 HI 99 2 ");
+
+    // Error paths for >NUMBER and ACCEPT (negative / OOB)
+    for bad in [
+        "0 0 -1 5 >NUMBER",
+        "0 0 0 -1 >NUMBER",
+        "0 0 65530 20 >NUMBER",
+        "-1 5 ACCEPT",
+        "0 -1 ACCEPT",
+        "65530 20 ACCEPT",
+    ] {
+        assert!(
+            run_source_captured(bad, []).is_err(),
+            "expected trap for {bad}"
+        );
+    }
+}

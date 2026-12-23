@@ -85,6 +85,15 @@ pub const SYM_TYPE: &str = "f.type";
 pub const SYM_KEY: &str = "f.key";
 pub const SYM_SET_BASE: &str = "f.set_base";
 pub const SYM_ABORT: &str = "f.abort";
+pub const SYM_BASE_ADDR: &str = "f.base_addr";
+pub const SYM_PIC_START: &str = "f.pic_start";
+pub const SYM_PIC_HOLD: &str = "f.pic_hold";
+pub const SYM_PIC_SIGN: &str = "f.pic_sign";
+pub const SYM_PIC_DIG: &str = "f.pic_dig";
+pub const SYM_PIC_DIGS: &str = "f.pic_digs";
+pub const SYM_PIC_END: &str = "f.pic_end";
+pub const SYM_TO_NUMBER: &str = "f.to_number";
+pub const SYM_ACCEPT: &str = "f.accept";
 
 /// Trap code raised by `ABORT`.
 pub const TRAP_ABORT: u32 = 1;
@@ -179,6 +188,15 @@ struct HostImports {
     key: HostSigId,
     set_base: HostSigId,
     abort: HostSigId,
+    base_addr: HostSigId,
+    pic_start: HostSigId,
+    pic_hold: HostSigId,
+    pic_sign: HostSigId,
+    pic_dig: HostSigId,
+    pic_digs: HostSigId,
+    pic_end: HostSigId,
+    to_number: HostSigId,
+    accept: HostSigId,
 }
 
 /// Dictionary entry visible during compilation.
@@ -392,6 +410,50 @@ impl<'a> FunctionEmitter<'a> {
                 self.place(body_lbl, &node.range)?;
                 self.emit_nodes(body, dict)?;
                 self.asm.jmp(top_lbl);
+                self.place(end_lbl, &node.range)?;
+                Ok(())
+            }
+            NodeKind::BeginMultiWhile {
+                cond1,
+                cond2,
+                body,
+                after,
+                else_body,
+            } => {
+                let top_lbl = self.asm.label();
+                let cond2_lbl = self.asm.label();
+                let body_lbl = self.asm.label();
+                let after_lbl = self.asm.label();
+                let else_lbl = self.asm.label();
+                let end_lbl = self.asm.label();
+
+                self.asm.jmp(top_lbl);
+                self.place(top_lbl, &node.range)?;
+                self.emit_nodes(cond1, dict)?;
+                let f1 = self.pop_reg();
+                let z1 = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(z1, f1, self.r_zero);
+                self.asm.br(z1, else_lbl, cond2_lbl);
+
+                self.place(cond2_lbl, &node.range)?;
+                self.emit_nodes(cond2, dict)?;
+                let f2 = self.pop_reg();
+                let z2 = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(z2, f2, self.r_zero);
+                self.asm.br(z2, after_lbl, body_lbl);
+
+                self.place(body_lbl, &node.range)?;
+                self.emit_nodes(body, dict)?;
+                self.asm.jmp(top_lbl);
+
+                self.place(after_lbl, &node.range)?;
+                self.emit_nodes(after, dict)?;
+                self.asm.jmp(end_lbl);
+
+                self.place(else_lbl, &node.range)?;
+                self.emit_nodes(else_body, dict)?;
+                self.asm.jmp(end_lbl);
+
                 self.place(end_lbl, &node.range)?;
                 Ok(())
             }
@@ -900,6 +962,25 @@ impl<'a> FunctionEmitter<'a> {
             }
             "TYPE" => self.call_void(self.imports.type_str, &[]),
             "KEY" => self.call_void(self.imports.key, &[]),
+            "ACCEPT" => self.call_void(self.imports.accept, &[]),
+            "BASE" => self.call_void(self.imports.base_addr, &[]),
+            "<#" => self.call_void(self.imports.pic_start, &[]),
+            "HOLD" => self.call_void(self.imports.pic_hold, &[]),
+            "SIGN" => self.call_void(self.imports.pic_sign, &[]),
+            "#" => self.call_void(self.imports.pic_dig, &[]),
+            "#S" => self.call_void(self.imports.pic_digs, &[]),
+            "#>" => self.call_void(self.imports.pic_end, &[]),
+            ">NUMBER" => self.call_void(self.imports.to_number, &[]),
+            "COUNT" => {
+                // ( c-addr1 -- c-addr2 u ): counted string -> ( c-addr1+1, byte@c-addr1 )
+                self.call_void(self.imports.dup, &[]);
+                let a = self.pop_reg();
+                let a1 = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_add(a1, a, self.r_one);
+                self.push_reg(a1);
+                self.call_void(self.imports.swap, &[]);
+                self.call_void(self.imports.cfetch, &[]);
+            }
             "DECIMAL" => {
                 let b = self.asm.alloc_register(ValueType::I64);
                 self.asm.const_i64(b, 10);
@@ -1057,6 +1138,15 @@ fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
         key: builder.host_sig_for(SYM_KEY, void_sig()),
         set_base: builder.host_sig_for(SYM_SET_BASE, one_i64()),
         abort: builder.host_sig_for(SYM_ABORT, void_sig()),
+        base_addr: builder.host_sig_for(SYM_BASE_ADDR, void_sig()),
+        pic_start: builder.host_sig_for(SYM_PIC_START, void_sig()),
+        pic_hold: builder.host_sig_for(SYM_PIC_HOLD, void_sig()),
+        pic_sign: builder.host_sig_for(SYM_PIC_SIGN, void_sig()),
+        pic_dig: builder.host_sig_for(SYM_PIC_DIG, void_sig()),
+        pic_digs: builder.host_sig_for(SYM_PIC_DIGS, void_sig()),
+        pic_end: builder.host_sig_for(SYM_PIC_END, void_sig()),
+        to_number: builder.host_sig_for(SYM_TO_NUMBER, void_sig()),
+        accept: builder.host_sig_for(SYM_ACCEPT, void_sig()),
     }
 }
 
