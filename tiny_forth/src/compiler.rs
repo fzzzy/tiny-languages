@@ -229,6 +229,7 @@ struct FunctionEmitter<'a> {
     imports: HostImports,
     asm: Asm,
     current_func: Option<FuncId>,
+    entry_label: Option<Label>,
     execute_fid: FuncId,
     /// Stack of active `DO ... LOOP` exit labels for `LEAVE`.
     do_exit_labels: Vec<Label>,
@@ -257,11 +258,19 @@ impl<'a> FunctionEmitter<'a> {
         asm.const_i64(r_zero, 0);
         asm.const_i64(r_one, 1);
         asm.const_i64(r_neg_one, -1);
+        let entry_label = current_func.map(|_| {
+            let lbl = asm.label();
+            asm.jmp(lbl);
+            asm.place(lbl)
+                .expect("colon entry label placement succeeds");
+            lbl
+        });
         Self {
             builder,
             imports,
             asm,
             current_func,
+            entry_label,
             execute_fid,
             do_exit_labels: Vec::new(),
             base,
@@ -315,9 +324,14 @@ impl<'a> FunctionEmitter<'a> {
         &mut self,
         nodes: &[Node],
         dict: &HashMap<String, WordEntry>,
+        in_tail: bool,
     ) -> Result<(), CompileError> {
-        for node in nodes {
-            self.emit_node(node, dict)?;
+        let len = nodes.len();
+        for (i, node) in nodes.iter().enumerate() {
+            let next_is_exit =
+                i + 1 < len && matches!(&nodes[i + 1].kind, NodeKind::Word(w) if w == "EXIT");
+            let node_tail = (in_tail && i + 1 == len) || next_is_exit;
+            self.emit_node(node, dict, node_tail)?;
         }
         Ok(())
     }
@@ -326,6 +340,7 @@ impl<'a> FunctionEmitter<'a> {
         &mut self,
         node: &Node,
         dict: &HashMap<String, WordEntry>,
+        in_tail: bool,
     ) -> Result<(), CompileError> {
         self.note_span(&node.range);
         match &node.kind {
@@ -372,16 +387,16 @@ impl<'a> FunctionEmitter<'a> {
                 if else_body.is_empty() {
                     self.asm.br(is_zero, end_lbl, then_lbl);
                     self.place(then_lbl, &node.range)?;
-                    self.emit_nodes(then_body, dict)?;
+                    self.emit_nodes(then_body, dict, in_tail)?;
                     self.asm.jmp(end_lbl);
                     self.place(end_lbl, &node.range)?;
                 } else {
                     self.asm.br(is_zero, else_lbl, then_lbl);
                     self.place(then_lbl, &node.range)?;
-                    self.emit_nodes(then_body, dict)?;
+                    self.emit_nodes(then_body, dict, in_tail)?;
                     self.asm.jmp(end_lbl);
                     self.place(else_lbl, &node.range)?;
-                    self.emit_nodes(else_body, dict)?;
+                    self.emit_nodes(else_body, dict, in_tail)?;
                     self.asm.jmp(end_lbl);
                     self.place(end_lbl, &node.range)?;
                 }
@@ -392,7 +407,7 @@ impl<'a> FunctionEmitter<'a> {
                 let end_lbl = self.asm.label();
                 self.asm.jmp(top_lbl);
                 self.place(top_lbl, &node.range)?;
-                self.emit_nodes(body, dict)?;
+                self.emit_nodes(body, dict, false)?;
                 let flag = self.pop_reg();
                 let is_zero = self.asm.alloc_register(ValueType::Bool);
                 self.asm.i64_eq(is_zero, flag, self.r_zero);
@@ -406,7 +421,7 @@ impl<'a> FunctionEmitter<'a> {
                 let dead_lbl = self.asm.label();
                 self.asm.jmp(top_lbl);
                 self.place(top_lbl, &node.range)?;
-                self.emit_nodes(body, dict)?;
+                self.emit_nodes(body, dict, false)?;
                 self.asm.jmp(top_lbl);
                 // Place an unreachable continuation label so subsequent nodes (if any) stay valid
                 self.place(dead_lbl, &node.range)?;
@@ -418,14 +433,14 @@ impl<'a> FunctionEmitter<'a> {
                 let end_lbl = self.asm.label();
                 self.asm.jmp(top_lbl);
                 self.place(top_lbl, &node.range)?;
-                self.emit_nodes(cond, dict)?;
+                self.emit_nodes(cond, dict, false)?;
                 let flag = self.pop_reg();
                 let is_zero = self.asm.alloc_register(ValueType::Bool);
                 self.asm.i64_eq(is_zero, flag, self.r_zero);
                 // WHILE continues into body when flag != 0, exits when flag == 0
                 self.asm.br(is_zero, end_lbl, body_lbl);
                 self.place(body_lbl, &node.range)?;
-                self.emit_nodes(body, dict)?;
+                self.emit_nodes(body, dict, false)?;
                 self.asm.jmp(top_lbl);
                 self.place(end_lbl, &node.range)?;
                 Ok(())
@@ -446,29 +461,29 @@ impl<'a> FunctionEmitter<'a> {
 
                 self.asm.jmp(top_lbl);
                 self.place(top_lbl, &node.range)?;
-                self.emit_nodes(cond1, dict)?;
+                self.emit_nodes(cond1, dict, false)?;
                 let f1 = self.pop_reg();
                 let z1 = self.asm.alloc_register(ValueType::Bool);
                 self.asm.i64_eq(z1, f1, self.r_zero);
                 self.asm.br(z1, else_lbl, cond2_lbl);
 
                 self.place(cond2_lbl, &node.range)?;
-                self.emit_nodes(cond2, dict)?;
+                self.emit_nodes(cond2, dict, false)?;
                 let f2 = self.pop_reg();
                 let z2 = self.asm.alloc_register(ValueType::Bool);
                 self.asm.i64_eq(z2, f2, self.r_zero);
                 self.asm.br(z2, after_lbl, body_lbl);
 
                 self.place(body_lbl, &node.range)?;
-                self.emit_nodes(body, dict)?;
+                self.emit_nodes(body, dict, false)?;
                 self.asm.jmp(top_lbl);
 
                 self.place(after_lbl, &node.range)?;
-                self.emit_nodes(after, dict)?;
+                self.emit_nodes(after, dict, in_tail)?;
                 self.asm.jmp(end_lbl);
 
                 self.place(else_lbl, &node.range)?;
-                self.emit_nodes(else_body, dict)?;
+                self.emit_nodes(else_body, dict, in_tail)?;
                 self.asm.jmp(end_lbl);
 
                 self.place(end_lbl, &node.range)?;
@@ -486,7 +501,7 @@ impl<'a> FunctionEmitter<'a> {
                 self.place(top_lbl, &node.range)?;
 
                 self.do_exit_labels.push(end_lbl);
-                let res = self.emit_nodes(body, dict);
+                let res = self.emit_nodes(body, dict, false);
                 self.do_exit_labels.pop();
                 res?;
 
@@ -545,8 +560,8 @@ impl<'a> FunctionEmitter<'a> {
                     }
                 }
             }
-            NodeKind::BracketEval(body) => self.emit_nodes(body, dict),
-            NodeKind::Word(word) => self.emit_word(word, &node.range, dict),
+            NodeKind::BracketEval(body) => self.emit_nodes(body, dict, false),
+            NodeKind::Word(word) => self.emit_word(word, &node.range, dict, in_tail),
         }
     }
 
@@ -555,6 +570,7 @@ impl<'a> FunctionEmitter<'a> {
         word: &str,
         range: &Range<usize>,
         dict: &HashMap<String, WordEntry>,
+        in_tail: bool,
     ) -> Result<(), CompileError> {
         // User-defined dictionary entries shadow primitives (standard Forth rule!)
         if let Some(entry) = dict.get(word) {
@@ -567,7 +583,7 @@ impl<'a> FunctionEmitter<'a> {
                 } => {
                     if *immediate && self.current_func.is_some() {
                         self.call_void(self.imports.set_state, &[self.r_neg_one]);
-                        self.emit_nodes(body, def_dict)?;
+                        self.emit_nodes(body, def_dict, false)?;
                         self.call_void(self.imports.set_state, &[self.r_zero]);
                     } else {
                         self.asm.call(Reg::EFFECT, *fid, Reg::EFFECT, &[], &[]);
@@ -591,7 +607,18 @@ impl<'a> FunctionEmitter<'a> {
                         range: Some(range.clone()),
                     });
                 };
-                self.asm.call(Reg::EFFECT, fid, Reg::EFFECT, &[], &[]);
+                if in_tail
+                    && self.do_exit_labels.is_empty()
+                    && let Some(entry_lbl) = self.entry_label
+                {
+                    // Proper Forth self-tail-call optimization: jump straight to
+                    // the word's entry label in O(1) VM call stack!
+                    self.asm.jmp(entry_lbl);
+                    let dead = self.asm.label();
+                    self.place(dead, range)?;
+                } else {
+                    self.asm.call(Reg::EFFECT, fid, Reg::EFFECT, &[], &[]);
+                }
                 return Ok(());
             }
             "EXIT" => {
@@ -1324,7 +1351,7 @@ pub fn compile_program(
                     compile_base,
                 );
                 emitter.note_span(range);
-                emitter.emit_nodes(body, &dict)?;
+                emitter.emit_nodes(body, &dict, true)?;
                 let (actual_fid, ranges) = emitter.finish(Some(name))?;
                 debug_assert_eq!(actual_fid, my_fid);
                 for (pc, r) in ranges {
@@ -1498,7 +1525,7 @@ pub fn compile_program(
             }
             MainStep::Exec { node, dict, base } => {
                 main_em.base = base;
-                main_em.emit_node(node, &dict)?;
+                main_em.emit_node(node, &dict, false)?;
             }
         }
     }

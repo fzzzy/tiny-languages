@@ -402,3 +402,25 @@ MW . .
         );
     }
 }
+
+#[test]
+fn deep_tail_recurse_runs_in_constant_stack() {
+    use tiny_forth::runtime::run_source_captured;
+
+    // 25,000 recursive calls in O(1) VM call stack via self-tail RECURSE!
+    let src = r#"
+: SUM-TAIL ( acc n -- total )
+  DUP 0= IF DROP EXIT THEN
+  SWAP OVER + SWAP 1- RECURSE ;
+
+: SUM-EXIT ( acc n -- total )
+  DUP 0= IF DROP EXIT THEN
+  SWAP OVER + SWAP 1- RECURSE EXIT ;
+
+0 25000 SUM-TAIL .
+0 10000 SUM-EXIT .
+"#;
+    let (out, _) = run_source_captured(src, []).unwrap();
+    // 25000*25001/2 = 312512500, 10000*10001/2 = 50005000
+    assert_eq!(out, "312512500 50005000 ");
+}
