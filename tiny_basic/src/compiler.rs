@@ -457,12 +457,28 @@ impl Compiler {
         }
     }
 
+    /// Returns `true` if executing `stmts` immediately executes `RETURN`
+    /// (ignoring leading `REM` comments).
+    fn starts_with_return(stmts: &[Stmt]) -> bool {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Rem(_) => continue,
+                Stmt::Return => return true,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Emit a slice of statements in sequence; returns `true` if control can fall through to `next_label`.
+    /// `next_is_return` is `true` when falling through to `next_label` immediately executes `RETURN`,
+    /// enabling tail-call `GOSUB` optimization (`GOSUB target` -> direct jump with zero stack growth!).
     fn emit_stmt_seq(
         &mut self,
         stmts: &[Stmt],
         range: &Range<usize>,
         next_label: Label,
+        next_is_return: bool,
     ) -> Result<bool, CompileError> {
         for (i, stmt) in stmts.iter().enumerate() {
             let is_last = i + 1 == stmts.len();
@@ -471,7 +487,12 @@ impl Compiler {
             } else {
                 self.asm.label()
             };
-            let falls = self.emit_stmt(stmt, range, after_lbl)?;
+            let tail_return = if is_last {
+                next_is_return
+            } else {
+                Self::starts_with_return(&stmts[i + 1..])
+            };
+            let falls = self.emit_stmt(stmt, range, after_lbl, tail_return)?;
             if !is_last {
                 if falls {
                     self.asm.jmp(after_lbl);
@@ -492,6 +513,7 @@ impl Compiler {
         stmt: &Stmt,
         range: &Range<usize>,
         next_label: Label,
+        next_is_return: bool,
     ) -> Result<bool, CompileError> {
         match stmt {
             Stmt::Rem(_) => Ok(true),
@@ -717,16 +739,32 @@ impl Compiler {
                     None
                 };
 
-                let site_id = i32::try_from(self.gosub_returns.len() + 1)
-                    .expect("GOSUB site count fits in i32");
-                let resume_lbl = self.asm.label_named(&format!("gosub_ret_{site_id}"));
-                self.gosub_returns.push((site_id, resume_lbl));
-
                 let computed_reg = if direct_lbl.is_none() {
                     Some(self.emit_expr(target_expr))
                 } else {
                     None
                 };
+
+                // Tail-call GOSUB optimization: if control would immediately execute
+                // `RETURN` upon returning from this `GOSUB`, jump directly to the
+                // target subroutine without pushing a return address onto `gosub_stack`!
+                if next_is_return {
+                    self.note_span(range);
+                    if let Some(lbl) = direct_lbl {
+                        self.asm.jmp(lbl);
+                    } else {
+                        let r_target = computed_reg.expect("computed target register");
+                        self.asm.global_set(GLOBAL_DISPATCH_TARGET, r_target);
+                        self.uses_computed_dispatch = true;
+                        self.asm.jmp(self.dispatch_label);
+                    }
+                    return Ok(false);
+                }
+
+                let site_id = i32::try_from(self.gosub_returns.len() + 1)
+                    .expect("GOSUB site count fits in i32");
+                let resume_lbl = self.asm.label_named(&format!("gosub_ret_{site_id}"));
+                self.gosub_returns.push((site_id, resume_lbl));
 
                 let r_id = self.asm.alloc_register(ValueType::I32);
                 self.note_span(range);
@@ -782,7 +820,7 @@ impl Compiler {
                 self.asm
                     .place(then_lbl)
                     .expect("compiler label placement succeeds");
-                let falls = self.emit_stmt_seq(then_stmts, range, next_label)?;
+                let falls = self.emit_stmt_seq(then_stmts, range, next_label, next_is_return)?;
                 if falls {
                     self.asm.jmp(next_label);
                 }
@@ -801,15 +839,19 @@ impl Compiler {
 
         for (idx, line) in lines.iter().enumerate() {
             let this_lbl = self.line_labels[&line.number];
-            let next_lbl = lines
-                .get(idx + 1)
+            let next_line = lines.get(idx + 1);
+            let next_lbl = next_line
                 .map(|l| self.line_labels[&l.number])
                 .unwrap_or(self.end_label);
+            let next_is_return = lines[idx + 1..]
+                .iter()
+                .find(|l| !l.stmts.iter().all(|st| matches!(st, Stmt::Rem(_))))
+                .is_some_and(|l| Self::starts_with_return(&l.stmts));
 
             self.asm
                 .place(this_lbl)
                 .expect("compiler label placement succeeds");
-            let falls = self.emit_stmt_seq(&line.stmts, &line.range, next_lbl)?;
+            let falls = self.emit_stmt_seq(&line.stmts, &line.range, next_lbl, next_is_return)?;
             if falls {
                 self.asm.jmp(next_lbl);
             }

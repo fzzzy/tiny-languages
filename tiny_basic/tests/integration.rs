@@ -542,3 +542,44 @@ fn remaining_basic_edge_cases_coverage() {
     // Two statements at same start span (empty/REM -> next) or normal empty compile
     let _ = compile_program("e.bas", "", &parse_program("").unwrap()).unwrap();
 }
+
+#[test]
+fn tail_call_gosub_runs_in_constant_stack() {
+    use tiny_basic::runtime::run_source_captured;
+
+    // MAX_GOSUB_DEPTH is 64; 500 recursive calls succeed ONLY because tail GOSUBs
+    // compile into direct jumps with zero return-stack growth!
+    // Tests:
+    //  - IF-guarded self-tail GOSUB falling through to RETURN on next line (lines 100..130)
+    //  - Same-line `GOSUB ... : RETURN` (lines 200..220)
+    //  - Mutual computed tail GOSUB ping-pong (lines 300..420)
+    let src = "\
+10 LET N=200: LET S=0
+20 GOSUB 100
+30 PRINT S
+40 LET N=200: LET S=0
+50 GOSUB 200
+60 PRINT S
+70 LET N=200: LET S=0
+80 GOSUB 300
+90 PRINT S
+95 END
+100 IF N=0 RETURN
+110 LET S=S+N: LET N=N-1
+120 GOSUB 100
+130 RETURN
+200 IF N=0 RETURN
+210 LET S=S+N: LET N=N-1: GOSUB 200: RETURN
+300 IF N=0 RETURN
+310 LET S=S+1: LET N=N-1
+320 GOSUB 400
+330 REM COMMENT BEFORE RETURN STILL COUNTS AS TAIL
+340 RETURN
+400 IF N=0 RETURN
+410 LET S=S+1: LET N=N-1
+420 GOSUB 300+0: RETURN
+";
+    let out = run_source_captured(src, []).unwrap();
+    // 200*201/2 = 20100
+    assert_eq!(out, "20100\n20100\n200\n");
+}
