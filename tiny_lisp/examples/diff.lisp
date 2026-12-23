@@ -44,3 +44,7 @@
 
 ; Differentiate d/dx (x*x + 3*x + 5) = (x + x) + 3
 (PRINT (SIMP (DIFF '(PLUS (TIMES X X) (PLUS (TIMES 3 X) 5)) 'X)))
+
+; Exercise MAPLIST (suffixes of a list) and constant product simplification (2*3 = 6)
+(PRINT (MAPLIST '(A B C) (LAMBDA (S) (CAR S))))
+(PRINT (SIMP '(TIMES 2 3)))

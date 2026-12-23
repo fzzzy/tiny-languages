@@ -71,7 +71,7 @@ fn lisp15_1962_wang_propositional_theorem_prover() {
     assert!(compiled.source_map.bind(&compiled.program).is_ok());
 
     let (out, last) = run_source_captured(src).unwrap();
-    assert_eq!(out, "T\nT\nNIL\nT\n");
+    assert_eq!(out, "T\nT\nNIL\nT\nT\n");
     assert_eq!(last, "T");
 }
 
@@ -83,8 +83,8 @@ fn mccarthy_1960_symbolic_differentiation() {
     assert!(compiled.source_map.bind(&compiled.program).is_ok());
 
     let (out, last) = run_source_captured(src).unwrap();
-    assert_eq!(out, "(PLUS (PLUS X X) 3)\n");
-    assert_eq!(last, "(PLUS (PLUS X X) 3)");
+    assert_eq!(out, "(PLUS (PLUS X X) 3)\n(A B C)\n6\n");
+    assert_eq!(last, "6");
 }
 
 #[test]

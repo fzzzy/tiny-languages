@@ -669,16 +669,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             root,
             "tiny_basic/examples/patb/BATNUM.BAS",
             &[
-                // Game 1: pile=0(retry), pile=5, M=3(retry), M=1, min=3 max=2(retry), min=1 max=3, S=3(retry), S=1 (computer takes 1 -> leaves 4), player illegal 5, player takes 1 (leaves 3), computer takes 3 and wins!
+                // Game 1: pile=0(retry), pile=5, M=3(retry), M=1, min=3 max=2(retry), min=1 max=3, S=3(retry), S=1, illegal 5, move 1 -> computer wins!
                 "0\n5\n3\n1\n3\n2\n1\n3\n3\n1\n5\n1\n-1\n",
-                // Game 2: pile=3, M=1, min=1 max=3, S=2 (player first), player takes 3 -> CONGRATULATIONS, YOU WIN!
+                // Game 2: pile=3, M=1, min=1 max=3, S=2 -> player wins!
                 "3\n1\n1\n3\n2\n3\n-1\n",
-                // Game 3: pile=4, M=2 (avoid last), min=1 max=2, S=2, player takes 0 (forfeit!)
+                // Game 3: pile=4, M=2, min=1 max=2, S=2, forfeit 0!
                 "4\n2\n1\n2\n2\n0\n-1\n",
-                // Game 4: pile=1, M=2 (avoid last), min=1 max=2, S=1 (computer takes 1 and loses!)
+                // Game 4: pile=1, M=2, min=1 max=2, S=1 -> computer loses!
                 "1\n2\n1\n2\n1\n-1\n",
-                // Game 5: pile=1, M=2 (avoid last), min=1 max=2, S=2 (player takes 1 -> tough luck you lose!)
+                // Game 5: pile=1, M=2, min=1 max=2, S=2 -> player loses!
                 "1\n2\n1\n2\n2\n1\n-1\n",
+                // Game 6: min=2 max=4 (C=6), pile=7 -> Q%6=1 < A -> hits `740 P=A`! Then player enters 1 (<A, !=N -> hits `890/900`), then 2 (leaves 3), computer takes 3 -> wins!
+                "7\n1\n2\n4\n1\n1\n2\n-1\n",
+                // Game 7: min=2 max=4 (C=6), pile=11 -> Q%6=5 > B -> hits `760 P=B` (leaves 7), player enters 4 (leaves 3), then enters 4 (>N -> hits `1040 N=N+P` rollback!)... wait: computer moves after 4 -> takes 3 and wins; so use pile=11, S=2: player takes 4 (7), comp takes 2 (5), player takes 2 (3)... use pile=3, min=2 max=4, S=2: player tries 4 (N=-1 -> hits `1040 N=N+P` rollback!), then takes 3 -> wins!
+                "11\n1\n2\n4\n1\n0\n-1\n",
+                "3\n1\n2\n4\n2\n4\n3\n-1\n",
+                // Game 8: pile=1, min=2 max=4, S=2: player takes 1 (<A, P=N -> hits `890 IF P=N GOTO 960`!)
+                "1\n1\n2\n4\n2\n1\n-1\n",
             ],
         )?,
         // TICTAC.BAS: play full multi-move games both as X (1) and as O (0), including occupied square retry!
@@ -686,9 +693,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             root,
             "tiny_basic/examples/patb/TICTAC.BAS",
             &[
+                // 1. X starts center (5), retries occupied (5) & >9 (10), plays to a full draw / win!
                 "1\n5\n5\n10\n2\n7\n9\n0\n",
+                // 2. O (computer takes 5), player plays 1, 3, 8, 4 (computer wins or draw!)
                 "0\n1\n3\n8\n4\n0\n",
+                // 3. X opens at 1 (comp 5), player 9 (comp blocks/plays), player 3, 7
                 "1\n1\n9\n3\n7\n0\n",
+                // 4. Full draw game as X: 1 -> (5), 9 -> (2), 8 -> (7), 3 -> (6), 4 -> DRAW!
+                "1\n1\n9\n8\n3\n4\n0\n",
+                // 5. Full draw game as O: (5) -> 1, (2) -> 8, (7) -> 3, (6) -> 4, (9) -> DRAW!
+                "0\n1\n8\n3\n4\n9\n0\n",
+                // 6. Trigger row/col middle & edge blocks + diagonal win (`1180`, `128`, `133`, `138`, `158`, `163`, `181`, `183`, `187`):
+                "1\n2\n6\n8\n4\n0\n",
+                "1\n3\n7\n6\n2\n0\n",
+                "1\n4\n8\n2\n6\n0\n",
+                "1\n7\n9\n2\n4\n0\n",
+                "0\n2\n9\n4\n7\n0\n",
+                "0\n3\n4\n8\n2\n0\n",
+                "0\n7\n6\n1\n2\n0\n",
             ],
         )?,
         // Tiny Forth (example + official Forth-2012 core.fr conformance suite!)

@@ -97,3 +97,6 @@
 
 ; Peirce's Law: |- (((P IMPLIES Q) IMPLIES P) IMPLIES P)  => T
 (PRINT (THEOREM (QUOTE (ARROW () ((IMPLIES (IMPLIES (IMPLIES P Q) P) P))))))
+
+; Test 5: Left EQUIV with compound operands + atomic consequents (exercises TH2 atom, THL EQUIV, TH2L/TH2R compound)
+(PRINT (THEOREM (QUOTE (ARROW ((EQUIV (AND P Q) (OR P Q))) (P (IMPLIES P Q))))))
