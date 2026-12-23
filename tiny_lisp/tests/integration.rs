@@ -356,3 +356,57 @@ fn remaining_lisp_edge_cases_and_prim_traps() {
         );
     }
 }
+
+#[test]
+fn proper_tail_calls_via_trampoline() {
+    use tiny_lisp::runtime::run_source_captured;
+
+    // 5,000-deep self-tail recursion + mutual tail recursion + tail AND/OR/PROGN/COND
+    // all run in O(1) execution_tape VM call-stack depth via the trampoline!
+    let src = r#"
+(DEFUN SUM-TAIL (N ACC)
+  (COND ((ZEROP N) ACC)
+        (T (SUM-TAIL (SUB1 N) (+ ACC N)))))
+
+(DEFUN MY-EVENP (N)
+  (COND ((ZEROP N) T)
+        (T (MY-ODDP (SUB1 N)))))
+
+(DEFUN MY-ODDP (N)
+  (COND ((ZEROP N) NIL)
+        (T (MY-EVENP (SUB1 N)))))
+
+(DEFUN TAIL-FORMS (X)
+  (PROGN
+    (AND)
+    (OR)
+    (PROGN)
+    (AND T (OR NIL (COND ((EQ X 1) (SUM-TAIL 10 0))
+                         ((EQ X 2) (AND NIL 99))
+                         ((EQ X 3) (OR 77 99)))))))
+
+(LIST
+  (SUM-TAIL 5000 0)
+  (MY-EVENP 4000)
+  (MY-ODDP 4001)
+  (TAIL-FORMS 1)
+  (TAIL-FORMS 2)
+  (TAIL-FORMS 3)
+  (TAIL-FORMS 4))
+"#;
+    let (_, val) = run_source_captured(src).unwrap();
+    // 5000 * 5001 / 2 = 12502500
+    assert_eq!(val, "(12502500 T T 55 NIL 77 NIL)");
+
+    // Tail-position compile error checks (improper list, bad COND clause in tail position)
+    use tiny_lisp::compiler::compile_program;
+    use tiny_lisp::parser::parse_program;
+    for bad in [
+        "(LAMBDA (X) (1 . 2))",
+        "(LAMBDA (X) (COND 123))",
+        "(LAMBDA (X) (COND (T)))",
+    ] {
+        let e = parse_program(bad).unwrap();
+        assert!(compile_program("bad.lisp", bad, &e).is_err());
+    }
+}

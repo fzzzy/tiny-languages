@@ -262,8 +262,20 @@ impl ModuleCompiler {
             &[r_env],
         );
 
-        let r_res = self.emit_expr(&mut asm, &mut fn_ranges, body, r_env, r_nil, r_t)?;
-        asm.ret(Reg::EFFECT, &[r_res]);
+        let r_false = asm.alloc_register(ValueType::Bool);
+        let r_true = asm.alloc_register(ValueType::Bool);
+        asm.const_bool(r_false, false);
+        asm.const_bool(r_true, true);
+        self.emit_tail_expr(
+            &mut asm,
+            &mut fn_ranges,
+            body,
+            r_env,
+            r_nil,
+            r_t,
+            r_false,
+            r_true,
+        )?;
 
         let fid = self
             .builder
@@ -271,7 +283,7 @@ impl ModuleCompiler {
                 asm,
                 FunctionSig {
                     arg_types: vec![ValueType::I64, ValueType::I64],
-                    ret_types: vec![ValueType::I64],
+                    ret_types: vec![ValueType::Bool, ValueType::I64, ValueType::I64],
                 },
             )
             .expect("compiler emits valid function bytecode");
@@ -782,6 +794,154 @@ impl ModuleCompiler {
         }
     }
 
+    /// Emit `expr` in TAIL position inside a compiled Lisp lambda.
+    /// Every path terminates with `ret(is_tail: Bool, val_or_fn: I64, tail_args: I64)`:
+    /// - A tail function call returns `(true, fn_val, args_list)` so `lisp_apply`'s
+    ///   trampoline loops in O(1) VM call stack depth!
+    /// - A non-call or primitive expression returns `(false, value, r_nil)`.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_tail_expr(
+        &mut self,
+        asm: &mut Asm,
+        ranges: &mut SpanMappings,
+        expr: &SExpr,
+        r_env: Reg,
+        r_nil: Reg,
+        r_t: Reg,
+        r_false: Reg,
+        r_true: Reg,
+    ) -> Result<(), CompileError> {
+        note_span(ranges, asm.pc(), &expr.range);
+        if let SExprKind::Cons(_, _) = &expr.kind {
+            let Some(elems) = expr.as_list() else {
+                return Err(CompileError {
+                    message: "cannot evaluate improper (dotted) list as a form".into(),
+                    range: Some(expr.range.clone()),
+                });
+            };
+            let head = elems[0];
+            let args = &elems[1..];
+            if let Some(sym) = head.as_symbol() {
+                match sym {
+                    "COND" => {
+                        for clause in args {
+                            let Some(parts) = clause.as_list() else {
+                                return Err(CompileError {
+                                    message: "COND clause must be a list (test expr)".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            };
+                            if parts.len() != 2 {
+                                return Err(CompileError {
+                                    message: "COND clause must have 2 elements (test expr)".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            }
+                            let r_test =
+                                self.emit_expr(asm, ranges, parts[0], r_env, r_nil, r_t)?;
+                            let is_nil = asm.alloc_register(ValueType::Bool);
+                            let then_lbl = asm.label();
+                            let next_lbl = asm.label();
+                            asm.i64_eq(is_nil, r_test, r_nil);
+                            asm.br(is_nil, next_lbl, then_lbl);
+
+                            asm.place(then_lbl)
+                                .expect("compiler label placement succeeds");
+                            self.emit_tail_expr(
+                                asm, ranges, parts[1], r_env, r_nil, r_t, r_false, r_true,
+                            )?;
+
+                            asm.place(next_lbl)
+                                .expect("compiler label placement succeeds");
+                        }
+                        asm.ret(Reg::EFFECT, &[r_false, r_nil, r_nil]);
+                        return Ok(());
+                    }
+                    "AND" => {
+                        if args.is_empty() {
+                            asm.ret(Reg::EFFECT, &[r_false, r_t, r_nil]);
+                            return Ok(());
+                        }
+                        let (last, init) = args.split_last().expect("non-empty AND");
+                        for a in init {
+                            let v = self.emit_expr(asm, ranges, a, r_env, r_nil, r_t)?;
+                            let is_nil = asm.alloc_register(ValueType::Bool);
+                            let short_lbl = asm.label();
+                            let next_lbl = asm.label();
+                            asm.i64_eq(is_nil, v, r_nil);
+                            asm.br(is_nil, short_lbl, next_lbl);
+                            asm.place(short_lbl)
+                                .expect("compiler label placement succeeds");
+                            asm.ret(Reg::EFFECT, &[r_false, r_nil, r_nil]);
+                            asm.place(next_lbl)
+                                .expect("compiler label placement succeeds");
+                        }
+                        return self
+                            .emit_tail_expr(asm, ranges, last, r_env, r_nil, r_t, r_false, r_true);
+                    }
+                    "OR" => {
+                        if args.is_empty() {
+                            asm.ret(Reg::EFFECT, &[r_false, r_nil, r_nil]);
+                            return Ok(());
+                        }
+                        let (last, init) = args.split_last().expect("non-empty OR");
+                        for a in init {
+                            let v = self.emit_expr(asm, ranges, a, r_env, r_nil, r_t)?;
+                            let is_nil = asm.alloc_register(ValueType::Bool);
+                            let hit_lbl = asm.label();
+                            let next_lbl = asm.label();
+                            asm.i64_eq(is_nil, v, r_nil);
+                            asm.br(is_nil, next_lbl, hit_lbl);
+                            asm.place(hit_lbl)
+                                .expect("compiler label placement succeeds");
+                            asm.ret(Reg::EFFECT, &[r_false, v, r_nil]);
+                            asm.place(next_lbl)
+                                .expect("compiler label placement succeeds");
+                        }
+                        return self
+                            .emit_tail_expr(asm, ranges, last, r_env, r_nil, r_t, r_false, r_true);
+                    }
+                    "PROGN" => {
+                        if let Some((last, init)) = args.split_last() {
+                            for a in init {
+                                let _ = self.emit_expr(asm, ranges, a, r_env, r_nil, r_t)?;
+                            }
+                            return self.emit_tail_expr(
+                                asm, ranges, last, r_env, r_nil, r_t, r_false, r_true,
+                            );
+                        }
+                        asm.ret(Reg::EFFECT, &[r_false, r_nil, r_nil]);
+                        return Ok(());
+                    }
+                    // Special forms & built-in fast-paths evaluate directly and return non-tail value
+                    "QUOTE" | "LAMBDA" | "LABEL" | "DEFUN" | "DEFINE" | "SETQ" | "CAR" | "CDR"
+                    | "CONS" | "ATOM" | "EQ" | "NULL" | "NOT" | "EQUAL" | "NUMBERP" | "PRINT"
+                    | "TERPRI" => {
+                        let v = self.emit_expr(asm, ranges, expr, r_env, r_nil, r_t)?;
+                        asm.ret(Reg::EFFECT, &[r_false, v, r_nil]);
+                        return Ok(());
+                    }
+                    other if builtin_prim_id(other).is_some() => {
+                        let v = self.emit_expr(asm, ranges, expr, r_env, r_nil, r_t)?;
+                        asm.ret(Reg::EFFECT, &[r_false, v, r_nil]);
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+
+            // General tail call! Return `(true, fn_val, args_list)` to `lisp_apply` trampoline!
+            let r_fn = self.emit_expr(asm, ranges, head, r_env, r_nil, r_t)?;
+            let r_args = self.emit_arg_list(asm, ranges, args, r_env, r_nil, r_t)?;
+            asm.ret(Reg::EFFECT, &[r_true, r_fn, r_args]);
+            return Ok(());
+        }
+
+        let v = self.emit_expr(asm, ranges, expr, r_env, r_nil, r_t)?;
+        asm.ret(Reg::EFFECT, &[r_false, v, r_nil]);
+        Ok(())
+    }
+
     fn emit_arg_list(
         &mut self,
         asm: &mut Asm,
@@ -935,23 +1095,38 @@ impl ModuleCompiler {
         let r_fn = Reg(1);
         let r_args = Reg(2);
 
+        let r_cur_fn = asm.alloc_register(ValueType::I64);
+        let r_cur_args = asm.alloc_register(ValueType::I64);
+        asm.mov(r_cur_fn, r_fn);
+        asm.mov(r_cur_args, r_args);
+
+        let loop_lbl = asm.label();
+        let done_lbl = asm.label();
+        let r_is_tail = asm.alloc_register(ValueType::Bool);
+        let r_val_or_fn = asm.alloc_register(ValueType::I64);
+        let r_next_args = asm.alloc_register(ValueType::I64);
+        let r_out = asm.alloc_register(ValueType::I64);
+        let c_neg1 = asm.alloc_register(ValueType::I64);
+        asm.const_i64(c_neg1, -1);
+
+        asm.jmp(loop_lbl);
+        asm.place(loop_lbl)
+            .expect("compiler label placement succeeds");
+
         let r_fid = asm.alloc_register(ValueType::I64);
         let r_cap_env = asm.alloc_register(ValueType::I64);
         asm.host_call(
             Reg::EFFECT,
             self.imports.closure_parts,
             Reg::EFFECT,
-            &[r_fn],
+            &[r_cur_fn],
             &[r_fid, r_cap_env],
         );
 
-        let r_out = asm.alloc_register(ValueType::I64);
         // First-class primitive dispatch: `closure_parts` returns `(-1, prim_id)`!
-        let c_neg1 = asm.alloc_register(ValueType::I64);
         let is_prim = asm.alloc_register(ValueType::Bool);
         let prim_lbl = asm.label();
         let closure_lbl = asm.label();
-        asm.const_i64(c_neg1, -1);
         asm.i64_eq(is_prim, r_fid, c_neg1);
         asm.br(is_prim, prim_lbl, closure_lbl);
 
@@ -961,7 +1136,7 @@ impl ModuleCompiler {
             Reg::EFFECT,
             self.imports.prim_apply,
             Reg::EFFECT,
-            &[r_cap_env, r_args],
+            &[r_cap_env, r_cur_args],
             &[r_out],
         );
         asm.ret(Reg::EFFECT, &[r_out]);
@@ -985,15 +1160,26 @@ impl ModuleCompiler {
                 Reg::EFFECT,
                 fid,
                 Reg::EFFECT,
-                &[r_cap_env, r_args],
-                &[r_out],
+                &[r_cap_env, r_cur_args],
+                &[r_is_tail, r_val_or_fn, r_next_args],
             );
-            asm.ret(Reg::EFFECT, &[r_out]);
+            let bounce_lbl = asm.label();
+            asm.br(r_is_tail, bounce_lbl, done_lbl);
+
+            asm.place(bounce_lbl)
+                .expect("compiler label placement succeeds");
+            asm.mov(r_cur_fn, r_val_or_fn);
+            asm.mov(r_cur_args, r_next_args);
+            asm.jmp(loop_lbl);
 
             asm.place(next_lbl)
                 .expect("compiler label placement succeeds");
         }
         asm.trap(TRAP_LISP_ERROR);
+
+        asm.place(done_lbl)
+            .expect("compiler label placement succeeds");
+        asm.ret(Reg::EFFECT, &[r_val_or_fn]);
 
         let fid = self
             .builder
