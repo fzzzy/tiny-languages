@@ -24,6 +24,7 @@ pub enum ReadDatum {
     Char(char),
     Int(i64),
     Float(f64),
+    Num(crate::num::SchemeNum),
     Str(String),
     Symbol(String),
     Pair(Box<ReadDatum>, Box<ReadDatum>),
@@ -399,6 +400,11 @@ impl<'a> R7rsReader<'a> {
                         }
                         _ => match self.read_required_datum("in bytevector")? {
                             ReadDatum::Int(n) if (0..=255).contains(&n) => bytes.push(n as u8),
+                            ReadDatum::Num(ref num)
+                                if num.to_i64().is_some_and(|n| (0..=255).contains(&n)) =>
+                            {
+                                bytes.push(num.to_i64().unwrap() as u8)
+                            }
                             _ => {
                                 return Err(ReadError("bytevector element must be 0..=255".into()));
                             }
@@ -458,18 +464,11 @@ impl<'a> R7rsReader<'a> {
                     _ => Err(ReadError(format!("invalid # literal #{tok}"))),
                 }
             }
-            'x' | 'X' | 'b' | 'B' | 'o' | 'O' | 'd' | 'D' => {
-                let radix = match ch.to_ascii_lowercase() {
-                    'x' => 16,
-                    'b' => 2,
-                    'o' => 8,
-                    _ => 10,
-                };
-                self.bump();
-                let tok = self.read_token();
-                i64::from_str_radix(&tok, radix)
-                    .map(ReadDatum::Int)
-                    .map_err(|_| ReadError(format!("invalid radix-{radix} integer '{tok}'")))
+            'x' | 'X' | 'b' | 'B' | 'o' | 'O' | 'd' | 'D' | 'e' | 'E' | 'i' | 'I' => {
+                let tok = format!("#{}", self.read_token());
+                crate::num::parse_number(&tok, 10)
+                    .map(ReadDatum::Num)
+                    .ok_or_else(|| ReadError(format!("invalid numeric literal '{tok}'")))
             }
             '0'..='9' => {
                 let mut digits = String::new();
@@ -523,14 +522,8 @@ impl<'a> R7rsReader<'a> {
         if tok == "." {
             return Err(ReadError("unexpected '.'".into()));
         }
-        if let Ok(n) = tok.parse::<i64>() {
-            return Ok(ReadDatum::Int(n));
-        }
-        if (tok.contains('.') || tok.contains('e') || tok.contains('E'))
-            && let Ok(f) = tok.parse::<f64>()
-            && f.is_finite()
-        {
-            return Ok(ReadDatum::Float(f));
+        if let Some(num) = crate::num::parse_number(&tok, 10) {
+            return Ok(ReadDatum::Num(num));
         }
         let sym = if self.fold_case {
             tok.to_lowercase()

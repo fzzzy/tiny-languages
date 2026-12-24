@@ -282,16 +282,17 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
                 range,
             })
         }
-        Some("hex") => {
-            let h = req_rule(node, "hex-lit");
-            let raw = &h.text()[2..];
-            let val = i64::from_str_radix(raw, 16).map_err(|_| {
-                err_at(h.span(), format!("hex integer '{}' out of range", h.text()))
-            })?;
-            Ok(Datum {
-                kind: DatumKind::Int(val),
-                range,
-            })
+        Some("sharp_num") => {
+            let h = req_rule(node, "sharp-num");
+            let raw = h.text();
+            let num = crate::num::parse_number(raw, 10)
+                .ok_or_else(|| err_at(h.span(), format!("invalid numeric literal '{raw}'")))?;
+            let kind = if let Some(n) = num.to_i64() {
+                DatumKind::Int(n)
+            } else {
+                DatumKind::NumLit(raw.to_string())
+            };
+            Ok(Datum { kind, range })
         }
         Some("bool") => {
             let b = req_rule(node, "bool-lit");
@@ -321,14 +322,17 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
         }
         Some("int") => {
             let i = req_rule(node, "int-lit");
-            let val: i64 = i
-                .text()
-                .parse()
-                .map_err(|_| err_at(i.span(), format!("integer '{}' out of range", i.text())))?;
-            Ok(Datum {
-                kind: DatumKind::Int(val),
-                range,
-            })
+            if let Ok(val) = i.text().parse::<i64>() {
+                Ok(Datum {
+                    kind: DatumKind::Int(val),
+                    range,
+                })
+            } else {
+                Ok(Datum {
+                    kind: DatumKind::NumLit(i.text().to_string()),
+                    range,
+                })
+            }
         }
         Some("pipe_symbol") => {
             let ps = req_rule(node, "pipe-symbol");
@@ -339,8 +343,17 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
         }
         Some("symbol") => {
             let sym = req_rule(node, "symbol");
+            let txt = sym.text();
+            if let Some(num) = crate::num::parse_number(txt, 10) {
+                let kind = if let Some(n) = num.to_i64() {
+                    DatumKind::Int(n)
+                } else {
+                    DatumKind::NumLit(txt.to_string())
+                };
+                return Ok(Datum { kind, range });
+            }
             Ok(Datum {
-                kind: DatumKind::Symbol(sym.text().to_string()),
+                kind: DatumKind::Symbol(txt.to_string()),
                 range,
             })
         }

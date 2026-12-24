@@ -3,6 +3,7 @@
 
 pub mod ast;
 pub mod compiler;
+pub mod num;
 pub mod parser;
 pub mod reader;
 pub mod runtime;

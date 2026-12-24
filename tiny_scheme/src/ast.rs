@@ -16,6 +16,7 @@ pub enum DatumKind {
     Char(char),
     Int(i64),
     Float(f64),
+    NumLit(String),
     Str(String),
     Symbol(String),
     Cons(Box<Datum>, Box<Datum>),

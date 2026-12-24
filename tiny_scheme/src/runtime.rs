@@ -5,14 +5,16 @@ use crate::compiler::{
     CompiledScheme, DISPATCH_APPLY_BUILTIN, DISPATCH_PRIMITIVE, SYM_APPEND2, SYM_BYTEVEC_FROM_LIST,
     SYM_CALL_DISPATCH, SYM_CHAR, SYM_CONS, SYM_ENV_BIND_PARAMS, SYM_ENV_DEFINE, SYM_ENV_LOOKUP,
     SYM_ENV_NEW, SYM_ENV_SET, SYM_FLOAT, SYM_INT, SYM_INTERN, SYM_LIST_TO_VEC, SYM_MAKE_CLOSURE,
-    SYM_PRIM_APPLY, SYM_STR, SYM_UNPACK_APPLY, VAL_FALSE, VAL_NIL, VAL_TRUE, VAL_VOID,
+    SYM_NUM_LIT, SYM_PRIM_APPLY, SYM_STR, SYM_UNPACK_APPLY, VAL_FALSE, VAL_NIL, VAL_TRUE, VAL_VOID,
 };
+use crate::num::{BigInt, BigRat, Real, SchemeNum, format_f64_r7rs, parse_number};
 use execution_tape::host::{HostContext, HostError, HostSig, ValueRef};
 use execution_tape::host_binding::HostFunctions;
 use execution_tape::program::ValueType;
 use execution_tape::trace::TraceMask;
 use execution_tape::value::{FuncId, FuncRef, Value};
 use execution_tape::vm::{Limits, TrapInfo, Vm};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
@@ -52,6 +54,7 @@ pub enum SchemeVal {
     Void,
     Int(i64),
     Float(f64),
+    Num(SchemeNum),
     Str(String),
     Symbol(String),
     Pair(i64, i64),
@@ -326,6 +329,28 @@ const P_EXN_LEAVE: i64 = 227;
 const P_IS_RAISED: i64 = 228;
 const P_TAKE_RAISED: i64 = 229;
 const P_RAISE_RAW: i64 = 230;
+// 6.2 Numeric Tower extras
+const P_COMPLEX_P: i64 = 231;
+const P_RATIONAL_P: i64 = 232;
+const P_EXACT_INT_P: i64 = 233;
+const P_FINITE_P: i64 = 234;
+const P_INFINITE_P: i64 = 235;
+const P_NAN_P: i64 = 236;
+const P_NUMERATOR: i64 = 237;
+const P_DENOMINATOR: i64 = 238;
+const P_RATIONALIZE: i64 = 239;
+const P_EXACT_ISQRT: i64 = 240;
+const P_MAKE_RECT: i64 = 241;
+const P_MAKE_POLAR: i64 = 242;
+const P_REAL_PART: i64 = 243;
+const P_IMAG_PART: i64 = 244;
+const P_MAGNITUDE: i64 = 245;
+const P_ANGLE: i64 = 246;
+const P_FLOOR_DIV: i64 = 247;
+const P_TRUNC_DIV: i64 = 248;
+// 6.12 Environments & eval
+const P_EVAL: i64 = 249;
+const P_ENVIRONMENT: i64 = 250;
 
 const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("+", P_ADD),
@@ -560,6 +585,28 @@ const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("__raised?", P_IS_RAISED),
     ("__take-raised", P_TAKE_RAISED),
     ("__raise-raw", P_RAISE_RAW),
+    ("complex?", P_COMPLEX_P),
+    ("rational?", P_RATIONAL_P),
+    ("exact-integer?", P_EXACT_INT_P),
+    ("finite?", P_FINITE_P),
+    ("infinite?", P_INFINITE_P),
+    ("nan?", P_NAN_P),
+    ("numerator", P_NUMERATOR),
+    ("denominator", P_DENOMINATOR),
+    ("rationalize", P_RATIONALIZE),
+    ("exact-integer-sqrt", P_EXACT_ISQRT),
+    ("make-rectangular", P_MAKE_RECT),
+    ("make-polar", P_MAKE_POLAR),
+    ("real-part", P_REAL_PART),
+    ("imag-part", P_IMAG_PART),
+    ("magnitude", P_MAGNITUDE),
+    ("angle", P_ANGLE),
+    ("floor/", P_FLOOR_DIV),
+    ("truncate/", P_TRUNC_DIV),
+    ("__eval-compiled", P_EVAL),
+    ("environment", P_ENVIRONMENT),
+    ("null-environment", P_ENVIRONMENT),
+    ("scheme-report-environment", P_ENVIRONMENT),
 ];
 
 /// Mutable heap, lexical environment arena, and output stream for a Scheme run.
@@ -607,6 +654,7 @@ impl<W> SchemeHostState<W> {
                     is_stdout: true,
                 },
             },
+            SchemeVal::Raised,
         ];
         Self {
             writer,
@@ -693,14 +741,8 @@ impl<W> SchemeHostState<W> {
             Some(SchemeVal::Raised) => "#<raised>".into(),
             Some(SchemeVal::Void) => "#<void>".into(),
             Some(SchemeVal::Int(n)) => n.to_string(),
-            Some(SchemeVal::Float(f)) => {
-                let s = format!("{f}");
-                if s.contains('.') || s.contains('e') || s.contains('E') {
-                    s
-                } else {
-                    format!("{s}.0")
-                }
-            }
+            Some(SchemeVal::Float(f)) => format_f64_r7rs(*f),
+            Some(SchemeVal::Num(n)) => format!("{n}"),
             Some(SchemeVal::Str(s)) => {
                 if quoted {
                     format!("{s:?}")
@@ -930,6 +972,7 @@ impl<W> SchemeHostState<W> {
             ReadDatum::Char(c) => Ok(self.alloc(SchemeVal::Char(*c))),
             ReadDatum::Int(n) => Ok(self.alloc(SchemeVal::Int(*n))),
             ReadDatum::Float(f) => Ok(self.alloc(SchemeVal::Float(*f))),
+            ReadDatum::Num(n) => Ok(self.alloc_num(n.clone())),
             ReadDatum::Str(s) => Ok(self.alloc(SchemeVal::Str(s.clone()))),
             ReadDatum::Symbol(s) => Ok(self.intern(s)),
             ReadDatum::Bytevector(b) => Ok(self.alloc(SchemeVal::Bytevector(b.clone()))),
@@ -1002,6 +1045,39 @@ impl<W> SchemeHostState<W> {
         self.raise_value(obj)
     }
 
+    fn alloc_num(&mut self, n: SchemeNum) -> i64 {
+        match n {
+            SchemeNum::Real(Real::Exact(ref r)) if r.is_int() => {
+                if let Some(i) = r.num.to_i64() {
+                    return self.alloc(SchemeVal::Int(i));
+                }
+                self.alloc(SchemeVal::Num(n))
+            }
+            SchemeNum::Real(Real::Inexact(f)) => self.alloc(SchemeVal::Float(f)),
+            other => self.alloc(SchemeVal::Num(other)),
+        }
+    }
+
+    fn try_scheme_num(&self, h: i64) -> Option<SchemeNum> {
+        match self.heap.get(h as usize)? {
+            SchemeVal::Int(i) => Some(SchemeNum::from_i64(*i)),
+            SchemeVal::Float(f) => Some(SchemeNum::from_f64(*f)),
+            SchemeVal::Num(n) => Some(n.clone()),
+            _ => None,
+        }
+    }
+
+    fn as_scheme_num(&self, h: i64) -> Result<SchemeNum, HostError> {
+        self.try_scheme_num(h).ok_or(HostError::Failed)
+    }
+
+    fn as_real_num(&self, h: i64) -> Result<Real, HostError> {
+        match self.as_scheme_num(h)? {
+            SchemeNum::Real(r) => Ok(r),
+            SchemeNum::Complex(_, _) => Err(HostError::Failed),
+        }
+    }
+
     fn unpack_list(&self, mut list: i64) -> Result<Vec<i64>, HostError> {
         let mut out = Vec::new();
         loop {
@@ -1024,14 +1100,6 @@ impl<W> SchemeHostState<W> {
         acc
     }
 
-    fn as_num(&self, h: i64) -> Result<Num, HostError> {
-        match self.get(h)? {
-            SchemeVal::Int(n) => Ok(Num::Int(*n)),
-            SchemeVal::Float(f) => Ok(Num::Float(*f)),
-            _ => Err(HostError::Failed),
-        }
-    }
-
     fn as_int(&self, h: i64) -> Result<i64, HostError> {
         match self.get(h)? {
             SchemeVal::Int(n) => Ok(*n),
@@ -1043,10 +1111,11 @@ impl<W> SchemeHostState<W> {
         if a == b {
             return true;
         }
+        if let (Some(na), Some(nb)) = (self.try_scheme_num(a), self.try_scheme_num(b)) {
+            return na.eqv(&nb);
+        }
         match (self.heap.get(a as usize), self.heap.get(b as usize)) {
-            (Some(SchemeVal::Int(x)), Some(SchemeVal::Int(y))) => x == y,
             (Some(SchemeVal::Char(x)), Some(SchemeVal::Char(y))) => x == y,
-            (Some(SchemeVal::Float(x)), Some(SchemeVal::Float(y))) => x == y,
             _ => false,
         }
     }
@@ -1079,21 +1148,6 @@ impl<W> SchemeHostState<W> {
         match self.get(h)? {
             SchemeVal::Pair(_, d) => Ok(*d),
             _ => Err(HostError::Failed),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Num {
-    Int(i64),
-    Float(f64),
-}
-
-impl Num {
-    fn as_f64(self) -> f64 {
-        match self {
-            Num::Int(n) => n as f64,
-            Num::Float(f) => f,
         }
     }
 }
@@ -1139,6 +1193,20 @@ fn format_r7rs_symbol(sym: &str) -> String {
 
 fn bval(b: bool) -> i64 {
     if b { VAL_TRUE } else { VAL_FALSE }
+}
+
+fn h_num_lit<W>(
+    s: &mut SchemeHostState<W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let [ValueRef::Str(raw)] = args else {
+        unreachable!("verified HostSig");
+    };
+    let num = parse_number(raw, 10).ok_or(HostError::Failed)?;
+    rets[0] = Value::I64(s.alloc_num(num));
+    Ok(0)
 }
 
 fn h_char<W>(
@@ -1475,200 +1543,124 @@ fn h_prim_apply<W: Write>(
     }
     let out = match *pid {
         P_ADD => {
-            let mut is_float = false;
-            let mut isum = 0i64;
-            let mut fsum = 0.0f64;
-            for a in argv {
-                match s.as_num(a)? {
-                    Num::Int(n) => {
-                        if is_float {
-                            fsum += n as f64;
-                        } else {
-                            isum = isum.wrapping_add(n);
-                        }
-                    }
-                    Num::Float(f) => {
-                        if !is_float {
-                            is_float = true;
-                            fsum = isum as f64;
-                        }
-                        fsum += f;
-                    }
-                }
+            let mut acc = SchemeNum::from_i64(0);
+            for &a in &argv {
+                acc = acc.add(&s.as_scheme_num(a)?);
             }
-            if is_float {
-                s.alloc(SchemeVal::Float(fsum))
-            } else {
-                s.alloc(SchemeVal::Int(isum))
-            }
+            s.alloc_num(acc)
         }
         P_SUB => {
-            let (&first, rest) = argv.split_first().ok_or(HostError::Failed)?;
-            let n0 = s.as_num(first)?;
-            if rest.is_empty() {
-                match n0 {
-                    Num::Int(n) => s.alloc(SchemeVal::Int(n.wrapping_neg())),
-                    Num::Float(f) => s.alloc(SchemeVal::Float(-f)),
-                }
-            } else {
-                let mut is_float = matches!(n0, Num::Float(_));
-                let mut iacc = match n0 {
-                    Num::Int(n) => n,
-                    Num::Float(_) => 0,
-                };
-                let mut facc = n0.as_f64();
-                for &a in rest {
-                    match s.as_num(a)? {
-                        Num::Int(n) => {
-                            if is_float {
-                                facc -= n as f64;
-                            } else {
-                                iacc = iacc.wrapping_sub(n);
-                            }
-                        }
-                        Num::Float(f) => {
-                            if !is_float {
-                                is_float = true;
-                                facc = iacc as f64;
-                            }
-                            facc -= f;
-                        }
-                    }
-                }
-                if is_float {
-                    s.alloc(SchemeVal::Float(facc))
-                } else {
-                    s.alloc(SchemeVal::Int(iacc))
-                }
+            if argv.is_empty() {
+                return Err(HostError::Failed);
             }
+            let first = s.as_scheme_num(argv[0])?;
+            let res = if argv.len() == 1 {
+                first.negate()
+            } else {
+                let mut acc = first;
+                for &a in &argv[1..] {
+                    acc = acc.sub(&s.as_scheme_num(a)?);
+                }
+                acc
+            };
+            s.alloc_num(res)
         }
         P_MUL => {
-            let mut is_float = false;
-            let mut iprod = 1i64;
-            let mut fprod = 1.0f64;
-            for a in argv {
-                match s.as_num(a)? {
-                    Num::Int(n) => {
-                        if is_float {
-                            fprod *= n as f64;
-                        } else {
-                            iprod = iprod.wrapping_mul(n);
-                        }
-                    }
-                    Num::Float(f) => {
-                        if !is_float {
-                            is_float = true;
-                            fprod = iprod as f64;
-                        }
-                        fprod *= f;
-                    }
-                }
+            let mut acc = SchemeNum::from_i64(1);
+            for &a in &argv {
+                acc = acc.mul(&s.as_scheme_num(a)?);
             }
-            if is_float {
-                s.alloc(SchemeVal::Float(fprod))
-            } else {
-                s.alloc(SchemeVal::Int(iprod))
-            }
+            s.alloc_num(acc)
         }
         P_DIV => {
-            let (&first, rest) = argv.split_first().ok_or(HostError::Failed)?;
-            let n0 = s.as_num(first)?;
-            if rest.is_empty() {
-                let d = n0.as_f64();
-                if d == 0.0 {
-                    return Err(HostError::Failed);
+            if argv.is_empty() {
+                return Err(HostError::Failed);
+            }
+            let first = s.as_scheme_num(argv[0])?;
+            let res = if argv.len() == 1 {
+                SchemeNum::from_i64(1)
+                    .div(&first)
+                    .ok_or(HostError::Failed)?
+            } else {
+                let mut acc = first;
+                for &a in &argv[1..] {
+                    let d = s.as_scheme_num(a)?;
+                    acc = acc.div(&d).ok_or(HostError::Failed)?;
                 }
-                s.alloc(SchemeVal::Float(1.0 / d))
-            } else if let Num::Int(mut iacc) = n0
-                && rest.iter().all(|&a| matches!(s.as_num(a), Ok(Num::Int(_))))
-            {
-                let mut exact = true;
-                let mut facc = iacc as f64;
-                for &a in rest {
-                    let d = s.as_int(a)?;
-                    if d == 0 {
-                        return Err(HostError::Failed);
-                    }
-                    if exact && iacc % d == 0 {
-                        iacc /= d;
-                        facc = iacc as f64;
+                acc
+            };
+            s.alloc_num(res)
+        }
+        P_QUOTIENT | P_REMAINDER | P_MODULO => {
+            let [a, b] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let ra = s.as_real_num(*a)?;
+            let rb = s.as_real_num(*b)?;
+            if !ra.is_integer() || !rb.is_integer() || rb.is_zero() {
+                return Err(HostError::Failed);
+            }
+            let inexact = ra.is_inexact() || rb.is_inexact();
+            let ia = ra.to_exact().ok_or(HostError::Failed)?.num;
+            let ib = rb.to_exact().ok_or(HostError::Failed)?.num;
+            let (q, r) = ia.div_rem(&ib).ok_or(HostError::Failed)?;
+            let ans = match *pid {
+                P_QUOTIENT => q,
+                P_REMAINDER => r,
+                P_MODULO => {
+                    if !r.is_zero() && (r.is_neg() != ib.is_neg()) {
+                        r.add(&ib)
                     } else {
-                        exact = false;
-                        facc /= d as f64;
+                        r
                     }
                 }
-                if exact {
-                    s.alloc(SchemeVal::Int(iacc))
-                } else {
-                    s.alloc(SchemeVal::Float(facc))
-                }
+                _ => unreachable!(),
+            };
+            if inexact {
+                s.alloc(SchemeVal::Float(ans.to_f64()))
             } else {
-                let mut facc = n0.as_f64();
-                for &a in rest {
-                    let d = s.as_num(a)?.as_f64();
-                    if d == 0.0 {
-                        return Err(HostError::Failed);
-                    }
-                    facc /= d;
-                }
-                s.alloc(SchemeVal::Float(facc))
+                s.alloc_num(SchemeNum::from_rat(BigRat::from_int(ans)))
             }
         }
-        P_QUOTIENT => {
-            let [a, b] = argv.as_slice() else {
-                return Err(HostError::Failed);
-            };
-            let (x, y) = (s.as_int(*a)?, s.as_int(*b)?);
-            if y == 0 {
-                return Err(HostError::Failed);
-            }
-            s.alloc(SchemeVal::Int(x.wrapping_div(y)))
-        }
-        P_REMAINDER => {
-            let [a, b] = argv.as_slice() else {
-                return Err(HostError::Failed);
-            };
-            let (x, y) = (s.as_int(*a)?, s.as_int(*b)?);
-            if y == 0 {
-                return Err(HostError::Failed);
-            }
-            s.alloc(SchemeVal::Int(x.wrapping_rem(y)))
-        }
-        P_MODULO => {
-            let [a, b] = argv.as_slice() else {
-                return Err(HostError::Failed);
-            };
-            let (x, y) = (s.as_int(*a)?, s.as_int(*b)?);
-            if y == 0 {
-                return Err(HostError::Failed);
-            }
-            let r = x.wrapping_rem(y);
-            let m = if r != 0 && (r < 0) != (y < 0) {
-                r + y
-            } else {
-                r
-            };
-            s.alloc(SchemeVal::Int(m))
-        }
-        P_NUM_EQ | P_LT | P_GT | P_LE | P_GE => {
+        P_NUM_EQ => {
             if argv.len() < 2 {
                 return Err(HostError::Failed);
             }
+            let mut prev = s.as_scheme_num(argv[0])?;
             let mut ok = true;
-            for w in argv.windows(2) {
-                let (x, y) = (s.as_num(w[0])?.as_f64(), s.as_num(w[1])?.as_f64());
-                let step = match *pid {
-                    P_NUM_EQ => x == y,
-                    P_LT => x < y,
-                    P_GT => x > y,
-                    P_LE => x <= y,
-                    P_GE => x >= y,
-                    _ => unreachable!(),
+            for &a in &argv[1..] {
+                let cur = s.as_scheme_num(a)?;
+                if !prev.num_eq(&cur) {
+                    ok = false;
+                    break;
+                }
+                prev = cur;
+            }
+            bval(ok)
+        }
+        P_LT | P_GT | P_LE | P_GE => {
+            if argv.len() < 2 {
+                return Err(HostError::Failed);
+            }
+            let mut prev = s.as_real_num(argv[0])?;
+            let mut ok = true;
+            for &a in &argv[1..] {
+                let cur = s.as_real_num(a)?;
+                let step = match prev.cmp_real(&cur) {
+                    None => false,
+                    Some(ord) => match *pid {
+                        P_LT => ord == Ordering::Less,
+                        P_GT => ord == Ordering::Greater,
+                        P_LE => ord != Ordering::Greater,
+                        P_GE => ord != Ordering::Less,
+                        _ => unreachable!(),
+                    },
                 };
                 if !step {
                     ok = false;
                     break;
                 }
+                prev = cur;
             }
             bval(ok)
         }
@@ -1676,58 +1668,66 @@ fn h_prim_apply<W: Write>(
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(s.as_num(*a)?.as_f64() == 0.0)
+            bval(s.as_scheme_num(*a)?.is_zero())
         }
-        P_POS => {
+        P_POS | P_NEG => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(s.as_num(*a)?.as_f64() > 0.0)
+            let r = s.as_real_num(*a)?;
+            let ord = r.cmp_real(&Real::zero_exact());
+            bval(match *pid {
+                P_POS => ord == Some(Ordering::Greater),
+                P_NEG => ord == Some(Ordering::Less),
+                _ => unreachable!(),
+            })
         }
-        P_NEG => {
+        P_EVEN | P_ODD => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(s.as_num(*a)?.as_f64() < 0.0)
-        }
-        P_EVEN => {
-            let [a] = argv.as_slice() else {
+            let r = s.as_real_num(*a)?;
+            if !r.is_integer() {
                 return Err(HostError::Failed);
-            };
-            bval(s.as_int(*a)? % 2 == 0)
-        }
-        P_ODD => {
-            let [a] = argv.as_slice() else {
-                return Err(HostError::Failed);
-            };
-            bval(s.as_int(*a)? % 2 != 0)
+            }
+            let even = r.to_exact().ok_or(HostError::Failed)?.num.is_even();
+            bval(if *pid == P_EVEN { even } else { !even })
         }
         P_ABS => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            match s.as_num(*a)? {
-                Num::Int(n) => s.alloc(SchemeVal::Int(n.wrapping_abs())),
-                Num::Float(f) => s.alloc(SchemeVal::Float(f.abs())),
-            }
+            let r = s.as_real_num(*a)?;
+            s.alloc_num(SchemeNum::Real(r.abs()))
         }
         P_MIN | P_MAX => {
-            let (&first, rest) = argv.split_first().ok_or(HostError::Failed)?;
-            let mut best = first;
-            let mut best_v = s.as_num(first)?.as_f64();
-            for &a in rest {
-                let v = s.as_num(a)?.as_f64();
-                let take = if *pid == P_MIN {
-                    v < best_v
-                } else {
-                    v > best_v
+            if argv.is_empty() {
+                return Err(HostError::Failed);
+            }
+            let mut best = s.as_real_num(argv[0])?;
+            let mut any_inexact = best.is_inexact();
+            for &a in &argv[1..] {
+                let cur = s.as_real_num(a)?;
+                if cur.is_inexact() {
+                    any_inexact = true;
+                }
+                if best.is_nan() || cur.is_nan() {
+                    best = Real::Inexact(f64::NAN);
+                    continue;
+                }
+                let take = match cur.cmp_real(&best) {
+                    Some(Ordering::Less) => *pid == P_MIN,
+                    Some(Ordering::Greater) => *pid == P_MAX,
+                    _ => false,
                 };
                 if take {
-                    best = a;
-                    best_v = v;
+                    best = cur;
                 }
             }
-            best
+            if any_inexact {
+                best = best.to_inexact();
+            }
+            s.alloc_num(SchemeNum::Real(best))
         }
         P_NOT => {
             let [a] = argv.as_slice() else {
@@ -1787,20 +1787,53 @@ fn h_prim_apply<W: Write>(
             }
             bval(is_list)
         }
-        P_NUM_P | P_REAL_P => {
+        P_NUM_P | P_COMPLEX_P => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(matches!(
-                s.get(*a)?,
-                SchemeVal::Int(_) | SchemeVal::Float(_)
-            ))
+            bval(s.try_scheme_num(*a).is_some())
+        }
+        P_REAL_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(s.try_scheme_num(*a).is_some_and(|n| n.is_real()))
+        }
+        P_RATIONAL_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(s.try_scheme_num(*a).is_some_and(|n| n.is_rational()))
         }
         P_INT_P => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(matches!(s.get(*a)?, SchemeVal::Int(_)))
+            bval(s.try_scheme_num(*a).is_some_and(|n| n.is_integer()))
+        }
+        P_EXACT_INT_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(s.try_scheme_num(*a).is_some_and(|n| n.is_exact_integer()))
+        }
+        P_FINITE_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(s.as_scheme_num(*a)?.is_finite())
+        }
+        P_INFINITE_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(s.as_scheme_num(*a)?.is_infinite())
+        }
+        P_NAN_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(s.as_scheme_num(*a)?.is_nan())
         }
         P_STR_P => {
             let [a] = argv.as_slice() else {
@@ -2110,35 +2143,29 @@ fn h_prim_apply<W: Write>(
                 return Err(HostError::Failed);
             }
             let radix = if argv.len() == 2 {
-                s.as_int(argv[1])?
+                let r = s.as_int(argv[1])?;
+                if !matches!(r, 2 | 8 | 10 | 16) {
+                    return Err(HostError::Failed);
+                }
+                r as u32
             } else {
                 10
             };
-            let txt = match (s.as_num(argv[0])?, radix) {
-                (Num::Int(n), 2) => {
-                    if n < 0 {
-                        format!("-{:b}", n.unsigned_abs())
-                    } else {
-                        format!("{n:b}")
+            let n = s.as_scheme_num(argv[0])?;
+            let txt = if radix == 10 {
+                format!("{n}")
+            } else {
+                match n {
+                    SchemeNum::Real(Real::Exact(rat)) if rat.is_int() => {
+                        rat.num.to_str_radix(radix)
                     }
+                    SchemeNum::Real(Real::Exact(rat)) => format!(
+                        "{}/{}",
+                        rat.num.to_str_radix(radix),
+                        rat.den.to_str_radix(radix)
+                    ),
+                    _ => return Err(HostError::Failed),
                 }
-                (Num::Int(n), 8) => {
-                    if n < 0 {
-                        format!("-{:o}", n.unsigned_abs())
-                    } else {
-                        format!("{n:o}")
-                    }
-                }
-                (Num::Int(n), 10) => n.to_string(),
-                (Num::Int(n), 16) => {
-                    if n < 0 {
-                        format!("-{:x}", n.unsigned_abs())
-                    } else {
-                        format!("{n:x}")
-                    }
-                }
-                (Num::Float(_), 10) => s.format_val(argv[0], false),
-                _ => return Err(HostError::Failed),
             };
             s.alloc(SchemeVal::Str(txt))
         }
@@ -2158,13 +2185,8 @@ fn h_prim_apply<W: Write>(
             let SchemeVal::Str(txt) = s.get(argv[0])? else {
                 return Err(HostError::Failed);
             };
-            let t = txt.trim();
-            if let Ok(n) = i64::from_str_radix(t, radix) {
-                s.alloc(SchemeVal::Int(n))
-            } else if radix == 10
-                && let Ok(f) = t.parse::<f64>()
-            {
-                s.alloc(SchemeVal::Float(f))
+            if let Some(num) = parse_number(txt, radix) {
+                s.alloc_num(num)
             } else {
                 VAL_FALSE
             }
@@ -2400,44 +2422,52 @@ fn h_prim_apply<W: Write>(
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(matches!(s.get(*a)?, SchemeVal::Int(_)))
+            bval(s.as_scheme_num(*a)?.is_exact())
         }
         P_INEXACT_P => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            bval(matches!(s.get(*a)?, SchemeVal::Float(_)))
+            bval(s.as_scheme_num(*a)?.is_inexact())
         }
         P_EXACT => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            match s.as_num(*a)? {
-                Num::Int(n) => s.alloc(SchemeVal::Int(n)),
-                Num::Float(f) => s.alloc(SchemeVal::Int(f.round() as i64)),
-            }
+            let exact = s.as_scheme_num(*a)?.to_exact().ok_or(HostError::Failed)?;
+            s.alloc_num(exact)
         }
         P_INEXACT => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            s.alloc(SchemeVal::Float(s.as_num(*a)?.as_f64()))
+            let inexact = s.as_scheme_num(*a)?.to_inexact();
+            s.alloc_num(inexact)
         }
         P_FLOOR | P_CEILING | P_TRUNCATE | P_ROUND => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            match s.as_num(*a)? {
-                Num::Int(n) => s.alloc(SchemeVal::Int(n)),
-                Num::Float(f) => {
-                    let v = match *pid {
+            match s.as_real_num(*a)? {
+                Real::Exact(rat) => {
+                    let n = match *pid {
+                        P_FLOOR => rat.floor(),
+                        P_CEILING => rat.ceiling(),
+                        P_TRUNCATE => rat.truncate(),
+                        P_ROUND => rat.round(),
+                        _ => unreachable!(),
+                    };
+                    s.alloc_num(SchemeNum::from_rat(BigRat::from_int(n)))
+                }
+                Real::Inexact(f) => {
+                    let r = match *pid {
                         P_FLOOR => f.floor(),
                         P_CEILING => f.ceil(),
                         P_TRUNCATE => f.trunc(),
                         P_ROUND => f.round_ties_even(),
                         _ => unreachable!(),
                     };
-                    s.alloc(SchemeVal::Float(v))
+                    s.alloc(SchemeVal::Float(r))
                 }
             }
         }
@@ -2445,68 +2475,70 @@ fn h_prim_apply<W: Write>(
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            match s.as_num(*a)? {
-                Num::Int(n) if n >= 0 => {
-                    let r = (n as f64).sqrt();
-                    let ri = r as i64;
-                    if ri * ri == n {
-                        s.alloc(SchemeVal::Int(ri))
-                    } else {
-                        s.alloc(SchemeVal::Float(r))
-                    }
-                }
-                other => s.alloc(SchemeVal::Float(other.as_f64().sqrt())),
-            }
+            let res = s.as_scheme_num(*a)?.sqrt();
+            s.alloc_num(res)
         }
         P_EXPT => {
             let [a, b] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            match (s.as_num(*a)?, s.as_num(*b)?) {
-                (Num::Int(base), Num::Int(exp)) if exp >= 0 => {
-                    s.alloc(SchemeVal::Int(base.wrapping_pow(exp as u32)))
-                }
-                (x, y) => s.alloc(SchemeVal::Float(x.as_f64().powf(y.as_f64()))),
+            let na = s.as_scheme_num(*a)?;
+            let nb = s.as_scheme_num(*b)?;
+            if let (SchemeNum::Real(Real::Exact(ra)), SchemeNum::Real(Real::Exact(rb))) = (&na, &nb)
+                && rb.is_int()
+            {
+                let res = ra.pow_int(&rb.num).ok_or(HostError::Failed)?;
+                s.alloc_num(SchemeNum::from_rat(res))
+            } else {
+                let fa = na.as_real().ok_or(HostError::Failed)?.to_f64();
+                let fb = nb.as_real().ok_or(HostError::Failed)?.to_f64();
+                s.alloc(SchemeVal::Float(fa.powf(fb)))
             }
         }
         P_GCD => {
-            fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
-                a = a.abs();
-                b = b.abs();
-                while b != 0 {
-                    let t = a % b;
-                    a = b;
-                    b = t;
+            let mut acc = BigInt::zero();
+            let mut any_inexact = false;
+            for &a in &argv {
+                let r = s.as_real_num(a)?;
+                if !r.is_integer() {
+                    return Err(HostError::Failed);
                 }
-                a
+                if r.is_inexact() {
+                    any_inexact = true;
+                }
+                let n = r.to_exact().ok_or(HostError::Failed)?.num;
+                acc = acc.gcd(&n);
             }
-            let mut acc = 0i64;
-            for a in argv {
-                acc = gcd_i64(acc, s.as_int(a)?);
+            if any_inexact {
+                s.alloc(SchemeVal::Float(acc.to_f64()))
+            } else {
+                s.alloc_num(SchemeNum::from_rat(BigRat::from_int(acc)))
             }
-            s.alloc(SchemeVal::Int(acc))
         }
         P_LCM => {
-            fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
-                a = a.abs();
-                b = b.abs();
-                while b != 0 {
-                    let t = a % b;
-                    a = b;
-                    b = t;
+            let mut acc = BigInt::one();
+            let mut any_inexact = false;
+            for &a in &argv {
+                let r = s.as_real_num(a)?;
+                if !r.is_integer() {
+                    return Err(HostError::Failed);
                 }
-                a
-            }
-            let mut acc = 1i64;
-            for a in argv {
-                let v = s.as_int(a)?.abs();
-                if acc == 0 || v == 0 {
-                    acc = 0;
+                if r.is_inexact() {
+                    any_inexact = true;
+                }
+                let n = r.to_exact().ok_or(HostError::Failed)?.num.abs();
+                if n.is_zero() || acc.is_zero() {
+                    acc = BigInt::zero();
                 } else {
-                    acc = (acc / gcd_i64(acc, v)).wrapping_mul(v);
+                    let g = acc.gcd(&n);
+                    acc = acc.div_rem(&g).expect("g > 0").0.mul(&n);
                 }
             }
-            s.alloc(SchemeVal::Int(acc))
+            if any_inexact {
+                s.alloc(SchemeVal::Float(acc.to_f64()))
+            } else {
+                s.alloc_num(SchemeNum::from_rat(BigRat::from_int(acc)))
+            }
         }
         P_VEC_COPY => {
             if argv.is_empty() || argv.len() > 3 {
@@ -3256,16 +3288,14 @@ fn h_prim_apply<W: Write>(
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            match s.as_num(*a)? {
-                Num::Int(n) => s.alloc(SchemeVal::Int(n.wrapping_mul(n))),
-                Num::Float(f) => s.alloc(SchemeVal::Float(f * f)),
-            }
+            let n = s.as_scheme_num(*a)?;
+            s.alloc_num(n.mul(&n))
         }
         P_EXP | P_SIN | P_COS | P_TAN | P_ASIN | P_ACOS => {
             let [a] = argv.as_slice() else {
                 return Err(HostError::Failed);
             };
-            let x = s.as_num(*a)?.as_f64();
+            let x = s.as_real_num(*a)?.to_f64();
             let r = match *pid {
                 P_EXP => x.exp(),
                 P_SIN => x.sin(),
@@ -3281,9 +3311,9 @@ fn h_prim_apply<W: Write>(
             if argv.is_empty() || argv.len() > 2 {
                 return Err(HostError::Failed);
             }
-            let x = s.as_num(argv[0])?.as_f64();
+            let x = s.as_real_num(argv[0])?.to_f64();
             let r = if argv.len() == 2 {
-                x.log(s.as_num(argv[1])?.as_f64())
+                x.log(s.as_real_num(argv[1])?.to_f64())
             } else {
                 x.ln()
             };
@@ -3294,11 +3324,11 @@ fn h_prim_apply<W: Write>(
                 return Err(HostError::Failed);
             }
             let r = if argv.len() == 2 {
-                s.as_num(argv[0])?
-                    .as_f64()
-                    .atan2(s.as_num(argv[1])?.as_f64())
+                s.as_real_num(argv[0])?
+                    .to_f64()
+                    .atan2(s.as_real_num(argv[1])?.to_f64())
             } else {
-                s.as_num(argv[0])?.as_f64().atan()
+                s.as_real_num(argv[0])?.to_f64().atan()
             };
             s.alloc(SchemeVal::Float(r))
         }
@@ -4118,6 +4148,159 @@ fn h_prim_apply<W: Write>(
                 }
             ))
         }
+        // ---- 6.2 Rational, Complex, and Division Extras ----
+        P_NUMERATOR => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match s.as_real_num(*a)? {
+                Real::Exact(rat) => s.alloc_num(SchemeNum::from_rat(BigRat::from_int(rat.num))),
+                Real::Inexact(f) => {
+                    let rat = BigRat::from_f64_exact(f).ok_or(HostError::Failed)?;
+                    s.alloc(SchemeVal::Float(rat.num.to_f64()))
+                }
+            }
+        }
+        P_DENOMINATOR => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match s.as_real_num(*a)? {
+                Real::Exact(rat) => s.alloc_num(SchemeNum::from_rat(BigRat::from_int(rat.den))),
+                Real::Inexact(f) => {
+                    let rat = BigRat::from_f64_exact(f).ok_or(HostError::Failed)?;
+                    s.alloc(SchemeVal::Float(rat.den.to_f64()))
+                }
+            }
+        }
+        P_RATIONALIZE => {
+            let [x_h, d_h] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let rx = s.as_real_num(*x_h)?;
+            let rd = s.as_real_num(*d_h)?;
+            let inexact = rx.is_inexact() || rd.is_inexact();
+            let ex = rx.to_exact().ok_or(HostError::Failed)?;
+            let ed = rd.to_exact().ok_or(HostError::Failed)?;
+            let res = ex.rationalize(&ed);
+            if inexact {
+                s.alloc(SchemeVal::Float(res.to_f64()))
+            } else {
+                s.alloc_num(SchemeNum::from_rat(res))
+            }
+        }
+        P_EXACT_ISQRT => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeNum::Real(Real::Exact(rat)) = s.as_scheme_num(*a)? else {
+                return Err(HostError::Failed);
+            };
+            if !rat.is_int() {
+                return Err(HostError::Failed);
+            }
+            let (root, rem) = rat.num.isqrt().ok_or(HostError::Failed)?;
+            let h1 = s.alloc_num(SchemeNum::from_rat(BigRat::from_int(root)));
+            let h2 = s.alloc_num(SchemeNum::from_rat(BigRat::from_int(rem)));
+            s.alloc(SchemeVal::Values(vec![h1, h2]))
+        }
+        P_MAKE_RECT => {
+            let [re_h, im_h] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let re = s.as_real_num(*re_h)?;
+            let im = s.as_real_num(*im_h)?;
+            let (re, im) = if re.is_inexact() && !im.is_exact_zero() && im.is_exact() {
+                (re, im.to_inexact())
+            } else if im.is_inexact() && re.is_exact() {
+                (re.to_inexact(), im)
+            } else {
+                (re, im)
+            };
+            s.alloc_num(SchemeNum::make_rectangular(re, im))
+        }
+        P_MAKE_POLAR => {
+            let [r_h, th_h] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let r = s.as_real_num(*r_h)?.to_f64();
+            let th = s.as_real_num(*th_h)?.to_f64();
+            s.alloc_num(SchemeNum::Complex(
+                Real::Inexact(r * th.cos()),
+                Real::Inexact(r * th.sin()),
+            ))
+        }
+        P_REAL_PART => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let re = s.as_scheme_num(*a)?.real_part();
+            s.alloc_num(SchemeNum::Real(re))
+        }
+        P_IMAG_PART => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let im = s.as_scheme_num(*a)?.imag_part();
+            s.alloc_num(SchemeNum::Real(im))
+        }
+        P_MAGNITUDE => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let mag = s.as_scheme_num(*a)?.magnitude();
+            s.alloc_num(SchemeNum::Real(mag))
+        }
+        P_ANGLE => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let ang = s.as_scheme_num(*a)?.angle();
+            s.alloc_num(SchemeNum::Real(ang))
+        }
+        P_FLOOR_DIV | P_TRUNC_DIV => {
+            let [a, b] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let ra = s.as_real_num(*a)?;
+            let rb = s.as_real_num(*b)?;
+            if !ra.is_integer() || !rb.is_integer() || rb.is_zero() {
+                return Err(HostError::Failed);
+            }
+            let inexact = ra.is_inexact() || rb.is_inexact();
+            let ia = ra.to_exact().ok_or(HostError::Failed)?.num;
+            let ib = rb.to_exact().ok_or(HostError::Failed)?.num;
+            let (mut q, mut r) = ia.div_rem(&ib).ok_or(HostError::Failed)?;
+            if *pid == P_FLOOR_DIV && !r.is_zero() && (r.is_neg() != ib.is_neg()) {
+                q = q.sub(&BigInt::one());
+                r = r.add(&ib);
+            }
+            let (hq, hr) = if inexact {
+                (
+                    s.alloc(SchemeVal::Float(q.to_f64())),
+                    s.alloc(SchemeVal::Float(r.to_f64())),
+                )
+            } else {
+                (
+                    s.alloc_num(SchemeNum::from_rat(BigRat::from_int(q))),
+                    s.alloc_num(SchemeNum::from_rat(BigRat::from_int(r))),
+                )
+            };
+            s.alloc(SchemeVal::Values(vec![hq, hr]))
+        }
+        // ---- 6.12 Environments & Eval ----
+        P_ENVIRONMENT => VAL_TRUE,
+        P_EVAL => {
+            if argv.is_empty() || argv.len() > 2 {
+                return Err(HostError::Failed);
+            }
+            let expr_src = s.format_write(argv[0], false);
+            let (_, val_str) = run_source_captured(&expr_src).map_err(|_| HostError::Failed)?;
+            let mut rdr = crate::reader::R7rsReader::new(&val_str, 0, false);
+            let rd = rdr.read_datum().map_err(|_| HostError::Failed)?;
+            let mut labels = HashMap::new();
+            s.materialize_read_datum(&rd, &mut labels)?
+        }
         _ => unreachable!("compiler only emits known primitive IDs"),
     };
     rets[0] = Value::I64(out);
@@ -4171,6 +4354,15 @@ pub fn build_host_functions<W: Write + 'static>() -> HostFunctions<SchemeHostSta
         h_char,
     )
     .expect("char");
+    f.register(
+        SYM_NUM_LIT,
+        HostSig {
+            args: vec![ValueType::Str],
+            rets: vec![ValueType::I64],
+        },
+        h_num_lit,
+    )
+    .expect("num_lit");
     f.register(
         SYM_BYTEVEC_FROM_LIST,
         HostSig {

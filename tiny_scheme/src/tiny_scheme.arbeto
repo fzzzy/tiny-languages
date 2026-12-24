@@ -8,7 +8,7 @@ rule trivia raw = ws | comment | block-comment
 
 rule program = datum*
 
-rule datum = quote-datum #quote | quasiquote-datum #quasiquote | unquote-splicing-datum #unquote_splicing | unquote-datum #unquote | bytevector-datum #bytevector | vector-datum #vector | list-datum #list | char-lit #char | bool-lit #bool | string-lit #string | hex-lit #hex | float-lit #float | int-lit #int | pipe-symbol #pipe_symbol | symbol #symbol
+rule datum = quote-datum #quote | quasiquote-datum #quasiquote | unquote-splicing-datum #unquote_splicing | unquote-datum #unquote | bytevector-datum #bytevector | vector-datum #vector | list-datum #list | char-lit #char | bool-lit #bool | string-lit #string | sharp-num #sharp_num | float-lit #float | int-lit #int | pipe-symbol #pipe_symbol | symbol #symbol
 
 rule quote-datum = `'` inner:datum
 rule quasiquote-datum = [`] inner:datum
@@ -41,9 +41,9 @@ rule string-lit = string-lit-raw
 rule string-lit-raw raw = `"` string-part* `"`
 rule string-part raw = `\` (`\n` | [^\n]) | [^"\\]
 
-// Hexadecimal integer literals (`#x41`, `#xFF`)
-rule hex-lit = hex-lit-raw
-rule hex-lit-raw raw = `#` [xX] `-`? [0-9a-fA-F]+ ![^ \t\r\n()]
+// Prefixed R7RS numbers (`#x41`, `#e1e10`, `#i1/3`, `#b101`, `#o77`, `#d10`)
+rule sharp-num = sharp-num-raw
+rule sharp-num-raw raw = `#` [eEiIbBoOdDxX] [^ \t\r\n()'";,`]+
 
 // Numbers (floats before ints; both require delimiter boundary)
 rule float-lit = float-lit-raw

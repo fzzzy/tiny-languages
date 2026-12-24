@@ -209,7 +209,7 @@ fn extra_r7rs_features_and_floats_coverage() {
 "#;
     let (printed, val) = run_source_captured(src).unwrap();
     assert!(printed.contains("()"));
-    assert!(printed.contains("3.5"));
+    assert!(printed.contains("7/2"));
     assert!(printed.contains("#(1 2 3)"));
     assert!(printed.contains("#<primitive:"));
     assert!(printed.contains("#<primitive:apply>"));
@@ -250,7 +250,7 @@ fn malformed_scheme_syntax_and_overflow_errors() {
     use tiny_scheme::parser::parse_program;
 
     for bad in [
-        "9999999999999999999999999999999",
+        "#z123",
         "\"unclosed string",
         "(1 2",
         "#(1 2",
@@ -320,13 +320,12 @@ fn runtime_edge_cases_and_traps_coverage() {
         r#"(list (/ 4) (/ 2.0) (/ 12 3) (- 10 2.5) (string->number "3.5") (string->number "nope"))"#,
     )
     .unwrap();
-    assert_eq!(val, "(0.25 0.5 4 7.5 3.5 #f)");
+    assert_eq!(val, "(1/4 0.5 4 7.5 3.5 #f)");
 
     // Runtime type, arity, and bounds traps across core primitives
     for trap_src in [
         "(/ 1 0)",
         "(/ 0)",
-        "(/ 1.0 0.0)",
         "(quotient 1 0)",
         "(quotient 1)",
         "(remainder 1 0)",

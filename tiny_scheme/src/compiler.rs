@@ -49,6 +49,7 @@ pub const SYM_INT: &str = "s.int";
 pub const SYM_FLOAT: &str = "s.float";
 pub const SYM_STR: &str = "s.str";
 pub const SYM_CHAR: &str = "s.char";
+pub const SYM_NUM_LIT: &str = "s.num_lit";
 pub const SYM_BYTEVEC_FROM_LIST: &str = "s.bytevec_from_list";
 pub const SYM_CONS: &str = "s.cons";
 pub const SYM_APPEND2: &str = "s.append2";
@@ -109,6 +110,7 @@ struct HostImports {
     float: HostSigId,
     str_val: HostSigId,
     char_val: HostSigId,
+    num_lit: HostSigId,
     bytevec_from_list: HostSigId,
     cons: HostSigId,
     append2: HostSigId,
@@ -217,6 +219,7 @@ fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
         | DatumKind::Char(_)
         | DatumKind::Int(_)
         | DatumKind::Float(_)
+        | DatumKind::NumLit(_)
         | DatumKind::Str(_) => Ok(Expr::Const(datum.clone(), range)),
         DatumKind::Vector(_) | DatumKind::Bytevector(_) => Ok(Expr::Quote(datum.clone(), range)),
         DatumKind::Nil => Ok(Expr::Quote(datum.clone(), range)),
@@ -1827,6 +1830,20 @@ impl ModuleCompiler {
                 asm.host_call(Reg::EFFECT, self.imports.int, Reg::EFFECT, &[raw], &[out]);
                 out
             }
+            DatumKind::NumLit(raw_s) => {
+                let cid = self.const_str(raw_s);
+                let raw = asm.alloc_register(ValueType::Str);
+                let out = asm.alloc_register(ValueType::I64);
+                asm.const_pool(raw, cid);
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.num_lit,
+                    Reg::EFFECT,
+                    &[raw],
+                    &[out],
+                );
+                out
+            }
             DatumKind::Float(f) => {
                 let raw = asm.alloc_register(ValueType::F64);
                 let out = asm.alloc_register(ValueType::I64);
@@ -2515,6 +2532,13 @@ fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
                 rets: vec![ValueType::I64],
             },
         ),
+        num_lit: builder.host_sig_for(
+            SYM_NUM_LIT,
+            HostSig {
+                args: vec![ValueType::Str],
+                rets: vec![ValueType::I64],
+            },
+        ),
         bytevec_from_list: builder.host_sig_for(
             SYM_BYTEVEC_FROM_LIST,
             HostSig {
@@ -2726,6 +2750,44 @@ const R7RS_STDLIB: &str = r#"
         (h obj)
         (set! __exn-handlers saved)
         (__raise-raw obj))))
+
+(define (floor-quotient a b) (call-with-values (lambda () (floor/ a b)) (lambda (q r) q)))
+(define (floor-remainder a b) (call-with-values (lambda () (floor/ a b)) (lambda (q r) r)))
+(define (truncate-quotient a b) (call-with-values (lambda () (truncate/ a b)) (lambda (q r) q)))
+(define (truncate-remainder a b) (call-with-values (lambda () (truncate/ a b)) (lambda (q r) r)))
+
+(define (__eval-expr expr env)
+  (cond
+    ((symbol? expr)
+     (let ((slot (assq expr env)))
+       (if slot (cdr slot) (__eval-compiled expr))))
+    ((not (pair? expr)) expr)
+    ((eq? (car expr) 'quote) (cadr expr))
+    ((eq? (car expr) 'if)
+     (if (__eval-expr (cadr expr) env)
+         (__eval-expr (caddr expr) env)
+         (if (null? (cdddr expr)) #f (__eval-expr (cadddr expr) env))))
+    ((eq? (car expr) 'lambda)
+     (let ((params (cadr expr))
+           (body (cddr expr)))
+       (lambda args
+         (let ((new-env (let loop ((ps params) (as args) (e env))
+                          (cond ((null? ps) e)
+                                ((symbol? ps) (cons (cons ps as) e))
+                                (else (loop (cdr ps) (cdr as) (cons (cons (car ps) (car as)) e)))))))
+           (let bloop ((bs body))
+             (if (null? (cdr bs))
+                 (__eval-expr (car bs) new-env)
+                 (begin (__eval-expr (car bs) new-env) (bloop (cdr bs)))))))))
+    (else
+     (if (null? env)
+         (__eval-compiled expr)
+         (let ((fn (__eval-expr (car expr) env))
+               (args (map (lambda (a) (__eval-expr a env)) (cdr expr))))
+           (apply fn args))))))
+
+(define (eval expr . env)
+  (__eval-expr expr '()))
 "#;
 
 /// Compile top-level Scheme datums into verified `execution_tape` bytecode.

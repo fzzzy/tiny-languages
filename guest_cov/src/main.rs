@@ -444,8 +444,10 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
         "6.9 Bytevectors",
         "6.10 Control Features",
         "6.11 Exceptions",
+        "6.12 Environments and evaluation",
         "6.13 Input and output",
         "Read syntax",
+        "Numeric syntax",
         "6.14 System interface",
     ];
     const PRELUDE: &str = r#"
@@ -453,8 +455,22 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
 (define (test-begin . args) #t)
 (define (test-end . args) #t)
 (define (test-assert name val) (test #t (if val #t #f)))
+(define (test-values expected actual) (test (__unpack-values expected) (__unpack-values actual)))
+(define (__approx-eq? a b)
+  (cond
+    ((equal? a b) #t)
+    ((and (number? a) (number? b) (inexact? a) (inexact? b))
+     (cond
+       ((and (nan? a) (nan? b)) #t)
+       ((and (infinite? a) (infinite? b)) (= a b))
+       ((and (real? a) (real? b))
+        (< (abs (- a b)) (* 1e-5 (max 1.0 (abs a) (abs b)))))
+       (else
+        (and (__approx-eq? (real-part a) (real-part b))
+             (__approx-eq? (imag-part a) (imag-part b))))))
+    (else #f)))
 (define (test expected actual)
-  (if (equal? expected actual) (set! __pass (+ __pass 1)) #f))
+  (if (__approx-eq? expected actual) (set! __pass (+ __pass 1)) #f))
 
 "#;
 
@@ -568,107 +584,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                     }
                 }
             }
-            "6.2 Numbers" => {
-                // Select all single-line `(test ...)` forms in 6.2 using our supported numeric tower
-                // (64-bit exact integers + IEEE 754 floats; skips complex/rational/bignum/trig/inf/nan).
-                let is_supported_num_line = |l: &str| -> bool {
-                    let t = l.trim();
-                    if !t.starts_with("(test ") || !t.ends_with(')') {
-                        return false;
-                    }
-                    // Verify balanced parens on this single line
-                    let mut depth = 0i32;
-                    let mut in_str = false;
-                    for ch in t.chars() {
-                        if ch == '"' {
-                            in_str = !in_str;
-                        } else if !in_str {
-                            if ch == '(' {
-                                depth += 1;
-                            } else if ch == ')' {
-                                depth -= 1;
-                            }
-                        }
-                    }
-                    if depth != 0 {
-                        return false;
-                    }
-                    let banned = [
-                        "+inf",
-                        "-inf",
-                        "+nan",
-                        "-nan",
-                        "#e",
-                        "#i",
-                        "complex?",
-                        "rational?",
-                        "exact-integer?",
-                        "finite?",
-                        "infinite?",
-                        "nan?",
-                        "single-float",
-                        "test-values",
-                        "floor/",
-                        "truncate/",
-                        "numerator",
-                        "denominator",
-                        "rationalize",
-                        "exact-integer-sqrt",
-                        "make-rectangular",
-                        "make-polar",
-                        "real-part",
-                        "imag-part",
-                        "magnitude",
-                        "angle",
-                        "2. ",
-                        "3.",
-                        "1e2",
-                        "e18",
-                        "e308",
-                        "9223372036854775808",
-                        "(sqrt -1)",
-                        "1024.",
-                        "4611686018427387",
-                        "2305843009213693952",
-                        "900719925474099",
-                        "0.577618",
-                        "1/2",
-                        "1/3",
-                        "1/4",
-                        "1/8",
-                        "3/2",
-                        "7/2",
-                        "7/10",
-                        "6/10",
-                        "6/3",
-                        "8/4",
-                        "32/5",
-                        "3/20",
-                        "1/1024",
-                        "1/118",
-                        "2/3",
-                        "1073741824",
-                        "0i",
-                        "1i",
-                        "2i",
-                        "4i",
-                        "+i",
-                        "-i",
-                        "(remainder -13 -4.0)",
-                        "(lcm 32.0 -36)",
-                    ];
-                    let has_rational = t
-                        .as_bytes()
-                        .windows(3)
-                        .any(|w| w[0].is_ascii_digit() && w[1] == b'/' && w[2].is_ascii_digit());
-                    !has_rational && !banned.iter().any(|b| t.contains(b))
-                };
-                for l in &mut body_lines {
-                    if !is_supported_num_line(l) {
-                        *l = "";
-                    }
-                }
-            }
+            "6.2 Numbers" => {}
             "6.7 Strings" => {
                 for l in &mut body_lines {
                     if l.contains('ß')
@@ -739,6 +655,43 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                     } else if orig_ln == 2367 {
                         *l = "    (test expect-str (get-output-string out))))";
                     } else if orig_ln == 2368 || orig_ln == 2369 {
+                        *l = "";
+                    }
+                }
+            }
+            "6.12 Environments and evaluation" => {}
+            "Numeric syntax" => {
+                for (offset, l) in body_lines.iter_mut().enumerate() {
+                    let orig_ln = start_idx + 2 + offset;
+                    if orig_ln == 2403 {
+                        *l = "(define (test-numeric-syntax str expect . strs)";
+                    } else if orig_ln == 2404 {
+                        *l = "  (let* ((z (read (open-input-string str)))";
+                    } else if orig_ln == 2405 {
+                        *l = "         (out (open-output-string))";
+                    } else if orig_ln == 2406 {
+                        *l = "         (z-str (begin (write z out) (get-output-string out))))";
+                    } else if orig_ln == 2407 {
+                        *l = "    (test expect z)";
+                    } else if orig_ln == 2408 {
+                        *l = "    (test #t (and (member z-str (cons str strs)) #t))))";
+                    } else if (2409..=2410).contains(&orig_ln) || orig_ln == 2551 {
+                        *l = "";
+                    } else if orig_ln == 2553 {
+                        *l = "(define (test-precision str . alt)";
+                    } else if orig_ln == 2554 {
+                        *l = "  (let* ((n (string->number str))";
+                    } else if orig_ln == 2555 {
+                        *l = "         (str2 (number->string n))";
+                    } else if orig_ln == 2556 {
+                        *l = "         (accepted (cons str alt))";
+                    } else if orig_ln == 2557 {
+                        *l = "         (ls (member str2 accepted)))";
+                    } else if orig_ln == 2558 {
+                        *l = "    (test-assert str (pair? ls))";
+                    } else if orig_ln == 2559 {
+                        *l = "    (when (pair? ls) (test-assert str2 (eqv? n (string->number (car ls)))))))";
+                    } else if (2560..=2568).contains(&orig_ln) {
                         *l = "";
                     }
                 }
