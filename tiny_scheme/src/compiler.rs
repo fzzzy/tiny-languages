@@ -1644,26 +1644,6 @@ fn parse_let_bindings(datum: &Datum) -> Result<(Vec<String>, Vec<Expr>), Compile
     Ok((names, inits))
 }
 
-fn count_lambdas(expr: &Expr) -> u32 {
-    match expr {
-        Expr::Const(..) | Expr::Quote(..) | Expr::Quasiquote(..) | Expr::Var(..) => 0,
-        Expr::If {
-            test,
-            then_br,
-            else_br,
-            ..
-        } => count_lambdas(test) + count_lambdas(then_br) + count_lambdas(else_br),
-        Expr::Begin(xs, _) | Expr::And(xs, _) | Expr::Or(xs, _) => {
-            xs.iter().map(count_lambdas).sum()
-        }
-        Expr::Define { val, .. } | Expr::Set { val, .. } => count_lambdas(val),
-        Expr::Lambda { body, .. } => 1 + count_lambdas(body),
-        Expr::Call { callee, args, .. } => {
-            count_lambdas(callee) + args.iter().map(count_lambdas).sum::<u32>()
-        }
-    }
-}
-
 // (captured environment, argument list) -> value
 fn lambda_signature() -> FunctionSig {
     FunctionSig {
@@ -1681,10 +1661,14 @@ struct ModuleCompiler {
 }
 
 impl ModuleCompiler {
-    fn new(name: &str, apply_fid: FuncId) -> Self {
+    fn new(name: &str) -> Self {
         let mut builder = ProgramBuilder::new();
         builder.set_program_name(name);
         let imports = declare_imports(&mut builder);
+        // Reserve the dispatcher before lowering expressions. Unquotes can emit lambdas.
+        let apply_fid = builder
+            .declare_function(lambda_signature())
+            .expect("apply signature");
         Self {
             builder,
             imports,
@@ -2491,9 +2475,11 @@ impl ModuleCompiler {
     }
 
     /// Dispatch a procedure and its arguments. Built-in `apply` unpacks once and redispatches.
-    fn emit_apply(&mut self) -> Result<FuncId, CompileError> {
-        let mut asm = Asm::new();
-        asm.set_register_types(vec![ValueType::Unit, ValueType::I64, ValueType::I64]);
+    fn emit_apply(&mut self) {
+        let mut asm = self
+            .builder
+            .function_asm(self.apply_fid)
+            .expect("declared apply");
         let (r_fn, r_args) = (Reg(1), Reg(2));
         let prim_lbl = asm.label_named("dispatch_prim");
         let apply_builtin_lbl = asm.label_named("dispatch_apply_builtin");
@@ -2566,18 +2552,12 @@ impl ModuleCompiler {
             .expect("lambda signature");
         asm.tail_call_indirect(sig, target, Reg::EFFECT, &[r_extra, r_args]);
 
-        let fid = self
-            .builder
-            .push_function_checked(
-                asm,
-                FunctionSig {
-                    arg_types: vec![ValueType::I64, ValueType::I64],
-                    ret_types: vec![ValueType::I64],
-                },
-            )
-            .expect("compiler emits valid function bytecode");
-        let _ = self.builder.set_function_name(fid, "scheme_apply");
-        Ok(fid)
+        self.builder
+            .define_function(self.apply_fid, asm)
+            .expect("valid apply body");
+        self.builder
+            .set_function_name(self.apply_fid, "scheme_apply")
+            .expect("declared apply");
     }
 }
 
@@ -2939,10 +2919,8 @@ pub fn compile_program(
         .iter()
         .map(desugar)
         .collect::<Result<Vec<_>, _>>()?;
-    let total_lambdas: u32 = stdlib_exprs.iter().map(count_lambdas).sum::<u32>()
-        + exprs.iter().map(count_lambdas).sum::<u32>();
-    let apply_fid = FuncId(total_lambdas);
-    let mut mc = ModuleCompiler::new(&name, apply_fid);
+    let mut mc = ModuleCompiler::new(&name);
+    mc.emit_apply();
 
     let mut main_asm = Asm::new();
     main_asm.set_register_types(vec![ValueType::Unit]);
@@ -2967,7 +2945,6 @@ pub fn compile_program(
     let mut stdlib_ranges: SpanMappings = Vec::new();
     let mut main_ranges: SpanMappings = Vec::new();
     let mut last = r_void;
-    let user_lambda_start = stdlib_exprs.iter().map(count_lambdas).sum::<u32>();
     for expr in &stdlib_exprs {
         let _ = mc.emit_expr(
             &mut main_asm,
@@ -2980,9 +2957,8 @@ pub fn compile_program(
             r_void,
         )?;
     }
-    // Discard source mappings from internal stdlib lambdas (whose byte offsets refer to R7RS_STDLIB, not user `source`)
-    mc.all_mappings
-        .retain(|(fid, _, _)| fid.0 >= user_lambda_start);
+    // Only user expressions have offsets into this source document.
+    mc.all_mappings.clear();
     for expr in &exprs {
         last = mc.emit_expr(
             &mut main_asm,
@@ -2996,9 +2972,6 @@ pub fn compile_program(
         )?;
     }
     main_asm.ret(Reg::EFFECT, &[last]);
-
-    let actual_apply_fid = mc.emit_apply()?;
-    debug_assert_eq!(actual_apply_fid, apply_fid);
 
     let main_fid = mc
         .builder

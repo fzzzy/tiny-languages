@@ -887,3 +887,9 @@ fn runtime_new_primitives_error_paths_coverage() {
         );
     }
 }
+
+#[test]
+fn unquoted_lambda_cannot_shift_the_apply_dispatcher() {
+    let (_, value) = run_source_captured("((car `(,(lambda (x) x))) 42)").unwrap();
+    assert_eq!(value, "42");
+}
