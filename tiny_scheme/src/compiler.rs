@@ -1858,7 +1858,6 @@ impl ModuleCompiler {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn emit_quasiquote(
         &mut self,
         asm: &mut Asm,
