@@ -18,5 +18,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         "program"
     };
     fs::write(out.join("parser.rs"), codegen::parser(&grammar, root)?)?;
+
+    // Both readers distinguish the empty list from a nonempty list with
+    // an optional dotted tail. Only generate views for the branches we use.
+    let list = match language.as_str() {
+        "tiny_lisp" => "list-expr",
+        "tiny_scheme" => "list-datum",
+        _ => return Ok(()),
+    };
+    fs::write(
+        out.join("cons.rs"),
+        codegen::bindings(&grammar, list, Some("cons"))?,
+    )?;
+    fs::write(
+        out.join("dotted.rs"),
+        codegen::bindings(&grammar, "dotted-tail", None)?,
+    )?;
     Ok(())
 }

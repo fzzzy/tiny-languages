@@ -8,6 +8,14 @@ use std::sync::OnceLock;
 
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/parser.rs"));
+
+    pub mod cons {
+        include!(concat!(env!("OUT_DIR"), "/cons.rs"));
+    }
+
+    pub mod dotted {
+        include!(concat!(env!("OUT_DIR"), "/dotted.rs"));
+    }
 }
 
 /// The LISP 1.5 S-expression grammar source, compiled once and cached.
@@ -111,13 +119,15 @@ fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
                     range,
                 }),
                 Some("cons") => {
-                    let first = lower_sexpr(req_binding(lst, "first"))?;
-                    let mut elems = vec![first];
-                    for r in lst.children_by_binding("rest") {
-                        elems.push(lower_sexpr(r)?);
-                    }
-                    let mut acc = if let Some(tail) = lst.child_by_binding("tail") {
-                        lower_sexpr(req_binding(tail, "cdr"))?
+                    let list = generated::cons::Bindings::cast(lst).expect("matched #cons");
+                    let elems = std::iter::once(list.first())
+                        .chain(list.rest())
+                        .map(lower_sexpr)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut acc = if let Some(tail) = list.tail() {
+                        let dotted =
+                            generated::dotted::Bindings::cast(tail).expect("matched dotted-tail");
+                        lower_sexpr(dotted.cdr())?
                     } else {
                         SExpr {
                             kind: SExprKind::Nil,
@@ -165,6 +175,22 @@ fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
         }
         _ => unreachable!("grammar guarantees valid alternative"),
     }
+}
+
+#[test]
+fn dotted_list_preserves_element_and_tail_ranges() {
+    let source = "(a λ . z)";
+    let values = parse_program(source).unwrap();
+    let SExprKind::Cons(a, rest) = &values[0].kind else {
+        panic!("expected list")
+    };
+    let SExprKind::Cons(second, tail) = &rest.kind else {
+        panic!("expected second pair")
+    };
+    assert_eq!(values[0].range, 0..source.len());
+    assert_eq!(&source[a.range.clone()], "a");
+    assert_eq!(&source[second.range.clone()], "λ");
+    assert_eq!(&source[tail.range.clone()], "z");
 }
 
 #[test]
