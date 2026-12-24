@@ -6,6 +6,10 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/parser.rs"));
+}
+
 /// The R7RS-small Scheme grammar source, compiled once and cached.
 pub const GRAMMAR_SOURCE: &str = include_str!("tiny_scheme.arbeto");
 
@@ -38,10 +42,8 @@ pub fn compiled_grammar() -> &'static Grammar<'static> {
 
 /// Parse zero or more top-level Scheme datums.
 pub fn parse_program(source: &str) -> Result<Vec<Datum>, ParseError> {
-    let grammar = compiled_grammar();
-    let parsed = grammar
-        .parser()
-        .parse("program", source, 0)
+    let parsed = generated::parse(source, 0)
+        .or_else(|_| compiled_grammar().parser().parse("program", source, 0))
         .map_err(from_grammar_error)?;
     parsed
         .matched()
@@ -338,6 +340,17 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
         }
         _ => unreachable!("grammar guarantees valid alternative"),
     }
+}
+
+#[test]
+fn generated_program_matches_the_interpreted_tree() {
+    let source = include_str!("../examples/sicp_demo.scm");
+    let actual = generated::parse(source, 17).unwrap();
+    let expected = compiled_grammar()
+        .parser()
+        .parse("program", source, 17)
+        .unwrap();
+    assert_eq!(actual.root(), expected.root());
 }
 
 #[cfg(test)]

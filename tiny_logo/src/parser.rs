@@ -8,6 +8,10 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/parser.rs"));
+}
+
 /// The Logo grammar source, compiled once and cached for the process.
 pub const GRAMMAR_SOURCE: &str = include_str!("tiny_logo.arbeto");
 
@@ -40,10 +44,8 @@ pub fn compiled_grammar() -> &'static Grammar<'static> {
 
 /// Parse Logo source into a `LogoProgram`.
 pub fn parse_program(source: &str) -> Result<LogoProgram, ParseError> {
-    let grammar = compiled_grammar();
-    let parsed = grammar
-        .parser()
-        .parse("program", source, 0)
+    let parsed = generated::parse(source, 0)
+        .or_else(|_| compiled_grammar().parser().parse("program", source, 0))
         .map_err(from_grammar_error)?;
     let root = parsed.matched().expect("matched program root");
 
@@ -427,4 +429,15 @@ fn lower_factor(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
         }
         _ => unreachable!("grammar guarantees valid alternative"),
     }
+}
+
+#[test]
+fn generated_program_matches_the_interpreted_tree() {
+    let source = include_str!("../examples/spirograph.logo");
+    let actual = generated::parse(source, 17).unwrap();
+    let expected = compiled_grammar()
+        .parser()
+        .parse("program", source, 17)
+        .unwrap();
+    assert_eq!(actual.root(), expected.root());
 }

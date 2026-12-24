@@ -10,6 +10,10 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::OnceLock;
 
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/parser.rs"));
+}
+
 /// The Tiny BASIC grammar source, compiled once and cached for the process.
 pub const GRAMMAR_SOURCE: &str = include_str!("tiny_basic.arbeto");
 
@@ -45,7 +49,7 @@ pub fn compiled_grammar() -> &'static Grammar<'static> {
 /// duplicate line numbers overwrite earlier ones, and bare line numbers delete
 /// earlier ones, just like classic BASIC).
 pub fn parse_program(source: &str) -> Result<BasicProgram, ParseError> {
-    let grammar = compiled_grammar();
+    let mut parser = generated::Parser::default();
     let mut by_num: BTreeMap<u16, Line> = BTreeMap::new();
     let mut offset = 0usize;
 
@@ -57,9 +61,13 @@ pub fn parse_program(source: &str) -> Result<BasicProgram, ParseError> {
         if !content.is_empty() {
             let line_start = offset + leading;
             let line_slice = &trimmed[leading..];
-            let parsed = grammar
-                .parser()
-                .parse("line", line_slice, line_start)
+            let parsed = parser
+                .parse(line_slice, line_start)
+                .or_else(|_| {
+                    compiled_grammar()
+                        .parser()
+                        .parse("line", line_slice, line_start)
+                })
                 .map_err(from_grammar_error)?;
             let line = parsed.matched().expect("matched root node");
             let number_node = req_binding(line, "number");
@@ -542,5 +550,18 @@ fn lower_factor(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
             })
         }
         _ => unreachable!("grammar guarantees valid alternative"),
+    }
+}
+
+#[test]
+fn generated_lines_keep_absolute_spans_when_reusing_the_parser() {
+    let mut generated = generated::Parser::default();
+    let mut reference = compiled_grammar().parser();
+    let mut offset = 17;
+    for line in include_str!("../examples/fibonacci.bas").lines() {
+        let actual = generated.parse(line, offset).unwrap();
+        let expected = reference.parse("line", line, offset).unwrap();
+        assert_eq!(actual.root(), expected.root());
+        offset += line.len() + 1;
     }
 }

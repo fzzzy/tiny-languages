@@ -2,8 +2,12 @@
 name = "tiny_forth"
 version.workspace = true
 edition.workspace = true
+build = "../scripts/build_parser.rs"
 description = "Forth-2012 Core subset parsed with arbeto and compiled to execution_tape"
 
 [dependencies]
 execution_tape.workspace = true
-arbeto.workspace = true
+arbeto = { workspace = true, features = ["generated"] }
+
+[build-dependencies]
+arbeto = { workspace = true, features = ["codegen"] }

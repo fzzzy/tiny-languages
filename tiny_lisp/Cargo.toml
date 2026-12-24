@@ -2,8 +2,12 @@
 name = "tiny_lisp"
 version.workspace = true
 edition.workspace = true
+build = "../scripts/build_parser.rs"
 description = "McCarthy LISP 1.5 (1960/1962) parsed with arbeto and compiled to execution_tape"
 
 [dependencies]
 execution_tape.workspace = true
-arbeto.workspace = true
+arbeto = { workspace = true, features = ["generated"] }
+
+[build-dependencies]
+arbeto = { workspace = true, features = ["codegen"] }

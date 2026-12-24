@@ -2,8 +2,12 @@
 name = "tiny_logo"
 version.workspace = true
 edition.workspace = true
+build = "../scripts/build_parser.rs"
 description = "UCBLogo-inspired Logo turtle graphics compiler parsed with arbeto, compiled to execution_tape, rendering PNG & SVG"
 
 [dependencies]
 execution_tape.workspace = true
-arbeto.workspace = true
+arbeto = { workspace = true, features = ["generated"] }
+
+[build-dependencies]
+arbeto = { workspace = true, features = ["codegen"] }

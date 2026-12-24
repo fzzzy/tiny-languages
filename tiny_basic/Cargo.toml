@@ -2,8 +2,12 @@
 name = "tiny_basic"
 version.workspace = true
 edition.workspace = true
+build = "../scripts/build_parser.rs"
 description = "Tiny BASIC (Allison 1975/1976) compiler and REPL targeting execution_tape"
 
 [dependencies]
 execution_tape.workspace = true
-arbeto.workspace = true
+arbeto = { workspace = true, features = ["generated"] }
+
+[build-dependencies]
+arbeto = { workspace = true, features = ["codegen"] }

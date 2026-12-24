@@ -10,6 +10,18 @@ Five classic tiny programming languages parsed with [`arbeto`](https://github.co
 - **[`tiny_scheme`](tiny_scheme/README.md)** — R7RS-small Scheme subset (true Lisp-1 lexical closures, `set!`, **proper tail calls** via trampoline, variadic `lambda`, `apply`, `let`/`let*`/`letrec`/named `let`, `quasiquote`/`,`/`,@`, vectors, strings, floats/ints, REPL, 272 `r7rs-tests.scm` assertions). See [`tiny_scheme/README.md`](tiny_scheme/README.md) for all reference links and `tiny_scheme/docs/`.
 - **[`tiny_logo`](tiny_logo/README.md)** — UCBLogo-inspired Logo turtle graphics (`TO`/`END` recursive procedures with **proper self-tail-recursion**, `REPEAT`/`REPCOUNT`, `IF`/`IFELSE`, `MAKE`, `FD`/`BK`/`RT`/`LT`/`PU`/`PD`/`SETXY`/`ARC`/`SETPENCOLOR`/`SETPENSIZE`, native `f64` trig & math on `execution_tape`, rendering standalone `.png` & `.svg` images). See [`tiny_logo/README.md`](tiny_logo/README.md) for all reference links and `tiny_logo/docs/`.
 
+## Parsers
+
+Edit the `.arbeto` file in a language’s `src/` directory. Cargo runs
+[`scripts/build_parser.rs`](scripts/build_parser.rs) to generate Rust from that
+grammar. Successful program parses go straight to AST construction. If the
+generated parser rejects input, the interpreter retries the same source and
+offset to give the caller detailed expectations and byte ranges.
+
+BASIC reuses one generated parser for the numbered lines in a program.
+Its REPL uses the runtime grammar for unnumbered statements. Each language
+also exposes `parser::compiled_grammar()` for inspection and dialects.
+
 ## Running
 
 ```sh
