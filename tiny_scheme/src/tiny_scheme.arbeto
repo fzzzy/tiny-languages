@@ -29,7 +29,7 @@ rule dot-tok-raw raw = `.` ![^ \t\r\n()]
 
 // Characters: `#\a`, `#\space`, `#\newline`, `#\tab`, `#\x03BB`
 rule char-lit = char-lit-raw
-rule char-lit-raw raw = `#\` [x] [0-9a-fA-F]+ ![^ \t\r\n()] | `#\` char-named | `#\` [^\r\n]
+rule char-lit-raw raw = `#\x` [0-9a-fA-F]+ ![^ \t\r\n()] | `#\` char-named | `#\` [^\r\n]
 rule char-named raw = (`alarm` | `backspace` | `delete` | `escape` | `newline` | `null` | `return` | `space` | `tab`) ![^ \t\r\n()]
 
 // Booleans: `#t`, `#f`, `#true`, `#false`

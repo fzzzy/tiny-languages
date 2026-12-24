@@ -360,3 +360,24 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
         _ => unreachable!("grammar guarantees valid alternative"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_prefixes_distinguish_numbers_characters_and_the_letter_x() {
+        let values = parse_program(r"#x41 #X41 #\x03BB #\x").unwrap();
+        let kinds: Vec<_> = values.iter().map(|datum| &datum.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                &DatumKind::Int(65),
+                &DatumKind::Int(65),
+                &DatumKind::Char('λ'),
+                &DatumKind::Char('x')
+            ]
+        );
+        assert_eq!(values[2].range, 10..17);
+    }
+}
