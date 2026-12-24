@@ -2094,6 +2094,58 @@ impl ModuleCompiler {
                     r_void,
                 )
             }
+            Expr::And(xs, range) => {
+                note_span(ranges, asm.pc(), range);
+                let Some((last, init)) = xs.split_last() else {
+                    let b_false = asm.alloc_register(ValueType::Bool);
+                    asm.const_bool(b_false, false);
+                    asm.ret(Reg::EFFECT, &[b_false, r_true, r_nil]);
+                    return Ok(());
+                };
+                for x in init {
+                    let v =
+                        self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
+                    let is_false = asm.alloc_register(ValueType::Bool);
+                    let short_lbl = asm.label();
+                    let next_lbl = asm.label();
+                    asm.i64_eq(is_false, v, r_false);
+                    asm.br(is_false, short_lbl, next_lbl);
+                    asm.place(short_lbl)
+                        .expect("compiler label placement succeeds");
+                    let b_false = asm.alloc_register(ValueType::Bool);
+                    asm.const_bool(b_false, false);
+                    asm.ret(Reg::EFFECT, &[b_false, r_false, r_nil]);
+                    asm.place(next_lbl)
+                        .expect("compiler label placement succeeds");
+                }
+                self.emit_tail_expr(asm, ranges, last, r_env, r_nil, r_false, r_true, r_void)
+            }
+            Expr::Or(xs, range) => {
+                note_span(ranges, asm.pc(), range);
+                let Some((last, init)) = xs.split_last() else {
+                    let b_false = asm.alloc_register(ValueType::Bool);
+                    asm.const_bool(b_false, false);
+                    asm.ret(Reg::EFFECT, &[b_false, r_false, r_nil]);
+                    return Ok(());
+                };
+                for x in init {
+                    let v =
+                        self.emit_expr(asm, ranges, x, r_env, r_nil, r_false, r_true, r_void)?;
+                    let is_false = asm.alloc_register(ValueType::Bool);
+                    let next_lbl = asm.label();
+                    let hit_lbl = asm.label();
+                    asm.i64_eq(is_false, v, r_false);
+                    asm.br(is_false, next_lbl, hit_lbl);
+                    asm.place(hit_lbl)
+                        .expect("compiler label placement succeeds");
+                    let b_false = asm.alloc_register(ValueType::Bool);
+                    asm.const_bool(b_false, false);
+                    asm.ret(Reg::EFFECT, &[b_false, v, r_nil]);
+                    asm.place(next_lbl)
+                        .expect("compiler label placement succeeds");
+                }
+                self.emit_tail_expr(asm, ranges, last, r_env, r_nil, r_false, r_true, r_void)
+            }
             Expr::Call {
                 callee,
                 args,

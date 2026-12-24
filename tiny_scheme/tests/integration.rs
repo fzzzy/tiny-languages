@@ -508,3 +508,22 @@ fn remaining_scheme_edge_cases_and_prim_traps() {
         );
     }
 }
+
+#[test]
+fn tail_calls_through_and_and_or() {
+    // R7RS 3.5 requires the last expression of `and` and `or` to be in tail context
+    // (as used by `all?` in R7RS 6.14 when walking >64 environment variables on CI!).
+    let src = r#"
+(define (all? pred ls)
+  (or (null? ls) (and (pred (car ls)) (all? pred (cdr ls)))))
+(define (make-n n acc)
+  (if (= n 0) acc (make-n (- n 1) (cons n acc))))
+(list
+  (all? number? (make-n 500 '()))
+  (all? number? (append (make-n 200 '()) '("nope")))
+  ((lambda () (and)))
+  ((lambda () (or))))
+"#;
+    let (_, val) = run_source_captured(src).unwrap();
+    assert_eq!(val, "(#t #f #t #f)");
+}
