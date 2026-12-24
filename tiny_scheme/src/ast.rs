@@ -13,12 +13,14 @@ pub struct Datum {
 pub enum DatumKind {
     Nil,
     Bool(bool),
+    Char(char),
     Int(i64),
     Float(f64),
     Str(String),
     Symbol(String),
     Cons(Box<Datum>, Box<Datum>),
     Vector(Vec<Datum>),
+    Bytevector(Vec<u8>),
 }
 
 impl Datum {

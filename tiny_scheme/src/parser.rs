@@ -130,6 +130,20 @@ fn unescape_scheme_string(raw: &str) -> String {
                 Some('t') => out.push('\t'),
                 Some('"') => out.push('"'),
                 Some('\\') => out.push('\\'),
+                Some('x') => {
+                    let mut hex = String::new();
+                    for hc in chars.by_ref() {
+                        if hc == ';' {
+                            break;
+                        }
+                        hex.push(hc);
+                    }
+                    if let Ok(cp) = u32::from_str_radix(&hex, 16)
+                        && let Some(ch) = char::from_u32(cp)
+                    {
+                        out.push(ch);
+                    }
+                }
                 Some(other) => out.push(other),
                 None => unreachable!("grammar guarantees escaped char inside string"),
             }
@@ -138,6 +152,36 @@ fn unescape_scheme_string(raw: &str) -> String {
         }
     }
     out
+}
+
+fn parse_char_literal(raw: &str, span: Span) -> Result<char, ParseError> {
+    let body = &raw[2..]; // strip `#\`
+    match body {
+        "alarm" => return Ok('\x07'),
+        "backspace" => return Ok('\x08'),
+        "delete" => return Ok('\x7f'),
+        "escape" => return Ok('\x1b'),
+        "newline" => return Ok('\n'),
+        "null" => return Ok('\0'),
+        "return" => return Ok('\r'),
+        "space" => return Ok(' '),
+        "tab" => return Ok('\t'),
+        _ => {}
+    }
+    if let Some(hex) = body.strip_prefix('x')
+        && !hex.is_empty()
+        && hex.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        let cp = u32::from_str_radix(hex, 16)
+            .ok()
+            .and_then(char::from_u32)
+            .ok_or_else(|| err_at(span, format!("invalid Unicode char literal '{raw}'")))?;
+        return Ok(cp);
+    }
+    Ok(body
+        .chars()
+        .next()
+        .expect("grammar guarantees non-empty char literal"))
 }
 
 fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
@@ -162,6 +206,26 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
             let q = req_rule(node, "unquote-splicing-datum");
             let inner = lower_datum(req_binding(q, "inner"))?;
             Ok(wrap_tagged_list("unquote-splicing", inner, range))
+        }
+        Some("bytevector") => {
+            let bv = req_rule(node, "bytevector-datum");
+            let mut bytes = Vec::new();
+            for item_node in children_by_binding(bv, "items") {
+                let d = lower_datum(item_node)?;
+                match d.kind {
+                    DatumKind::Int(n) if (0..=255).contains(&n) => bytes.push(n as u8),
+                    _ => {
+                        return Err(err_at(
+                            item_node.span(),
+                            "bytevector literal elements must be integers in 0..=255",
+                        ));
+                    }
+                }
+            }
+            Ok(Datum {
+                kind: DatumKind::Bytevector(bytes),
+                range,
+            })
         }
         Some("vector") => {
             let v = req_rule(node, "vector-datum");
@@ -207,6 +271,24 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
                 }
                 _ => unreachable!("grammar guarantees valid alternative"),
             }
+        }
+        Some("char") => {
+            let c = req_rule(node, "char-lit");
+            Ok(Datum {
+                kind: DatumKind::Char(parse_char_literal(c.text(), c.span())?),
+                range,
+            })
+        }
+        Some("hex") => {
+            let h = req_rule(node, "hex-lit");
+            let raw = &h.text()[2..];
+            let val = i64::from_str_radix(raw, 16).map_err(|_| {
+                err_at(h.span(), format!("hex integer '{}' out of range", h.text()))
+            })?;
+            Ok(Datum {
+                kind: DatumKind::Int(val),
+                range,
+            })
         }
         Some("bool") => {
             let b = req_rule(node, "bool-lit");

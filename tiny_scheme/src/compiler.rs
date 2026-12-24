@@ -48,6 +48,8 @@ pub const SYM_INTERN: &str = "s.intern";
 pub const SYM_INT: &str = "s.int";
 pub const SYM_FLOAT: &str = "s.float";
 pub const SYM_STR: &str = "s.str";
+pub const SYM_CHAR: &str = "s.char";
+pub const SYM_BYTEVEC_FROM_LIST: &str = "s.bytevec_from_list";
 pub const SYM_CONS: &str = "s.cons";
 pub const SYM_APPEND2: &str = "s.append2";
 pub const SYM_LIST_TO_VEC: &str = "s.list_to_vec";
@@ -106,6 +108,8 @@ struct HostImports {
     int: HostSigId,
     float: HostSigId,
     str_val: HostSigId,
+    char_val: HostSigId,
+    bytevec_from_list: HostSigId,
     cons: HostSigId,
     append2: HostSigId,
     list_to_vec: HostSigId,
@@ -209,10 +213,12 @@ fn desugar_body(body: &[&Datum], range: &Range<usize>) -> Result<Expr, CompileEr
 fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
     let range = datum.range.clone();
     match &datum.kind {
-        DatumKind::Bool(_) | DatumKind::Int(_) | DatumKind::Float(_) | DatumKind::Str(_) => {
-            Ok(Expr::Const(datum.clone(), range))
-        }
-        DatumKind::Vector(_) => Ok(Expr::Quote(datum.clone(), range)),
+        DatumKind::Bool(_)
+        | DatumKind::Char(_)
+        | DatumKind::Int(_)
+        | DatumKind::Float(_)
+        | DatumKind::Str(_) => Ok(Expr::Const(datum.clone(), range)),
+        DatumKind::Vector(_) | DatumKind::Bytevector(_) => Ok(Expr::Quote(datum.clone(), range)),
         DatumKind::Nil => Ok(Expr::Quote(datum.clone(), range)),
         DatumKind::Symbol(s) => Ok(Expr::Var(s.clone(), range)),
         DatumKind::Cons(_, _) => {
@@ -682,6 +688,128 @@ fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
                             range,
                         });
                     }
+                    "do" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "do expects bindings and termination clause".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let Some(binding_specs) = args[0].as_list() else {
+                            return Err(CompileError {
+                                message: "do bindings must be a proper list".into(),
+                                range: Some(args[0].range.clone()),
+                            });
+                        };
+                        let mut vars = Vec::with_capacity(binding_specs.len());
+                        let mut inits = Vec::with_capacity(binding_specs.len());
+                        let mut steps = Vec::with_capacity(binding_specs.len());
+                        for spec in binding_specs {
+                            let Some(parts) = spec.as_list() else {
+                                return Err(CompileError {
+                                    message: "do binding must be (var init [step])".into(),
+                                    range: Some(spec.range.clone()),
+                                });
+                            };
+                            if parts.len() < 2 || parts.len() > 3 {
+                                return Err(CompileError {
+                                    message: "do binding must have 2 or 3 elements".into(),
+                                    range: Some(spec.range.clone()),
+                                });
+                            }
+                            let Some(var_name) = parts[0].as_symbol() else {
+                                return Err(CompileError {
+                                    message: "do variable name must be a symbol".into(),
+                                    range: Some(parts[0].range.clone()),
+                                });
+                            };
+                            vars.push(var_name.to_string());
+                            inits.push(desugar(parts[1])?);
+                            if parts.len() == 3 {
+                                steps.push(desugar(parts[2])?);
+                            } else {
+                                steps.push(Expr::Var(var_name.to_string(), parts[0].range.clone()));
+                            }
+                        }
+                        let Some(term_parts) = args[1].as_list() else {
+                            return Err(CompileError {
+                                message: "do termination clause must be a list".into(),
+                                range: Some(args[1].range.clone()),
+                            });
+                        };
+                        if term_parts.is_empty() {
+                            return Err(CompileError {
+                                message: "do termination clause cannot be empty".into(),
+                                range: Some(args[1].range.clone()),
+                            });
+                        }
+                        let test = Box::new(desugar(term_parts[0])?);
+                        let then_br = if term_parts.len() == 1 {
+                            Box::new(Expr::Const(
+                                Datum {
+                                    kind: DatumKind::Bool(false),
+                                    range: range.clone(),
+                                },
+                                range.clone(),
+                            ))
+                        } else {
+                            Box::new(desugar_body(&term_parts[1..], &args[1].range)?)
+                        };
+                        let loop_name = "__do_loop".to_string();
+                        let mut iter_seq = Vec::with_capacity(args.len() - 1);
+                        for cmd in &args[2..] {
+                            iter_seq.push(desugar(cmd)?);
+                        }
+                        iter_seq.push(Expr::Call {
+                            callee: Box::new(Expr::Var(loop_name.clone(), range.clone())),
+                            args: steps,
+                            range: range.clone(),
+                        });
+                        let else_br = Box::new(Expr::Begin(iter_seq, range.clone()));
+                        let loop_lambda = Expr::Lambda {
+                            name: Some(loop_name.clone()),
+                            params: vars,
+                            rest_param: None,
+                            body: Box::new(Expr::If {
+                                test,
+                                then_br,
+                                else_br,
+                                range: range.clone(),
+                            }),
+                            range: range.clone(),
+                        };
+                        return Ok(Expr::Call {
+                            callee: Box::new(Expr::Lambda {
+                                name: None,
+                                params: vec![loop_name.clone()],
+                                rest_param: None,
+                                body: Box::new(Expr::Begin(
+                                    vec![
+                                        Expr::Set {
+                                            name: loop_name.clone(),
+                                            val: Box::new(loop_lambda),
+                                            range: range.clone(),
+                                        },
+                                        Expr::Call {
+                                            callee: Box::new(Expr::Var(loop_name, range.clone())),
+                                            args: inits,
+                                            range: range.clone(),
+                                        },
+                                    ],
+                                    range.clone(),
+                                )),
+                                range: range.clone(),
+                            }),
+                            args: vec![Expr::Const(
+                                Datum {
+                                    kind: DatumKind::Bool(false),
+                                    range: range.clone(),
+                                },
+                                range.clone(),
+                            )],
+                            range,
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -832,6 +960,46 @@ impl ModuleCompiler {
             DatumKind::Nil => r_nil,
             DatumKind::Bool(false) => r_false,
             DatumKind::Bool(true) => r_true,
+            DatumKind::Char(ch) => {
+                let raw = asm.alloc_register(ValueType::I64);
+                let out = asm.alloc_register(ValueType::I64);
+                asm.const_i64(raw, i64::from(u32::from(*ch)));
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.char_val,
+                    Reg::EFFECT,
+                    &[raw],
+                    &[out],
+                );
+                out
+            }
+            DatumKind::Bytevector(bytes) => {
+                let mut acc = r_nil;
+                for &b in bytes.iter().rev() {
+                    let rb = asm.alloc_register(ValueType::I64);
+                    let r_int = asm.alloc_register(ValueType::I64);
+                    asm.const_i64(rb, i64::from(b));
+                    asm.host_call(Reg::EFFECT, self.imports.int, Reg::EFFECT, &[rb], &[r_int]);
+                    let next = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.cons,
+                        Reg::EFFECT,
+                        &[r_int, acc],
+                        &[next],
+                    );
+                    acc = next;
+                }
+                let out = asm.alloc_register(ValueType::I64);
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.bytevec_from_list,
+                    Reg::EFFECT,
+                    &[acc],
+                    &[out],
+                );
+                out
+            }
             DatumKind::Int(n) => {
                 let raw = asm.alloc_register(ValueType::I64);
                 let out = asm.alloc_register(ValueType::I64);
@@ -1517,6 +1685,20 @@ fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
             SYM_STR,
             HostSig {
                 args: vec![ValueType::Str],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        char_val: builder.host_sig_for(
+            SYM_CHAR,
+            HostSig {
+                args: vec![ValueType::I64],
+                rets: vec![ValueType::I64],
+            },
+        ),
+        bytevec_from_list: builder.host_sig_for(
+            SYM_BYTEVEC_FROM_LIST,
+            HostSig {
+                args: vec![ValueType::I64],
                 rets: vec![ValueType::I64],
             },
         ),

@@ -437,8 +437,10 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
         "6.3 Booleans",
         "6.4 Lists",
         "6.5 Symbols",
+        "6.6 Characters",
         "6.7 Strings",
         "6.8 Vectors",
+        "6.9 Bytevectors",
         "6.10 Control Features",
     ];
     const PRELUDE: &str = r#"
@@ -557,7 +559,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                 {
                     for (offset, l) in body_lines.iter_mut().enumerate().skip(cut) {
                         let orig_ln = start_idx + 2 + offset;
-                        let keep = (248..=251).contains(&orig_ln)
+                        let keep = (248..=261).contains(&orig_ln)
                             || (263..=275).contains(&orig_ln)
                             || (344..=346).contains(&orig_ln)
                             || (354..=355).contains(&orig_ln);
@@ -612,15 +614,6 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                         "numerator",
                         "denominator",
                         "rationalize",
-                        "(exp ",
-                        "(log ",
-                        "(sin ",
-                        "(cos ",
-                        "(tan ",
-                        "(asin ",
-                        "(acos ",
-                        "(atan ",
-                        "square",
                         "exact-integer-sqrt",
                         "make-rectangular",
                         "make-polar",
@@ -679,29 +672,22 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                 }
             }
             "6.7 Strings" => {
-                // Keep all supported single-line string tests (`string?`, `string-length`,
-                // `string=?`, ASCII `string-ci=?`, `substring`, `string-append`, `string-copy`)!
-                let is_supported_str_line = |l: &str| -> bool {
-                    let t = l.trim();
-                    if !t.starts_with("(test ") || !t.ends_with(')') {
-                        return false;
-                    }
-                    if t.contains("#\\") || !t.is_ascii() {
-                        return false;
-                    }
-                    let ok_ops = [
-                        "(string? ",
-                        "(string-length \"",
-                        "(string=? ",
-                        "(string-ci=? ",
-                        "(substring ",
-                        "(string-append ",
-                        "(string-copy ",
-                    ];
-                    ok_ops.iter().any(|op| t.contains(op))
-                };
                 for l in &mut body_lines {
-                    if !is_supported_str_line(l) {
+                    if l.contains('ß')
+                        || l.contains('İ')
+                        || l.contains('ǰ')
+                        || l.contains("γλώσσα")
+                        || l.contains("ΓΛΏΣΣΑ")
+                        || l.contains("ΜΈΛΟΣ")
+                        || l.contains("μέλος")
+                        || l.contains("μέλοσ")
+                        || l.contains('ſ')
+                        || l.contains(r#"(test "s""#)
+                        || l.contains(r#"(test "i\x0307;"#)
+                        || l.contains(r#"(test "mass""#)
+                        || l.contains(r#"(test "ssa""#)
+                        || l.trim() == "#t))"
+                    {
                         *l = "";
                     }
                 }
@@ -721,17 +707,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
             }
             _ => {
                 for l in &mut body_lines {
-                    if l.contains("string-ci=?)")
-                        || l.contains("((1 1) (2 4) (3 9)) =")
-                        || l.contains("#\\")
-                        || l.contains("string->vector")
-                        || l.contains("vector->string")
-                        || l.contains("(acos -1)")
-                        || l.contains("(if (inexact? i)")
-                        || l.contains("(exact i)")
-                        || l.trim() == "i))))"
-                        || l.contains("(test 13 (vector-ref")
-                    {
+                    if l.contains("string-ci=?)") || l.contains("((1 1) (2 4) (3 9)) =") {
                         *l = "";
                     }
                 }

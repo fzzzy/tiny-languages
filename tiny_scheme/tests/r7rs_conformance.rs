@@ -176,24 +176,50 @@ fn r7rs_6_5_symbols() {
 
 #[test]
 fn r7rs_6_8_vectors() {
-    let raw = extract_section("6.8 Vectors");
-    // Filter out char-literal `#\A` / `acos` lines (since chars/trig aren't in tiny_scheme core)
+    let body = extract_section("6.8 Vectors");
+    let n = run_r7rs_section("6.8 Vectors", &body, 35);
+    eprintln!("R7RS 6.8 Vectors: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_6_characters() {
+    let body = extract_section("6.6 Characters");
+    let n = run_r7rs_section("6.6 Characters", &body, 70);
+    eprintln!("R7RS 6.6 Characters: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_7_strings() {
+    let raw = extract_section("6.7 Strings");
     let body: String = raw
         .lines()
         .filter(|l| {
-            !l.contains("#\\")
-                && !l.contains("string->vector")
-                && !l.contains("vector->string")
-                && !l.contains("(acos -1)")
-                && !l.contains("(if (inexact? i)")
-                && !l.contains("(exact i)")
-                && l.trim() != "i))))"
-                && !l.contains("(test 13 (vector-ref")
+            !l.contains('ß')
+                && !l.contains('İ')
+                && !l.contains('ǰ')
+                && !l.contains("γλώσσα")
+                && !l.contains("ΓΛΏΣΣΑ")
+                && !l.contains("ΜΈΛΟΣ")
+                && !l.contains("μέλος")
+                && !l.contains("μέλοσ")
+                && !l.contains('ſ')
+                && !l.contains(r#"(test "s""#)
+                && !l.contains(r#"(test "i\x0307;"#)
+                && !l.contains(r#"(test "mass""#)
+                && !l.contains(r#"(test "ssa""#)
+                && l.trim() != "#t))"
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let n = run_r7rs_section("6.8 Vectors", &body, 25);
-    eprintln!("R7RS 6.8 Vectors: {n} tests passed");
+    let n = run_r7rs_section("6.7 Strings", &body, 90);
+    eprintln!("R7RS 6.7 Strings: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_9_bytevectors() {
+    let body = extract_section("6.9 Bytevectors");
+    let n = run_r7rs_section("6.9 Bytevectors", &body, 35);
+    eprintln!("R7RS 6.9 Bytevectors: {n} tests passed");
 }
 
 #[test]

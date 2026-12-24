@@ -7,12 +7,15 @@ rule trivia raw = ws | comment
 
 rule program = datum*
 
-rule datum = quote-datum #quote | quasiquote-datum #quasiquote | unquote-splicing-datum #unquote_splicing | unquote-datum #unquote | vector-datum #vector | list-datum #list | bool-lit #bool | string-lit #string | float-lit #float | int-lit #int | symbol #symbol
+rule datum = quote-datum #quote | quasiquote-datum #quasiquote | unquote-splicing-datum #unquote_splicing | unquote-datum #unquote | bytevector-datum #bytevector | vector-datum #vector | list-datum #list | char-lit #char | bool-lit #bool | string-lit #string | hex-lit #hex | float-lit #float | int-lit #int | symbol #symbol
 
 rule quote-datum = `'` inner:datum
 rule quasiquote-datum = [`] inner:datum
 rule unquote-splicing-datum = `,@` inner:datum
 rule unquote-datum = `,` inner:datum
+
+// Bytevector literal: `#u8(b1 b2 ...)`
+rule bytevector-datum = `#u8(` items:datum* `)`
 
 // Vector literal: `#(d1 d2 ...)`
 rule vector-datum = `#(` items:datum* `)`
@@ -23,14 +26,23 @@ rule dotted-tail = dot-tok cdr:datum
 rule dot-tok = dot-tok-raw
 rule dot-tok-raw raw = `.` ![^ \t\r\n()]
 
+// Characters: `#\a`, `#\space`, `#\newline`, `#\tab`, `#\x03BB`
+rule char-lit = char-lit-raw
+rule char-lit-raw raw = `#\` [x] [0-9a-fA-F]+ ![^ \t\r\n()] | `#\` char-named | `#\` [^\r\n]
+rule char-named raw = (`alarm` | `backspace` | `delete` | `escape` | `newline` | `null` | `return` | `space` | `tab`) ![^ \t\r\n()]
+
 // Booleans: `#t`, `#f`, `#true`, `#false`
 rule bool-lit = bool-lit-raw
 rule bool-lit-raw raw = (`#true` | `#false` | `#t` | `#f`) ![^ \t\r\n()]
 
-// Strings with escape support (`\"`, `\\`, `\n`, `\t`)
+// Strings with escape support (`\"`, `\\`, `\n`, `\t`, `\xNNNN;`)
 rule string-lit = string-lit-raw
 rule string-lit-raw raw = `"` string-part* `"`
 rule string-part raw = `\` [^\r\n] | [^"\\]
+
+// Hexadecimal integer literals (`#x41`, `#xFF`)
+rule hex-lit = hex-lit-raw
+rule hex-lit-raw raw = `#` [xX] `-`? [0-9a-fA-F]+ ![^ \t\r\n()]
 
 // Numbers (floats before ints; both require delimiter boundary)
 rule float-lit = float-lit-raw
