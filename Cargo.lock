@@ -13,7 +13,7 @@ dependencies = [
 [[package]]
 name = "execution_tape"
 version = "0.1.0"
-source = "git+https://github.com/forest-rs/execution?rev=f03a17d#f03a17dc2548e46eaab1f79ff6a4c8265fd80528"
+source = "git+https://github.com/forest-rs/execution?rev=c46409f#c46409f8afec2a3b0e003fcceaf5ee9c20ad883a"
 dependencies = [
  "libm",
 ]

@@ -21,7 +21,7 @@ fn lisp1_first_class_closures_and_set_bang() {
 }
 
 #[test]
-fn scheme_apply_has_one_indirect_call_for_any_number_of_lambdas() {
+fn scheme_apply_has_one_indirect_tail_call_for_any_number_of_lambdas() {
     use execution_tape::opcode::Opcode;
 
     fn dispatch_size(source: &str) -> usize {
@@ -35,7 +35,7 @@ fn scheme_apply_has_one_indirect_call_for_any_number_of_lambdas() {
         assert_eq!(
             apply
                 .instructions()
-                .filter(|i| i.opcode == Opcode::CallIndirect)
+                .filter(|i| i.opcode == Opcode::TailCallIndirect)
                 .count(),
             1
         );
@@ -49,8 +49,7 @@ fn scheme_apply_has_one_indirect_call_for_any_number_of_lambdas() {
 
 #[test]
 fn proper_tail_calls_via_named_let_and_letrec() {
-    // 2,000 tail-recursive steps would blow a non-TCO call stack,
-    // but executes in O(1) VM stack frames via our trampoline!
+    // Mutual recursion must replace frames even when the closure changes.
     let src = "\
 (define (sum-to n)
   (let loop ((i 0) (acc 0))
