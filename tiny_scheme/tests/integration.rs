@@ -21,6 +21,33 @@ fn lisp1_first_class_closures_and_set_bang() {
 }
 
 #[test]
+fn scheme_apply_has_one_indirect_call_for_any_number_of_lambdas() {
+    use execution_tape::opcode::Opcode;
+
+    fn dispatch_size(source: &str) -> usize {
+        let datums = parse_program(source).unwrap();
+        let (compiled, _) = compile_program("dispatch.scm", source, &datums).unwrap();
+        let apply = compiled
+            .verified
+            .functions()
+            .find(|f| compiled.program.function_name(f.id()) == Some("scheme_apply"))
+            .unwrap();
+        assert_eq!(
+            apply
+                .instructions()
+                .filter(|i| i.opcode == Opcode::CallIndirect)
+                .count(),
+            1
+        );
+        apply.instructions().len()
+    }
+
+    let small = "(lambda (x) x)\n";
+    let large = small.repeat(128);
+    assert_eq!(dispatch_size(small), dispatch_size(&large));
+}
+
+#[test]
 fn proper_tail_calls_via_named_let_and_letrec() {
     // 2,000 tail-recursive steps would blow a non-TCO call stack,
     // but executes in O(1) VM stack frames via our trampoline!

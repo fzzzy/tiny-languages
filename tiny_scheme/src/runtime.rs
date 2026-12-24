@@ -2,10 +2,11 @@
 //! executing compiled `tiny_scheme` tapes on `execution_tape::vm::Vm`.
 
 use crate::compiler::{
-    CompiledScheme, DISPATCH_APPLY_BUILTIN, DISPATCH_PRIMITIVE, SYM_APPEND2, SYM_BYTEVEC_FROM_LIST,
-    SYM_CALL_DISPATCH, SYM_CHAR, SYM_CONS, SYM_ENV_BIND_PARAMS, SYM_ENV_DEFINE, SYM_ENV_LOOKUP,
-    SYM_ENV_NEW, SYM_ENV_SET, SYM_FLOAT, SYM_INT, SYM_INTERN, SYM_LIST_TO_VEC, SYM_MAKE_CLOSURE,
-    SYM_NUM_LIT, SYM_PRIM_APPLY, SYM_STR, SYM_UNPACK_APPLY, VAL_FALSE, VAL_NIL, VAL_TRUE, VAL_VOID,
+    CLOSURE_TARGET, CompiledScheme, DISPATCH_APPLY_BUILTIN, DISPATCH_PRIMITIVE, MAKE_CLOSURE,
+    SYM_APPEND2, SYM_BYTEVEC_FROM_LIST, SYM_CALL_DISPATCH, SYM_CHAR, SYM_CONS, SYM_ENV_BIND_PARAMS,
+    SYM_ENV_DEFINE, SYM_ENV_LOOKUP, SYM_ENV_NEW, SYM_ENV_SET, SYM_FLOAT, SYM_INT, SYM_INTERN,
+    SYM_LIST_TO_VEC, SYM_NUM_LIT, SYM_PRIM_APPLY, SYM_STR, SYM_UNPACK_APPLY, VAL_FALSE, VAL_NIL,
+    VAL_TRUE, VAL_VOID,
 };
 use crate::num::{BigInt, BigRat, Real, SchemeNum, format_f64_r7rs, parse_number};
 use execution_tape::host::{HostContext, HostError, HostSig, ValueRef};
@@ -81,7 +82,8 @@ pub enum SchemeVal {
     },
     Raised,
     Closure {
-        func_id: i64,
+        /// Code in the VM that owns this heap. Use target.func for the local function id.
+        target: FuncRef,
         env: i64,
     },
     Primitive(i64),
@@ -751,7 +753,7 @@ impl<W> SchemeHostState<W> {
                 }
             }
             Some(SchemeVal::Symbol(s)) => s.clone(),
-            Some(SchemeVal::Closure { func_id, .. }) => format!("#<procedure:{func_id}>"),
+            Some(SchemeVal::Closure { target, .. }) => format!("#<procedure:{}>", target.func.0),
             Some(SchemeVal::Primitive(pid)) => format!("#<primitive:{pid}>"),
             Some(SchemeVal::ApplyBuiltin) => "#<primitive:apply>".into(),
             Some(SchemeVal::Vector(elems)) => {
@@ -1457,13 +1459,29 @@ fn h_make_closure<W>(
     rets: &mut [Value],
     _: HostContext<'_, '_>,
 ) -> Result<u64, HostError> {
-    let [ValueRef::I64(fid), ValueRef::I64(env)] = args else {
+    let [ValueRef::Func(fid), ValueRef::I64(env)] = args else {
         unreachable!("verified HostSig");
     };
     rets[0] = Value::I64(s.alloc(SchemeVal::Closure {
-        func_id: *fid,
+        target: *fid,
         env: *env,
     }));
+    Ok(0)
+}
+
+fn h_closure_target<W>(
+    s: &mut SchemeHostState<W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let [ValueRef::I64(handle)] = args else {
+        return Err(HostError::Failed);
+    };
+    let SchemeVal::Closure { target, .. } = *s.get(*handle)? else {
+        return Err(HostError::Failed);
+    };
+    rets[0] = Value::Func(target);
     Ok(0)
 }
 
@@ -1482,8 +1500,8 @@ fn h_call_dispatch<W>(
         return Ok(0);
     }
     match *s.get(*fn_val)? {
-        SchemeVal::Closure { func_id, env } => {
-            rets[0] = Value::I64(func_id);
+        SchemeVal::Closure { env, .. } => {
+            rets[0] = Value::I64(0);
             rets[1] = Value::I64(env);
             Ok(0)
         }
@@ -4461,15 +4479,10 @@ pub fn build_host_functions<W: Write + 'static>() -> HostFunctions<SchemeHostSta
         h_env_bind_params,
     )
     .expect("env_bind_params");
-    f.register(
-        SYM_MAKE_CLOSURE,
-        HostSig {
-            args: vec![ValueType::I64, ValueType::I64],
-            rets: vec![ValueType::I64],
-        },
-        h_make_closure,
-    )
-    .expect("make_closure");
+    f.implement(MAKE_CLOSURE, h_make_closure)
+        .expect("make_closure");
+    f.implement(CLOSURE_TARGET, h_closure_target)
+        .expect("closure_target");
     f.register(
         SYM_CALL_DISPATCH,
         HostSig {

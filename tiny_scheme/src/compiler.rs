@@ -9,6 +9,9 @@
 //!   and `scheme_apply` loops in O(1) VM stack depth until `is_tail_call == false`!
 //!   That means deep tail recursion (e.g. named `let` loops of 100,000+ iterations)
 //!   runs in constant stack space on `execution_tape`!
+//! - A closure keeps a VM function reference and a host environment handle.
+//!   All lambda bodies share one signature, so the trampoline can call any
+//!   of them through the same indirect call site.
 //! - Supports R7RS-small core forms:
 //!   `quote` / `'`, `quasiquote` / `` ` `` / `,` / `,@`, `if`, `cond` (`else`),
 //!   `when`, `unless`, `and`, `or`, `begin`, `lambda` (fixed & variadic rest args),
@@ -28,6 +31,7 @@
 use crate::ast::{Datum, DatumKind};
 use execution_tape::asm::{Asm, FunctionSig, ProgramBuilder, Reg};
 use execution_tape::host::HostSig;
+use execution_tape::host_binding::HostImport;
 use execution_tape::program::{HostSigId, Pc, Program, ValueType};
 use execution_tape::source::{SourceDocument, SourceId, SourceLimits, SourceMap, SourceMapping};
 use execution_tape::trace::CodeLocation;
@@ -60,6 +64,13 @@ pub const SYM_ENV_SET: &str = "s.env_set";
 pub const SYM_ENV_LOOKUP: &str = "s.env_lookup";
 pub const SYM_ENV_BIND_PARAMS: &str = "s.env_bind_params";
 pub const SYM_MAKE_CLOSURE: &str = "s.make_closure";
+pub(crate) const MAKE_CLOSURE: HostImport = HostImport::new(
+    SYM_MAKE_CLOSURE,
+    &[ValueType::Func, ValueType::I64],
+    &[ValueType::I64],
+);
+pub(crate) const CLOSURE_TARGET: HostImport =
+    HostImport::new("s.closure_target", &[ValueType::I64], &[ValueType::Func]);
 pub const SYM_CALL_DISPATCH: &str = "s.call_dispatch";
 pub const SYM_PRIM_APPLY: &str = "s.prim_apply";
 pub const SYM_UNPACK_APPLY: &str = "s.unpack_apply";
@@ -121,6 +132,7 @@ struct HostImports {
     env_lookup: HostSigId,
     env_bind_params: HostSigId,
     make_closure: HostSigId,
+    closure_target: HostSigId,
     call_dispatch: HostSigId,
     prim_apply: HostSigId,
     unpack_apply: HostSigId,
@@ -1657,10 +1669,17 @@ fn count_lambdas(expr: &Expr) -> u32 {
     }
 }
 
+// (captured environment, argument list) -> (tail call?, value or callee, next arguments)
+fn lambda_signature() -> FunctionSig {
+    FunctionSig {
+        arg_types: vec![ValueType::I64, ValueType::I64],
+        ret_types: vec![ValueType::Bool, ValueType::I64, ValueType::I64],
+    }
+}
+
 struct ModuleCompiler {
     builder: ProgramBuilder,
     imports: HostImports,
-    lambda_funcs: Vec<FuncId>,
     all_mappings: Vec<(FuncId, Pc, Range<usize>)>,
     apply_fid: FuncId,
     interned_strings: HashMap<String, execution_tape::program::ConstId>,
@@ -1674,7 +1693,6 @@ impl ModuleCompiler {
         Self {
             builder,
             imports,
-            lambda_funcs: Vec::new(),
             all_mappings: Vec::new(),
             apply_fid,
             interned_strings: HashMap::new(),
@@ -2118,19 +2136,12 @@ impl ModuleCompiler {
 
         let fid = self
             .builder
-            .push_function_checked(
-                asm,
-                FunctionSig {
-                    arg_types: vec![ValueType::I64, ValueType::I64],
-                    ret_types: vec![ValueType::Bool, ValueType::I64, ValueType::I64],
-                },
-            )
+            .push_function_checked(asm, lambda_signature())
             .expect("compiler emits valid function bytecode");
         let label = name
             .map(|n| format!("scm_{n}"))
             .unwrap_or_else(|| format!("scm_lambda_{}", fid.0));
         let _ = self.builder.set_function_name(fid, &label);
-        self.lambda_funcs.push(fid);
         for (pc, r) in fn_ranges {
             self.all_mappings.push((fid, pc, r));
         }
@@ -2465,9 +2476,9 @@ impl ModuleCompiler {
                     body,
                     range,
                 )?;
-                let r_fid = asm.alloc_register(ValueType::I64);
+                let r_fid = asm.alloc_register(ValueType::Func);
                 let r_clos = asm.alloc_register(ValueType::I64);
-                asm.const_i64(r_fid, i64::from(fid.0));
+                asm.const_func(r_fid, fid);
                 asm.host_call(
                     Reg::EFFECT,
                     self.imports.make_closure,
@@ -2573,50 +2584,40 @@ impl ModuleCompiler {
         asm.mov(r_args, r_app_args);
         asm.jmp(loop_lbl);
 
-        // Closure dispatch (`r_kind == func_id`, `r_extra == captured_env`)
-        asm.place(closure_lbl)
-            .expect("compiler label placement succeeds");
-
+        // Resolve the stored code only for a closure. Its host environment stays an I64.
+        asm.place(closure_lbl).expect("closure dispatch");
+        let target = asm.alloc_register(ValueType::Func);
+        asm.host_call(
+            Reg::EFFECT,
+            self.imports.closure_target,
+            Reg::EFFECT,
+            &[r_fn],
+            &[target],
+        );
+        let sig = self
+            .builder
+            .call_sig(lambda_signature())
+            .expect("lambda signature");
         let r_is_tail = asm.alloc_register(ValueType::Bool);
         let r_val_or_fn = asm.alloc_register(ValueType::I64);
         let r_tail_args = asm.alloc_register(ValueType::I64);
-        let lambdas = self.lambda_funcs.clone();
-        for fid in lambdas {
-            let c_fid = asm.alloc_register(ValueType::I64);
-            let is_match = asm.alloc_register(ValueType::Bool);
-            let hit_lbl = asm.label();
-            let next_lbl = asm.label();
-            let done_ret_lbl = asm.label();
-            let tail_lbl = asm.label();
-            asm.const_i64(c_fid, i64::from(fid.0));
-            asm.i64_eq(is_match, r_kind, c_fid);
-            asm.br(is_match, hit_lbl, next_lbl);
-
-            asm.place(hit_lbl)
-                .expect("compiler label placement succeeds");
-            asm.call(
-                Reg::EFFECT,
-                fid,
-                Reg::EFFECT,
-                &[r_extra, r_args],
-                &[r_is_tail, r_val_or_fn, r_tail_args],
-            );
-            asm.br(r_is_tail, tail_lbl, done_ret_lbl);
-
-            asm.place(tail_lbl)
-                .expect("compiler label placement succeeds");
-            asm.mov(r_fn, r_val_or_fn);
-            asm.mov(r_args, r_tail_args);
-            asm.jmp(loop_lbl);
-
-            asm.place(done_ret_lbl)
-                .expect("compiler label placement succeeds");
-            asm.ret(Reg::EFFECT, &[r_val_or_fn]);
-
-            asm.place(next_lbl)
-                .expect("compiler label placement succeeds");
-        }
-        asm.trap(TRAP_SCHEME_ERROR);
+        let done_ret_lbl = asm.label();
+        let tail_lbl = asm.label();
+        asm.call_indirect(
+            Reg::EFFECT,
+            sig,
+            target,
+            Reg::EFFECT,
+            &[r_extra, r_args],
+            &[r_is_tail, r_val_or_fn, r_tail_args],
+        );
+        asm.br(r_is_tail, tail_lbl, done_ret_lbl);
+        asm.place(tail_lbl).expect("tail call");
+        asm.mov(r_fn, r_val_or_fn);
+        asm.mov(r_args, r_tail_args);
+        asm.jmp(loop_lbl);
+        asm.place(done_ret_lbl).expect("return");
+        asm.ret(Reg::EFFECT, &[r_val_or_fn]);
 
         let fid = self
             .builder
@@ -2755,13 +2756,8 @@ fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
                 rets: vec![ValueType::I64],
             },
         ),
-        make_closure: builder.host_sig_for(
-            SYM_MAKE_CLOSURE,
-            HostSig {
-                args: vec![ValueType::I64, ValueType::I64],
-                rets: vec![ValueType::I64],
-            },
-        ),
+        make_closure: builder.host_import(MAKE_CLOSURE),
+        closure_target: builder.host_import(CLOSURE_TARGET),
         call_dispatch: builder.host_sig_for(
             SYM_CALL_DISPATCH,
             HostSig {
