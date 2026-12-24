@@ -5,9 +5,9 @@
 //! tape's verified `SourceMap`, and writing a JSON coverage summary + per-line
 //! hit counts to `coverage/guest-coverage.json`.
 
-use execution_tape::program::{Pc, Program, SpanId};
+use execution_tape::program::{Pc, Program};
 use execution_tape::source::SourceMap;
-use execution_tape::trace::{CodeLocation, TraceLocation, TraceMask, TraceSink};
+use execution_tape::trace::{CodeLocation, SpanId, TraceLocation, TraceMask, TraceSink};
 use execution_tape::verifier::VerifiedProgram;
 use execution_tape::vm::Limits;
 use std::collections::{BTreeMap, BTreeSet};
