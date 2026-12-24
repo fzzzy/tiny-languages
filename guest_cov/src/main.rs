@@ -443,11 +443,16 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
         "6.8 Vectors",
         "6.9 Bytevectors",
         "6.10 Control Features",
+        "6.11 Exceptions",
+        "6.13 Input and output",
+        "Read syntax",
+        "6.14 System interface",
     ];
     const PRELUDE: &str = r#"
 (define __pass 0)
 (define (test-begin . args) #t)
 (define (test-end . args) #t)
+(define (test-assert name val) (test #t (if val #t #f)))
 (define (test expected actual)
   (if (equal? expected actual) (set! __pass (+ __pass 1)) #f))
 
@@ -698,6 +703,47 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                     }
                 }
             }
+            "6.11 Exceptions" => {
+                // Skip only the two `call-with-current-continuation` handlers (L1924-1936 & L1986-2016)
+                for (offset, l) in body_lines.iter_mut().enumerate() {
+                    let orig_ln = start_idx + 2 + offset;
+                    if (1924..=1936).contains(&orig_ln) || (1986..=2016).contains(&orig_ln) {
+                        *l = "";
+                    }
+                }
+            }
+            "6.13 Input and output" => {
+                // Stop before nested `(test-begin "Read syntax")` (which runs as its own section!)
+                if let Some(cut) = body_lines
+                    .iter()
+                    .position(|l| l.contains("(test-begin \"Read syntax\")"))
+                {
+                    for l in &mut body_lines[cut..] {
+                        *l = "";
+                    }
+                }
+            }
+            "Read syntax" => {
+                // Replace the 1-line `test-error` and 6-line `define-syntax test-write-syntax` with
+                // plain Scheme forms preserving exact 1-to-1 line numbering!
+                for (offset, l) in body_lines.iter_mut().enumerate() {
+                    let orig_ln = start_idx + 2 + offset;
+                    if orig_ln == 2287 {
+                        *l = "(test #t (guard (exn (else #t)) (read (open-input-string \"#7=#23=#200#\")) #f))";
+                    } else if orig_ln == 2364 {
+                        *l = "(define (test-write-syntax expect-str obj)";
+                    } else if orig_ln == 2365 {
+                        *l = "  (let ((out (open-output-string)))";
+                    } else if orig_ln == 2366 {
+                        *l = "    (write obj out)";
+                    } else if orig_ln == 2367 {
+                        *l = "    (test expect-str (get-output-string out))))";
+                    } else if orig_ln == 2368 || orig_ln == 2369 {
+                        *l = "";
+                    }
+                }
+            }
+            "6.14 System interface" => {}
             _ => {
                 for l in &mut body_lines {
                     if l.contains("string-ci=?)") || l.contains("((1 1) (2 4) (3 9)) =") {

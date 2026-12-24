@@ -125,10 +125,13 @@ fn unescape_scheme_string(raw: &str) -> String {
     while let Some(c) = chars.next() {
         if c == '\\' {
             match chars.next() {
+                Some('a') => out.push('\x07'),
+                Some('b') => out.push('\x08'),
                 Some('n') => out.push('\n'),
                 Some('r') => out.push('\r'),
                 Some('t') => out.push('\t'),
                 Some('"') => out.push('"'),
+                Some('|') => out.push('|'),
                 Some('\\') => out.push('\\'),
                 Some('x') => {
                     let mut hex = String::new();
@@ -324,6 +327,13 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
                 .map_err(|_| err_at(i.span(), format!("integer '{}' out of range", i.text())))?;
             Ok(Datum {
                 kind: DatumKind::Int(val),
+                range,
+            })
+        }
+        Some("pipe_symbol") => {
+            let ps = req_rule(node, "pipe-symbol");
+            Ok(Datum {
+                kind: DatumKind::Symbol(unescape_scheme_string(ps.text())),
                 range,
             })
         }

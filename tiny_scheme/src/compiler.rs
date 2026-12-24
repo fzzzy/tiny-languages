@@ -1479,6 +1479,157 @@ fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
                         }
                         return Ok(Expr::Begin(defs, range));
                     }
+                    "guard" => {
+                        // `(guard (var clause...) body...)`
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "guard expects (var clause...) and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let Some(g_parts) = args[0].as_list() else {
+                            return Err(CompileError {
+                                message: "guard header must be (var clause...)".into(),
+                                range: Some(args[0].range.clone()),
+                            });
+                        };
+                        let Some(exn_var) = g_parts.first().and_then(|d| d.as_symbol()) else {
+                            return Err(CompileError {
+                                message: "guard variable must be a symbol".into(),
+                                range: Some(args[0].range.clone()),
+                            });
+                        };
+                        let body = desugar_body(&args[1..], &range)?;
+                        // Build `cond` over guard clauses, defaulting to `(raise exn_var)` if none match!
+                        let mut cond_acc = Expr::Call {
+                            callee: Box::new(Expr::Var("raise".into(), range.clone())),
+                            args: vec![Expr::Var(exn_var.to_string(), range.clone())],
+                            range: range.clone(),
+                        };
+                        for clause in g_parts[1..].iter().rev() {
+                            let Some(parts) = clause.as_list() else {
+                                return Err(CompileError {
+                                    message: "guard clause must be a list".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            };
+                            if parts.is_empty() {
+                                return Err(CompileError {
+                                    message: "empty guard clause".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            }
+                            if parts[0].as_symbol() == Some("else") {
+                                cond_acc = desugar_body(&parts[1..], &clause.range)?;
+                            } else if parts.len() == 1 {
+                                let t = desugar(parts[0])?;
+                                cond_acc = Expr::Or(vec![t, cond_acc], clause.range.clone());
+                            } else if parts.len() == 3 && parts[1].as_symbol() == Some("=>") {
+                                let tmp = "__guard_tmp".to_string();
+                                let test_expr = desugar(parts[0])?;
+                                let fn_expr = desugar(parts[2])?;
+                                let call_fn = Expr::Call {
+                                    callee: Box::new(fn_expr),
+                                    args: vec![Expr::Var(tmp.clone(), clause.range.clone())],
+                                    range: clause.range.clone(),
+                                };
+                                cond_acc = Expr::Call {
+                                    callee: Box::new(Expr::Lambda {
+                                        name: None,
+                                        params: vec![tmp.clone()],
+                                        rest_param: None,
+                                        body: Box::new(Expr::If {
+                                            test: Box::new(Expr::Var(tmp, clause.range.clone())),
+                                            then_br: Box::new(call_fn),
+                                            else_br: Box::new(cond_acc),
+                                            range: clause.range.clone(),
+                                        }),
+                                        range: clause.range.clone(),
+                                    }),
+                                    args: vec![test_expr],
+                                    range: clause.range.clone(),
+                                };
+                            } else {
+                                let test = Box::new(desugar(parts[0])?);
+                                let then_br = Box::new(desugar_body(&parts[1..], &clause.range)?);
+                                cond_acc = Expr::If {
+                                    test,
+                                    then_br,
+                                    else_br: Box::new(cond_acc),
+                                    range: clause.range.clone(),
+                                };
+                            }
+                        }
+                        let res_var = "__guard_res".to_string();
+                        let handle_branch = Expr::Call {
+                            callee: Box::new(Expr::Lambda {
+                                name: None,
+                                params: vec![exn_var.to_string()],
+                                rest_param: None,
+                                body: Box::new(cond_acc),
+                                range: range.clone(),
+                            }),
+                            args: vec![Expr::Call {
+                                callee: Box::new(Expr::Var("__take-raised".into(), range.clone())),
+                                args: vec![],
+                                range: range.clone(),
+                            }],
+                            range: range.clone(),
+                        };
+                        let check_res = Expr::Call {
+                            callee: Box::new(Expr::Lambda {
+                                name: None,
+                                params: vec![res_var.clone()],
+                                rest_param: None,
+                                body: Box::new(Expr::Begin(
+                                    vec![
+                                        Expr::Call {
+                                            callee: Box::new(Expr::Var(
+                                                "__exn-leave".into(),
+                                                range.clone(),
+                                            )),
+                                            args: vec![],
+                                            range: range.clone(),
+                                        },
+                                        Expr::If {
+                                            test: Box::new(Expr::Call {
+                                                callee: Box::new(Expr::Var(
+                                                    "__raised?".into(),
+                                                    range.clone(),
+                                                )),
+                                                args: vec![Expr::Var(
+                                                    res_var.clone(),
+                                                    range.clone(),
+                                                )],
+                                                range: range.clone(),
+                                            }),
+                                            then_br: Box::new(handle_branch),
+                                            else_br: Box::new(Expr::Var(res_var, range.clone())),
+                                            range: range.clone(),
+                                        },
+                                    ],
+                                    range.clone(),
+                                )),
+                                range: range.clone(),
+                            }),
+                            args: vec![body],
+                            range: range.clone(),
+                        };
+                        return Ok(Expr::Begin(
+                            vec![
+                                Expr::Call {
+                                    callee: Box::new(Expr::Var(
+                                        "__exn-enter".into(),
+                                        range.clone(),
+                                    )),
+                                    args: vec![],
+                                    range: range.clone(),
+                                },
+                                check_res,
+                            ],
+                            range,
+                        ));
+                    }
                     _ => {}
                 }
             }
@@ -2547,6 +2698,34 @@ const R7RS_STDLIB: &str = r#"
 
 (define (vector-for-each proc . vecs)
   (apply for-each proc (map vector->list vecs)))
+
+(define __exn-handlers '())
+
+(define (with-exception-handler handler thunk)
+  (set! __exn-handlers (cons handler __exn-handlers))
+  (let ((res (thunk)))
+    (set! __exn-handlers (cdr __exn-handlers))
+    res))
+
+(define (raise-continuable obj)
+  (if (null? __exn-handlers)
+      (__raise-raw obj)
+      (let ((h (car __exn-handlers))
+            (saved __exn-handlers))
+        (set! __exn-handlers (cdr saved))
+        (let ((res (h obj)))
+          (set! __exn-handlers saved)
+          res))))
+
+(define (raise obj)
+  (if (null? __exn-handlers)
+      (__raise-raw obj)
+      (let ((h (car __exn-handlers))
+            (saved __exn-handlers))
+        (set! __exn-handlers (cdr saved))
+        (h obj)
+        (set! __exn-handlers saved)
+        (__raise-raw obj))))
 "#;
 
 /// Compile top-level Scheme datums into verified `execution_tape` bytecode.

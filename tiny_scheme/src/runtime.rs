@@ -18,6 +18,33 @@ use std::io::Write;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
+pub enum PortData {
+    TextInput {
+        buf: String,
+        pos: usize,
+        fold_case: bool,
+    },
+    TextOutput {
+        buf: String,
+        is_stdout: bool,
+    },
+    BinInput {
+        buf: Vec<u8>,
+        pos: usize,
+    },
+    BinOutput {
+        buf: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    General,
+    Read,
+    File,
+}
+
+#[derive(Debug, Clone)]
 pub enum SchemeVal {
     Nil,
     Bool(bool),
@@ -31,9 +58,29 @@ pub enum SchemeVal {
     Vector(Vec<i64>),
     Bytevector(Vec<u8>),
     Values(Vec<i64>),
-    Promise { done: bool, val: i64 },
-    Record { tag: i64, fields: Vec<i64> },
-    Closure { func_id: i64, env: i64 },
+    Promise {
+        done: bool,
+        val: i64,
+    },
+    Record {
+        tag: i64,
+        fields: Vec<i64>,
+    },
+    Eof,
+    Port {
+        open: bool,
+        data: PortData,
+    },
+    ErrorObj {
+        kind: ErrorKind,
+        message: String,
+        irritants: i64,
+    },
+    Raised,
+    Closure {
+        func_id: i64,
+        env: i64,
+    },
     Primitive(i64),
     ApplyBuiltin,
 }
@@ -44,6 +91,7 @@ struct EnvFrame {
     bindings: HashMap<i64, i64>,
 }
 
+const VAL_RAISED: i64 = 8;
 const P_ADD: i64 = 1;
 const P_SUB: i64 = 2;
 const P_MUL: i64 = 3;
@@ -221,6 +269,63 @@ const P_RECORD_P: i64 = 170;
 const P_RECORD_REF: i64 = 171;
 const P_RECORD_SET: i64 = 172;
 const P_ERROR: i64 = 173;
+const P_WRITE_SIMPLE: i64 = 174;
+const P_WRITE_SHARED: i64 = 175;
+const P_PORT_P: i64 = 176;
+const P_INPUT_PORT_P: i64 = 177;
+const P_OUTPUT_PORT_P: i64 = 178;
+const P_TEXTUAL_PORT_P: i64 = 179;
+const P_BINARY_PORT_P: i64 = 180;
+const P_INPUT_PORT_OPEN_P: i64 = 181;
+const P_OUTPUT_PORT_OPEN_P: i64 = 182;
+const P_CUR_IN_PORT: i64 = 183;
+const P_CUR_OUT_PORT: i64 = 184;
+const P_CUR_ERR_PORT: i64 = 185;
+const P_OPEN_IN_STR: i64 = 186;
+const P_OPEN_OUT_STR: i64 = 187;
+const P_GET_OUT_STR: i64 = 188;
+const P_OPEN_IN_BV: i64 = 189;
+const P_OPEN_OUT_BV: i64 = 190;
+const P_GET_OUT_BV: i64 = 191;
+const P_CLOSE_PORT: i64 = 192;
+const P_EOF_OBJ: i64 = 193;
+const P_EOF_OBJ_P: i64 = 194;
+const P_CHAR_READY_P: i64 = 195;
+const P_U8_READY_P: i64 = 196;
+const P_READ: i64 = 197;
+const P_READ_CHAR: i64 = 198;
+const P_PEEK_CHAR: i64 = 199;
+const P_READ_LINE: i64 = 200;
+const P_READ_STRING: i64 = 201;
+const P_WRITE_CHAR: i64 = 202;
+const P_WRITE_STRING: i64 = 203;
+const P_FLUSH_OUT: i64 = 204;
+const P_READ_U8: i64 = 205;
+const P_PEEK_U8: i64 = 206;
+const P_READ_BV: i64 = 207;
+const P_READ_BV_BANG: i64 = 208;
+const P_WRITE_U8: i64 = 209;
+const P_WRITE_BV: i64 = 210;
+const P_GET_ENV_VAR: i64 = 211;
+const P_GET_ENV_VARS: i64 = 212;
+const P_COMMAND_LINE: i64 = 213;
+const P_CURRENT_SECOND: i64 = 214;
+const P_CURRENT_JIFFY: i64 = 215;
+const P_JIFFIES_PER_SEC: i64 = 216;
+const P_FEATURES: i64 = 217;
+const P_FILE_EXISTS_P: i64 = 218;
+const P_DELETE_FILE: i64 = 219;
+const P_OPEN_IN_FILE: i64 = 220;
+const P_ERROR_OBJ_P: i64 = 221;
+const P_ERROR_OBJ_MSG: i64 = 222;
+const P_ERROR_OBJ_IRR: i64 = 223;
+const P_READ_ERR_P: i64 = 224;
+const P_FILE_ERR_P: i64 = 225;
+const P_EXN_ENTER: i64 = 226;
+const P_EXN_LEAVE: i64 = 227;
+const P_IS_RAISED: i64 = 228;
+const P_TAKE_RAISED: i64 = 229;
+const P_RAISE_RAW: i64 = 230;
 
 const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("+", P_ADD),
@@ -396,6 +501,65 @@ const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("__record-ref", P_RECORD_REF),
     ("__record-set!", P_RECORD_SET),
     ("error", P_ERROR),
+    ("write-simple", P_WRITE_SIMPLE),
+    ("write-shared", P_WRITE_SHARED),
+    ("port?", P_PORT_P),
+    ("input-port?", P_INPUT_PORT_P),
+    ("output-port?", P_OUTPUT_PORT_P),
+    ("textual-port?", P_TEXTUAL_PORT_P),
+    ("binary-port?", P_BINARY_PORT_P),
+    ("input-port-open?", P_INPUT_PORT_OPEN_P),
+    ("output-port-open?", P_OUTPUT_PORT_OPEN_P),
+    ("current-input-port", P_CUR_IN_PORT),
+    ("current-output-port", P_CUR_OUT_PORT),
+    ("current-error-port", P_CUR_ERR_PORT),
+    ("open-input-string", P_OPEN_IN_STR),
+    ("open-output-string", P_OPEN_OUT_STR),
+    ("get-output-string", P_GET_OUT_STR),
+    ("open-input-bytevector", P_OPEN_IN_BV),
+    ("open-output-bytevector", P_OPEN_OUT_BV),
+    ("get-output-bytevector", P_GET_OUT_BV),
+    ("close-port", P_CLOSE_PORT),
+    ("close-input-port", P_CLOSE_PORT),
+    ("close-output-port", P_CLOSE_PORT),
+    ("eof-object", P_EOF_OBJ),
+    ("eof-object?", P_EOF_OBJ_P),
+    ("char-ready?", P_CHAR_READY_P),
+    ("u8-ready?", P_U8_READY_P),
+    ("read", P_READ),
+    ("read-char", P_READ_CHAR),
+    ("peek-char", P_PEEK_CHAR),
+    ("read-line", P_READ_LINE),
+    ("read-string", P_READ_STRING),
+    ("write-char", P_WRITE_CHAR),
+    ("write-string", P_WRITE_STRING),
+    ("flush-output-port", P_FLUSH_OUT),
+    ("read-u8", P_READ_U8),
+    ("peek-u8", P_PEEK_U8),
+    ("read-bytevector", P_READ_BV),
+    ("read-bytevector!", P_READ_BV_BANG),
+    ("write-u8", P_WRITE_U8),
+    ("write-bytevector", P_WRITE_BV),
+    ("get-environment-variable", P_GET_ENV_VAR),
+    ("get-environment-variables", P_GET_ENV_VARS),
+    ("command-line", P_COMMAND_LINE),
+    ("current-second", P_CURRENT_SECOND),
+    ("current-jiffy", P_CURRENT_JIFFY),
+    ("jiffies-per-second", P_JIFFIES_PER_SEC),
+    ("features", P_FEATURES),
+    ("file-exists?", P_FILE_EXISTS_P),
+    ("delete-file", P_DELETE_FILE),
+    ("open-input-file", P_OPEN_IN_FILE),
+    ("error-object?", P_ERROR_OBJ_P),
+    ("error-object-message", P_ERROR_OBJ_MSG),
+    ("error-object-irritants", P_ERROR_OBJ_IRR),
+    ("read-error?", P_READ_ERR_P),
+    ("file-error?", P_FILE_ERR_P),
+    ("__exn-enter", P_EXN_ENTER),
+    ("__exn-leave", P_EXN_LEAVE),
+    ("__raised?", P_IS_RAISED),
+    ("__take-raised", P_TAKE_RAISED),
+    ("__raise-raw", P_RAISE_RAW),
 ];
 
 /// Mutable heap, lexical environment arena, and output stream for a Scheme run.
@@ -404,20 +568,58 @@ pub struct SchemeHostState<W> {
     heap: Vec<SchemeVal>,
     symbols: HashMap<String, i64>,
     envs: Vec<EnvFrame>,
+    eof_handle: i64,
+    stdin_port: i64,
+    stdout_port: i64,
+    stderr_port: i64,
+    start_instant: std::time::Instant,
+    exn_depth: usize,
+    raised_exn: Option<i64>,
 }
 
 impl<W> SchemeHostState<W> {
     pub fn new(writer: W) -> Self {
+        let heap = vec![
+            SchemeVal::Nil,
+            SchemeVal::Bool(false),
+            SchemeVal::Bool(true),
+            SchemeVal::Void,
+            SchemeVal::Eof,
+            SchemeVal::Port {
+                open: true,
+                data: PortData::TextInput {
+                    buf: String::new(),
+                    pos: 0,
+                    fold_case: false,
+                },
+            },
+            SchemeVal::Port {
+                open: true,
+                data: PortData::TextOutput {
+                    buf: String::new(),
+                    is_stdout: true,
+                },
+            },
+            SchemeVal::Port {
+                open: true,
+                data: PortData::TextOutput {
+                    buf: String::new(),
+                    is_stdout: true,
+                },
+            },
+        ];
         Self {
             writer,
-            heap: vec![
-                SchemeVal::Nil,
-                SchemeVal::Bool(false),
-                SchemeVal::Bool(true),
-                SchemeVal::Void,
-            ],
+            heap,
             symbols: HashMap::new(),
             envs: Vec::new(),
+            eof_handle: 4,
+            stdin_port: 5,
+            stdout_port: 6,
+            stderr_port: 7,
+            start_instant: std::time::Instant::now(),
+            exn_depth: 0,
+            raised_exn: None,
         }
     }
 
@@ -485,6 +687,10 @@ impl<W> SchemeHostState<W> {
             }
             Some(SchemeVal::Promise { .. }) => "#<promise>".into(),
             Some(SchemeVal::Record { tag, .. }) => format!("#<record:{tag}>"),
+            Some(SchemeVal::Eof) => "#<eof>".into(),
+            Some(SchemeVal::Port { .. }) => "#<port>".into(),
+            Some(SchemeVal::ErrorObj { message, .. }) => format!("#<error:{message}>"),
+            Some(SchemeVal::Raised) => "#<raised>".into(),
             Some(SchemeVal::Void) => "#<void>".into(),
             Some(SchemeVal::Int(n)) => n.to_string(),
             Some(SchemeVal::Float(f)) => {
@@ -534,6 +740,266 @@ impl<W> SchemeHostState<W> {
                 }
             }
         }
+    }
+
+    /// R7RS-compliant `write` / `write-shared` / `write-simple` serializer:
+    /// detects cycles (and shared pairs/vectors when `always_shared == true`)
+    /// using `#0=...` / `#0#` datum labels and formats special symbols with `|...|`.
+    pub fn format_write(&self, root: i64, always_shared: bool) -> String {
+        use std::collections::{HashMap, HashSet};
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        let mut cyclic: HashSet<i64> = HashSet::new();
+        let mut stack: HashSet<i64> = HashSet::new();
+        fn scan<W>(
+            s: &SchemeHostState<W>,
+            h: i64,
+            counts: &mut HashMap<i64, usize>,
+            cyclic: &mut HashSet<i64>,
+            stack: &mut HashSet<i64>,
+        ) {
+            if !matches!(
+                s.heap.get(h as usize),
+                Some(SchemeVal::Pair(_, _) | SchemeVal::Vector(_))
+            ) {
+                return;
+            }
+            let c = counts.entry(h).or_insert(0);
+            *c += 1;
+            if *c > 1 {
+                if stack.contains(&h) {
+                    cyclic.insert(h);
+                }
+                return;
+            }
+            stack.insert(h);
+            match s.heap.get(h as usize) {
+                Some(SchemeVal::Pair(a, d)) => {
+                    scan(s, *a, counts, cyclic, stack);
+                    scan(s, *d, counts, cyclic, stack);
+                }
+                Some(SchemeVal::Vector(elems)) => {
+                    for &e in elems {
+                        scan(s, e, counts, cyclic, stack);
+                    }
+                }
+                _ => {}
+            }
+            stack.remove(&h);
+        }
+        scan(self, root, &mut counts, &mut cyclic, &mut stack);
+
+        let mut labels: HashMap<i64, usize> = HashMap::new();
+        let mut next_label = 0usize;
+        let mut out = String::new();
+
+        #[allow(clippy::too_many_arguments)]
+        fn emit<W>(
+            s: &SchemeHostState<W>,
+            h: i64,
+            always_shared: bool,
+            counts: &HashMap<i64, usize>,
+            cyclic: &HashSet<i64>,
+            labels: &mut HashMap<i64, usize>,
+            next_label: &mut usize,
+            out: &mut String,
+        ) {
+            let needs_label = if always_shared {
+                counts.get(&h).copied().unwrap_or(0) > 1
+            } else {
+                cyclic.contains(&h)
+            };
+            if needs_label {
+                if let Some(&id) = labels.get(&h) {
+                    out.push_str(&format!("#{id}#"));
+                    return;
+                }
+                let id = *next_label;
+                *next_label += 1;
+                labels.insert(h, id);
+                out.push_str(&format!("#{id}="));
+            }
+            match s.heap.get(h as usize) {
+                Some(SchemeVal::Symbol(sym)) => out.push_str(&format_r7rs_symbol(sym)),
+                Some(SchemeVal::Pair(a, d)) => {
+                    out.push('(');
+                    emit(
+                        s,
+                        *a,
+                        always_shared,
+                        counts,
+                        cyclic,
+                        labels,
+                        next_label,
+                        out,
+                    );
+                    let mut cur = *d;
+                    loop {
+                        let tail_labeled = if always_shared {
+                            counts.get(&cur).copied().unwrap_or(0) > 1
+                        } else {
+                            cyclic.contains(&cur)
+                        };
+                        if tail_labeled {
+                            out.push_str(" . ");
+                            emit(
+                                s,
+                                cur,
+                                always_shared,
+                                counts,
+                                cyclic,
+                                labels,
+                                next_label,
+                                out,
+                            );
+                            out.push(')');
+                            return;
+                        }
+                        match s.heap.get(cur as usize) {
+                            Some(SchemeVal::Nil) => {
+                                out.push(')');
+                                return;
+                            }
+                            Some(SchemeVal::Pair(na, nd)) => {
+                                out.push(' ');
+                                emit(
+                                    s,
+                                    *na,
+                                    always_shared,
+                                    counts,
+                                    cyclic,
+                                    labels,
+                                    next_label,
+                                    out,
+                                );
+                                cur = *nd;
+                            }
+                            _ => {
+                                out.push_str(" . ");
+                                emit(
+                                    s,
+                                    cur,
+                                    always_shared,
+                                    counts,
+                                    cyclic,
+                                    labels,
+                                    next_label,
+                                    out,
+                                );
+                                out.push(')');
+                                return;
+                            }
+                        }
+                    }
+                }
+                Some(SchemeVal::Vector(elems)) => {
+                    out.push_str("#(");
+                    for (i, &e) in elems.iter().enumerate() {
+                        if i > 0 {
+                            out.push(' ');
+                        }
+                        emit(s, e, always_shared, counts, cyclic, labels, next_label, out);
+                    }
+                    out.push(')');
+                }
+                _ => out.push_str(&s.format_val(h, true)),
+            }
+        }
+        emit(
+            self,
+            root,
+            always_shared,
+            &counts,
+            &cyclic,
+            &mut labels,
+            &mut next_label,
+            &mut out,
+        );
+        out
+    }
+
+    fn materialize_read_datum(
+        &mut self,
+        d: &crate::reader::ReadDatum,
+        labels: &mut HashMap<u32, i64>,
+    ) -> Result<i64, HostError> {
+        use crate::reader::ReadDatum;
+        match d {
+            ReadDatum::Eof => Ok(self.eof_handle),
+            ReadDatum::Nil => Ok(VAL_NIL),
+            ReadDatum::Bool(b) => Ok(bval(*b)),
+            ReadDatum::Char(c) => Ok(self.alloc(SchemeVal::Char(*c))),
+            ReadDatum::Int(n) => Ok(self.alloc(SchemeVal::Int(*n))),
+            ReadDatum::Float(f) => Ok(self.alloc(SchemeVal::Float(*f))),
+            ReadDatum::Str(s) => Ok(self.alloc(SchemeVal::Str(s.clone()))),
+            ReadDatum::Symbol(s) => Ok(self.intern(s)),
+            ReadDatum::Bytevector(b) => Ok(self.alloc(SchemeVal::Bytevector(b.clone()))),
+            ReadDatum::Pair(a, d) => {
+                let ha = self.materialize_read_datum(a, labels)?;
+                let hd = self.materialize_read_datum(d, labels)?;
+                Ok(self.alloc(SchemeVal::Pair(ha, hd)))
+            }
+            ReadDatum::Vector(elems) => {
+                let mut hs = Vec::with_capacity(elems.len());
+                for e in elems {
+                    hs.push(self.materialize_read_datum(e, labels)?);
+                }
+                Ok(self.alloc(SchemeVal::Vector(hs)))
+            }
+            ReadDatum::LabelRef(id) => labels.get(id).copied().ok_or(HostError::Failed),
+            ReadDatum::LabelDef(id, inner) => match inner.as_ref() {
+                ReadDatum::Pair(a, d) => {
+                    let placeholder = self.alloc(SchemeVal::Pair(VAL_NIL, VAL_NIL));
+                    labels.insert(*id, placeholder);
+                    let ha = self.materialize_read_datum(a, labels)?;
+                    let hd = self.materialize_read_datum(d, labels)?;
+                    if let Some(SchemeVal::Pair(ca, cd)) = self.heap.get_mut(placeholder as usize) {
+                        *ca = ha;
+                        *cd = hd;
+                    }
+                    Ok(placeholder)
+                }
+                ReadDatum::Vector(elems) => {
+                    let placeholder = self.alloc(SchemeVal::Vector(Vec::new()));
+                    labels.insert(*id, placeholder);
+                    let mut hs = Vec::with_capacity(elems.len());
+                    for e in elems {
+                        hs.push(self.materialize_read_datum(e, labels)?);
+                    }
+                    if let Some(SchemeVal::Vector(slot)) = self.heap.get_mut(placeholder as usize) {
+                        *slot = hs;
+                    }
+                    Ok(placeholder)
+                }
+                other => {
+                    let h = self.materialize_read_datum(other, labels)?;
+                    labels.insert(*id, h);
+                    Ok(h)
+                }
+            },
+        }
+    }
+
+    fn raise_value(&mut self, val: i64) -> Result<i64, HostError> {
+        if self.exn_depth > 0 {
+            self.raised_exn = Some(val);
+            Ok(VAL_RAISED)
+        } else {
+            Err(HostError::Failed)
+        }
+    }
+
+    fn raise_error(
+        &mut self,
+        kind: ErrorKind,
+        message: String,
+        irritants: i64,
+    ) -> Result<i64, HostError> {
+        let obj = self.alloc(SchemeVal::ErrorObj {
+            kind,
+            message,
+            irritants,
+        });
+        self.raise_value(obj)
     }
 
     fn unpack_list(&self, mut list: i64) -> Result<Vec<i64>, HostError> {
@@ -630,6 +1096,45 @@ impl Num {
             Num::Float(f) => f,
         }
     }
+}
+
+fn format_r7rs_symbol(sym: &str) -> String {
+    let lower = sym.to_ascii_lowercase();
+    let starts_numeric_or_peculiar = (sym.starts_with('+') || sym.starts_with('-'))
+        && sym.len() > 1
+        && (lower[1..].starts_with("inf.0")
+            || lower[1..].starts_with("nan.0")
+            || lower == "+i"
+            || lower == "-i"
+            || sym.as_bytes()[1].is_ascii_digit()
+            || sym.as_bytes()[1] == b'.');
+    let needs_pipes = sym.is_empty()
+        || sym == "."
+        || sym.starts_with('@')
+        || starts_numeric_or_peculiar
+        || sym.parse::<i64>().is_ok()
+        || sym.parse::<f64>().is_ok()
+        || sym.chars().any(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '(' | ')' | '"' | ';' | '|' | '\\' | ',' | '\'' | '`' | '#'
+                )
+        });
+    if !needs_pipes {
+        return sym.to_string();
+    }
+    let mut out = String::with_capacity(sym.len() + 2);
+    out.push('|');
+    for ch in sym.chars() {
+        match ch {
+            '|' => out.push_str("\\|"),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out.push('|');
+    out
 }
 
 fn bval(b: bool) -> i64 {
@@ -900,6 +1405,11 @@ fn h_call_dispatch<W>(
     let [ValueRef::I64(fn_val)] = args else {
         unreachable!("verified HostSig");
     };
+    if *fn_val == VAL_RAISED {
+        rets[0] = Value::I64(DISPATCH_PRIMITIVE);
+        rets[1] = Value::I64(P_RAISE_RAW);
+        return Ok(0);
+    }
     match *s.get(*fn_val)? {
         SchemeVal::Closure { func_id, env } => {
             rets[0] = Value::I64(func_id);
@@ -955,6 +1465,14 @@ fn h_prim_apply<W: Write>(
         unreachable!("verified HostSig");
     };
     let argv = s.unpack_list(*arg_list)?;
+    if !matches!(
+        *pid,
+        P_EXN_ENTER | P_EXN_LEAVE | P_IS_RAISED | P_TAKE_RAISED
+    ) && argv.contains(&VAL_RAISED)
+    {
+        rets[0] = Value::I64(VAL_RAISED);
+        return Ok(0);
+    }
     let out = match *pid {
         P_ADD => {
             let mut is_float = false;
@@ -1671,31 +2189,64 @@ fn h_prim_apply<W: Write>(
             let cloned = txt.clone();
             s.intern(&cloned)
         }
-        P_DISPLAY => {
-            let [a] = argv.as_slice() else {
+        P_DISPLAY | P_WRITE | P_WRITE_SIMPLE | P_WRITE_SHARED => {
+            if argv.is_empty() || argv.len() > 2 {
                 return Err(HostError::Failed);
+            }
+            let txt = match *pid {
+                P_DISPLAY => s.format_val(argv[0], false),
+                P_WRITE_SIMPLE => s.format_val(argv[0], true),
+                P_WRITE_SHARED => s.format_write(argv[0], true),
+                _ => s.format_write(argv[0], false),
             };
-            let txt = s.format_val(*a, false);
-            s.writer
-                .write_all(txt.as_bytes())
-                .map_err(|_| HostError::Failed)?;
-            let _ = s.writer.flush();
-            VAL_VOID
-        }
-        P_WRITE => {
-            let [a] = argv.as_slice() else {
-                return Err(HostError::Failed);
-            };
-            let txt = s.format_val(*a, true);
-            s.writer
-                .write_all(txt.as_bytes())
-                .map_err(|_| HostError::Failed)?;
-            let _ = s.writer.flush();
+            if argv.len() == 2 {
+                match s.heap.get_mut(argv[1] as usize) {
+                    Some(SchemeVal::Port {
+                        open: true,
+                        data: PortData::TextOutput { buf, is_stdout },
+                    }) => {
+                        if *is_stdout {
+                            s.writer
+                                .write_all(txt.as_bytes())
+                                .map_err(|_| HostError::Failed)?;
+                            let _ = s.writer.flush();
+                        } else {
+                            buf.push_str(&txt);
+                        }
+                    }
+                    _ => return Err(HostError::Failed),
+                }
+            } else {
+                s.writer
+                    .write_all(txt.as_bytes())
+                    .map_err(|_| HostError::Failed)?;
+                let _ = s.writer.flush();
+            }
             VAL_VOID
         }
         P_NEWLINE => {
-            s.writer.write_all(b"\n").map_err(|_| HostError::Failed)?;
-            let _ = s.writer.flush();
+            if argv.len() > 1 {
+                return Err(HostError::Failed);
+            }
+            if argv.len() == 1 {
+                match s.heap.get_mut(argv[0] as usize) {
+                    Some(SchemeVal::Port {
+                        open: true,
+                        data: PortData::TextOutput { buf, is_stdout },
+                    }) => {
+                        if *is_stdout {
+                            s.writer.write_all(b"\n").map_err(|_| HostError::Failed)?;
+                            let _ = s.writer.flush();
+                        } else {
+                            buf.push('\n');
+                        }
+                    }
+                    _ => return Err(HostError::Failed),
+                }
+            } else {
+                s.writer.write_all(b"\n").map_err(|_| HostError::Failed)?;
+                let _ = s.writer.flush();
+            }
             VAL_VOID
         }
         P_BOOL_EQ => {
@@ -2844,7 +3395,729 @@ fn h_prim_apply<W: Write>(
                 _ => return Err(HostError::Failed),
             }
         }
-        P_ERROR => return Err(HostError::Failed),
+        P_ERROR => {
+            if argv.is_empty() {
+                return Err(HostError::Failed);
+            }
+            let msg = match s.get(argv[0])? {
+                SchemeVal::Str(t) => t.clone(),
+                _ => s.format_val(argv[0], false),
+            };
+            let irr = s.pack_list(&argv[1..], VAL_NIL);
+            s.raise_error(ErrorKind::General, msg, irr)?
+        }
+        P_EXN_ENTER => {
+            s.exn_depth += 1;
+            VAL_VOID
+        }
+        P_EXN_LEAVE => {
+            s.exn_depth = s.exn_depth.saturating_sub(1);
+            VAL_VOID
+        }
+        P_IS_RAISED => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(*a == VAL_RAISED || s.raised_exn.is_some())
+        }
+        P_TAKE_RAISED => s.raised_exn.take().unwrap_or(VAL_FALSE),
+        P_RAISE_RAW => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            s.raise_value(*a)?
+        }
+        // ---- 6.13 Input and Output ----
+        P_PORT_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(s.get(*a)?, SchemeVal::Port { .. }))
+        }
+        P_INPUT_PORT_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::Port {
+                    data: PortData::TextInput { .. } | PortData::BinInput { .. },
+                    ..
+                }
+            ))
+        }
+        P_OUTPUT_PORT_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::Port {
+                    data: PortData::TextOutput { .. } | PortData::BinOutput { .. },
+                    ..
+                }
+            ))
+        }
+        P_TEXTUAL_PORT_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::Port {
+                    data: PortData::TextInput { .. } | PortData::TextOutput { .. },
+                    ..
+                }
+            ))
+        }
+        P_BINARY_PORT_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::Port {
+                    data: PortData::BinInput { .. } | PortData::BinOutput { .. },
+                    ..
+                }
+            ))
+        }
+        P_INPUT_PORT_OPEN_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::Port {
+                    open: true,
+                    data: PortData::TextInput { .. } | PortData::BinInput { .. }
+                }
+            ))
+        }
+        P_OUTPUT_PORT_OPEN_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::Port {
+                    open: true,
+                    data: PortData::TextOutput { .. } | PortData::BinOutput { .. }
+                }
+            ))
+        }
+        P_CUR_IN_PORT => s.stdin_port,
+        P_CUR_OUT_PORT => s.stdout_port,
+        P_CUR_ERR_PORT => s.stderr_port,
+        P_OPEN_IN_STR => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::Str(txt) = s.get(*a)? else {
+                return Err(HostError::Failed);
+            };
+            let buf = txt.clone();
+            s.alloc(SchemeVal::Port {
+                open: true,
+                data: PortData::TextInput {
+                    buf,
+                    pos: 0,
+                    fold_case: false,
+                },
+            })
+        }
+        P_OPEN_OUT_STR => s.alloc(SchemeVal::Port {
+            open: true,
+            data: PortData::TextOutput {
+                buf: String::new(),
+                is_stdout: false,
+            },
+        }),
+        P_GET_OUT_STR => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::Port {
+                data: PortData::TextOutput { buf, .. },
+                ..
+            } = s.get(*a)?
+            else {
+                return Err(HostError::Failed);
+            };
+            let txt = buf.clone();
+            s.alloc(SchemeVal::Str(txt))
+        }
+        P_OPEN_IN_BV => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::Bytevector(bv) = s.get(*a)? else {
+                return Err(HostError::Failed);
+            };
+            let buf = bv.clone();
+            s.alloc(SchemeVal::Port {
+                open: true,
+                data: PortData::BinInput { buf, pos: 0 },
+            })
+        }
+        P_OPEN_OUT_BV => s.alloc(SchemeVal::Port {
+            open: true,
+            data: PortData::BinOutput { buf: Vec::new() },
+        }),
+        P_GET_OUT_BV => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::Port {
+                data: PortData::BinOutput { buf },
+                ..
+            } = s.get(*a)?
+            else {
+                return Err(HostError::Failed);
+            };
+            let cloned = buf.clone();
+            s.alloc(SchemeVal::Bytevector(cloned))
+        }
+        P_CLOSE_PORT => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match s.heap.get_mut(*a as usize) {
+                Some(SchemeVal::Port { open, .. }) => {
+                    *open = false;
+                    VAL_VOID
+                }
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_EOF_OBJ => s.eof_handle,
+        P_EOF_OBJ_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(s.get(*a)?, SchemeVal::Eof))
+        }
+        P_CHAR_READY_P => {
+            let p = argv.first().copied().unwrap_or(s.stdin_port);
+            bval(matches!(
+                s.get(p)?,
+                SchemeVal::Port {
+                    open: true,
+                    data: PortData::TextInput { .. }
+                }
+            ))
+        }
+        P_U8_READY_P => {
+            let p = argv.first().copied().unwrap_or(s.stdin_port);
+            bval(matches!(
+                s.get(p)?,
+                SchemeVal::Port {
+                    open: true,
+                    data: PortData::BinInput { .. }
+                }
+            ))
+        }
+        P_READ => {
+            let p = argv.first().copied().unwrap_or(s.stdin_port);
+            let (buf, pos, fc) = match s.get(p)? {
+                SchemeVal::Port {
+                    open: true,
+                    data:
+                        PortData::TextInput {
+                            buf,
+                            pos,
+                            fold_case,
+                        },
+                } => (buf.clone(), *pos, *fold_case),
+                _ => return Err(HostError::Failed),
+            };
+            let mut rdr = crate::reader::R7rsReader::new(&buf, pos, fc);
+            let datum = match rdr.read_datum() {
+                Ok(d) => d,
+                Err(err) => {
+                    rets[0] = Value::I64(s.raise_error(ErrorKind::Read, err.0, VAL_NIL)?);
+                    return Ok(0);
+                }
+            };
+            let new_pos = rdr.pos;
+            let new_fc = rdr.fold_case;
+            if let Some(SchemeVal::Port {
+                data: PortData::TextInput { pos, fold_case, .. },
+                ..
+            }) = s.heap.get_mut(p as usize)
+            {
+                *pos = new_pos;
+                *fold_case = new_fc;
+            }
+            let mut labels = HashMap::new();
+            s.materialize_read_datum(&datum, &mut labels)?
+        }
+        P_READ_CHAR | P_PEEK_CHAR => {
+            let p = argv.first().copied().unwrap_or(s.stdin_port);
+            let ch_opt = match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::TextInput { buf, pos, .. },
+                }) => {
+                    let ch = buf[*pos..].chars().next();
+                    if *pid == P_READ_CHAR
+                        && let Some(c) = ch
+                    {
+                        *pos += c.len_utf8();
+                    }
+                    ch
+                }
+                _ => {
+                    rets[0] = Value::I64(s.raise_error(
+                        ErrorKind::Read,
+                        "port is closed".into(),
+                        VAL_NIL,
+                    )?);
+                    return Ok(0);
+                }
+            };
+            match ch_opt {
+                Some(c) => s.alloc(SchemeVal::Char(c)),
+                None => s.eof_handle,
+            }
+        }
+        P_READ_LINE => {
+            let p = argv.first().copied().unwrap_or(s.stdin_port);
+            let line_opt = match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::TextInput { buf, pos, .. },
+                }) => {
+                    if *pos >= buf.len() {
+                        None
+                    } else {
+                        let rest = &buf[*pos..];
+                        if let Some(nl) = rest.find('\n') {
+                            let line = rest[..nl].trim_end_matches('\r').to_string();
+                            *pos += nl + 1;
+                            Some(line)
+                        } else {
+                            let line = rest.to_string();
+                            *pos = buf.len();
+                            Some(line)
+                        }
+                    }
+                }
+                _ => return Err(HostError::Failed),
+            };
+            match line_opt {
+                Some(txt) => s.alloc(SchemeVal::Str(txt)),
+                None => s.eof_handle,
+            }
+        }
+        P_READ_STRING => {
+            if argv.is_empty() || argv.len() > 2 {
+                return Err(HostError::Failed);
+            }
+            let k = usize::try_from(s.as_int(argv[0])?).map_err(|_| HostError::Failed)?;
+            let p = argv.get(1).copied().unwrap_or(s.stdin_port);
+            let out_opt = match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::TextInput { buf, pos, .. },
+                }) => {
+                    if k == 0 {
+                        Some(String::new())
+                    } else if *pos >= buf.len() {
+                        None
+                    } else {
+                        let mut taken = String::new();
+                        let mut adv = 0usize;
+                        for ch in buf[*pos..].chars().take(k) {
+                            taken.push(ch);
+                            adv += ch.len_utf8();
+                        }
+                        *pos += adv;
+                        Some(taken)
+                    }
+                }
+                _ => return Err(HostError::Failed),
+            };
+            match out_opt {
+                Some(txt) => s.alloc(SchemeVal::Str(txt)),
+                None => s.eof_handle,
+            }
+        }
+        P_WRITE_CHAR => {
+            if argv.is_empty() || argv.len() > 2 {
+                return Err(HostError::Failed);
+            }
+            let SchemeVal::Char(ch) = *s.get(argv[0])? else {
+                return Err(HostError::Failed);
+            };
+            let p = argv.get(1).copied().unwrap_or(s.stdout_port);
+            match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::TextOutput { buf, is_stdout },
+                }) => {
+                    if *is_stdout {
+                        let mut tmp = [0u8; 4];
+                        s.writer
+                            .write_all(ch.encode_utf8(&mut tmp).as_bytes())
+                            .map_err(|_| HostError::Failed)?;
+                        let _ = s.writer.flush();
+                    } else {
+                        buf.push(ch);
+                    }
+                    VAL_VOID
+                }
+                _ => s.raise_error(ErrorKind::File, "port is closed".into(), VAL_NIL)?,
+            }
+        }
+        P_WRITE_STRING => {
+            if argv.is_empty() || argv.len() > 4 {
+                return Err(HostError::Failed);
+            }
+            let SchemeVal::Str(txt) = s.get(argv[0])? else {
+                return Err(HostError::Failed);
+            };
+            let chars: Vec<char> = txt.chars().collect();
+            let p = argv.get(1).copied().unwrap_or(s.stdout_port);
+            let start = if argv.len() >= 3 {
+                usize::try_from(s.as_int(argv[2])?).map_err(|_| HostError::Failed)?
+            } else {
+                0
+            };
+            let end = if argv.len() == 4 {
+                usize::try_from(s.as_int(argv[3])?).map_err(|_| HostError::Failed)?
+            } else {
+                chars.len()
+            };
+            if start > end || end > chars.len() {
+                return Err(HostError::Failed);
+            }
+            let sub: String = chars[start..end].iter().collect();
+            match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::TextOutput { buf, is_stdout },
+                }) => {
+                    if *is_stdout {
+                        s.writer
+                            .write_all(sub.as_bytes())
+                            .map_err(|_| HostError::Failed)?;
+                        let _ = s.writer.flush();
+                    } else {
+                        buf.push_str(&sub);
+                    }
+                    VAL_VOID
+                }
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_FLUSH_OUT => {
+            let _ = s.writer.flush();
+            VAL_VOID
+        }
+        P_READ_U8 | P_PEEK_U8 => {
+            let p = argv.first().copied().unwrap_or(s.stdin_port);
+            let b_opt = match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::BinInput { buf, pos },
+                }) => {
+                    let b = buf.get(*pos).copied();
+                    if *pid == P_READ_U8 && b.is_some() {
+                        *pos += 1;
+                    }
+                    b
+                }
+                _ => return Err(HostError::Failed),
+            };
+            match b_opt {
+                Some(b) => s.alloc(SchemeVal::Int(i64::from(b))),
+                None => s.eof_handle,
+            }
+        }
+        P_READ_BV => {
+            if argv.is_empty() || argv.len() > 2 {
+                return Err(HostError::Failed);
+            }
+            let k = usize::try_from(s.as_int(argv[0])?).map_err(|_| HostError::Failed)?;
+            let p = argv.get(1).copied().unwrap_or(s.stdin_port);
+            let out_opt = match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::BinInput { buf, pos },
+                }) => {
+                    if k == 0 {
+                        Some(Vec::new())
+                    } else if *pos >= buf.len() {
+                        None
+                    } else {
+                        let end = (*pos + k).min(buf.len());
+                        let slice = buf[*pos..end].to_vec();
+                        *pos = end;
+                        Some(slice)
+                    }
+                }
+                _ => return Err(HostError::Failed),
+            };
+            match out_opt {
+                Some(bv) => s.alloc(SchemeVal::Bytevector(bv)),
+                None => s.eof_handle,
+            }
+        }
+        P_READ_BV_BANG => {
+            if argv.is_empty() || argv.len() > 4 {
+                return Err(HostError::Failed);
+            }
+            let bv_h = argv[0];
+            let p = argv.get(1).copied().unwrap_or(s.stdin_port);
+            let bv_len = match s.get(bv_h)? {
+                SchemeVal::Bytevector(bv) => bv.len(),
+                _ => return Err(HostError::Failed),
+            };
+            let start = if argv.len() >= 3 {
+                usize::try_from(s.as_int(argv[2])?).map_err(|_| HostError::Failed)?
+            } else {
+                0
+            };
+            let end = if argv.len() == 4 {
+                usize::try_from(s.as_int(argv[3])?).map_err(|_| HostError::Failed)?
+            } else {
+                bv_len
+            };
+            if start > end || end > bv_len {
+                return Err(HostError::Failed);
+            }
+            let want = end - start;
+            let bytes_opt = match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::BinInput { buf, pos },
+                }) => {
+                    if want == 0 {
+                        Some(Vec::new())
+                    } else if *pos >= buf.len() {
+                        None
+                    } else {
+                        let take_end = (*pos + want).min(buf.len());
+                        let slice = buf[*pos..take_end].to_vec();
+                        *pos = take_end;
+                        Some(slice)
+                    }
+                }
+                _ => return Err(HostError::Failed),
+            };
+            match bytes_opt {
+                None => s.eof_handle,
+                Some(chunk) => {
+                    let n = chunk.len();
+                    if let Some(SchemeVal::Bytevector(dst)) = s.heap.get_mut(bv_h as usize) {
+                        dst[start..start + n].copy_from_slice(&chunk);
+                    }
+                    s.alloc(SchemeVal::Int(n as i64))
+                }
+            }
+        }
+        P_WRITE_U8 => {
+            if argv.is_empty() || argv.len() > 2 {
+                return Err(HostError::Failed);
+            }
+            let b = s.as_int(argv[0])?;
+            if !(0..=255).contains(&b) {
+                return Err(HostError::Failed);
+            }
+            let p = argv.get(1).copied().unwrap_or(s.stdout_port);
+            match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::BinOutput { buf },
+                }) => {
+                    buf.push(b as u8);
+                    VAL_VOID
+                }
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_WRITE_BV => {
+            if argv.is_empty() || argv.len() > 4 {
+                return Err(HostError::Failed);
+            }
+            let bytes = match s.get(argv[0])? {
+                SchemeVal::Bytevector(bv) => bv.clone(),
+                _ => return Err(HostError::Failed),
+            };
+            let p = argv.get(1).copied().unwrap_or(s.stdout_port);
+            let start = if argv.len() >= 3 {
+                usize::try_from(s.as_int(argv[2])?).map_err(|_| HostError::Failed)?
+            } else {
+                0
+            };
+            let end = if argv.len() == 4 {
+                usize::try_from(s.as_int(argv[3])?).map_err(|_| HostError::Failed)?
+            } else {
+                bytes.len()
+            };
+            if start > end || end > bytes.len() {
+                return Err(HostError::Failed);
+            }
+            match s.heap.get_mut(p as usize) {
+                Some(SchemeVal::Port {
+                    open: true,
+                    data: PortData::BinOutput { buf },
+                }) => {
+                    buf.extend_from_slice(&bytes[start..end]);
+                    VAL_VOID
+                }
+                _ => return Err(HostError::Failed),
+            }
+        }
+        // ---- 6.14 System Interface ----
+        P_GET_ENV_VAR => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::Str(k) = s.get(*a)? else {
+                return Err(HostError::Failed);
+            };
+            match std::env::var(k) {
+                Ok(v) => s.alloc(SchemeVal::Str(v)),
+                Err(_) => VAL_FALSE,
+            }
+        }
+        P_GET_ENV_VARS => {
+            let mut pairs = Vec::new();
+            for (k, v) in std::env::vars() {
+                let hk = s.alloc(SchemeVal::Str(k));
+                let hv = s.alloc(SchemeVal::Str(v));
+                pairs.push(s.alloc(SchemeVal::Pair(hk, hv)));
+            }
+            s.pack_list(&pairs, VAL_NIL)
+        }
+        P_COMMAND_LINE => {
+            let args: Vec<i64> = std::env::args()
+                .map(|a| s.alloc(SchemeVal::Str(a)))
+                .collect();
+            s.pack_list(&args, VAL_NIL)
+        }
+        P_CURRENT_SECOND => {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            s.alloc(SchemeVal::Float(secs))
+        }
+        P_CURRENT_JIFFY => {
+            let us = s.start_instant.elapsed().as_micros() as i64;
+            s.alloc(SchemeVal::Int(us))
+        }
+        P_JIFFIES_PER_SEC => s.alloc(SchemeVal::Int(1_000_000)),
+        P_FEATURES => {
+            let feats: Vec<i64> = [
+                "r7rs",
+                "exact-closed",
+                "ieee-float",
+                "full-unicode",
+                "tiny-scheme",
+            ]
+            .iter()
+            .map(|f| s.intern(f))
+            .collect();
+            s.pack_list(&feats, VAL_NIL)
+        }
+        P_FILE_EXISTS_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::Str(path) = s.get(*a)? else {
+                return Err(HostError::Failed);
+            };
+            bval(std::path::Path::new(path).exists())
+        }
+        P_DELETE_FILE => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::Str(path) = s.get(*a)? else {
+                return Err(HostError::Failed);
+            };
+            if let Err(e) = std::fs::remove_file(path) {
+                rets[0] = Value::I64(s.raise_error(ErrorKind::File, e.to_string(), VAL_NIL)?);
+                return Ok(0);
+            }
+            VAL_VOID
+        }
+        P_OPEN_IN_FILE => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::Str(path) = s.get(*a)? else {
+                return Err(HostError::Failed);
+            };
+            let buf = match std::fs::read_to_string(path) {
+                Ok(b) => b,
+                Err(e) => {
+                    rets[0] = Value::I64(s.raise_error(ErrorKind::File, e.to_string(), VAL_NIL)?);
+                    return Ok(0);
+                }
+            };
+            s.alloc(SchemeVal::Port {
+                open: true,
+                data: PortData::TextInput {
+                    buf,
+                    pos: 0,
+                    fold_case: false,
+                },
+            })
+        }
+        // ---- 6.11 Error Objects ----
+        P_ERROR_OBJ_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(s.get(*a)?, SchemeVal::ErrorObj { .. }))
+        }
+        P_ERROR_OBJ_MSG => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::ErrorObj { message, .. } = s.get(*a)? else {
+                return Err(HostError::Failed);
+            };
+            let m = message.clone();
+            s.alloc(SchemeVal::Str(m))
+        }
+        P_ERROR_OBJ_IRR => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let SchemeVal::ErrorObj { irritants, .. } = *s.get(*a)? else {
+                return Err(HostError::Failed);
+            };
+            irritants
+        }
+        P_READ_ERR_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::ErrorObj {
+                    kind: ErrorKind::Read,
+                    ..
+                }
+            ))
+        }
+        P_FILE_ERR_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(
+                s.get(*a)?,
+                SchemeVal::ErrorObj {
+                    kind: ErrorKind::File,
+                    ..
+                }
+            ))
+        }
         _ => unreachable!("compiler only emits known primitive IDs"),
     };
     rets[0] = Value::I64(out);

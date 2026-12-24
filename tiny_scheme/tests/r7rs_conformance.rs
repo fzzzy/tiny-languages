@@ -43,6 +43,7 @@ const TEST_PRELUDE: &str = r#"
 
 (define (test-begin . args) #t)
 (define (test-end . args) #t)
+(define (test-assert name val) (test #t (if val #t #f)))
 
 (define (test expected actual)
   (if (equal? expected actual)
@@ -315,4 +316,64 @@ fn r7rs_6_2_numbers_and_6_10_control_subset() {
 "#;
     let n = run_r7rs_section("6.2 Numbers & 6.10 Control", body, 60);
     eprintln!("R7RS 6.2 Numbers & 6.10 Control: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_11_exceptions() {
+    let raw = extract_section("6.11 Exceptions");
+    // Skip only the two tests that explicitly require `call-with-current-continuation`
+    let mut out = Vec::new();
+    let mut skip = false;
+    for line in raw.lines() {
+        if line.contains("(define (test-exception-handler-1")
+            || line.contains("(define (test-exception-handler-4")
+        {
+            skip = true;
+            continue;
+        }
+        if skip {
+            if line.contains("(test '(\"condition:") || line.contains("(test 'zero value))") {
+                skip = false;
+            }
+            continue;
+        }
+        out.push(line);
+    }
+    let body = out.join("\n");
+    let n = run_r7rs_section("6.11 Exceptions", &body, 18);
+    eprintln!("R7RS 6.11 Exceptions: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_13_input_and_output() {
+    let raw = extract_section("6.13 Input and output");
+    // Everything before the nested `(test-begin "Read syntax")` sub-section!
+    let body = raw.split("(test-begin \"Read syntax\")").next().unwrap();
+    let n = run_r7rs_section("6.13 Input and output", body, 55);
+    eprintln!("R7RS 6.13 Input and output: {n} tests passed");
+}
+
+#[test]
+fn r7rs_read_syntax() {
+    let raw = extract_section("Read syntax");
+    // Replace the tiny `define-syntax test-write-syntax` macro with a plain helper function
+    // and replace `(test-error (read ...))` with `(guard (exn (else #t)) ...)`!
+    let body = raw
+        .replace(
+            "(test-error (read (open-input-string \"#7=#23=#200#\")))",
+            "(test #t (guard (exn (else #t)) (read (open-input-string \"#7=#23=#200#\")) #f))",
+        )
+        .replace(
+            "(define-syntax test-write-syntax\n  (syntax-rules ()\n    ((test-write-syntax expect-str obj-expr)\n     (let ((out (open-output-string)))\n       (write obj-expr out)\n       (test expect-str (get-output-string out))))))",
+            "(define (test-write-syntax expect-str obj)\n  (let ((out (open-output-string)))\n    (write obj out)\n    (test expect-str (get-output-string out))))",
+        );
+    let n = run_r7rs_section("Read syntax", &body, 75);
+    eprintln!("R7RS Read syntax: {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_14_system_interface() {
+    let body = extract_section("6.14 System interface");
+    let n = run_r7rs_section("6.14 System interface", &body, 11);
+    eprintln!("R7RS 6.14 System interface: {n} tests passed");
 }
