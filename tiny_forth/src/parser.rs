@@ -64,35 +64,14 @@ fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
     }
 }
 
-fn child_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.child_by_binding(binding)
-}
-
-fn children_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Vec<SyntaxNode<'t, 'g, 's>> {
-    node.children()
-        .filter(|child| child.element().binding_name == Some(binding))
-        .collect()
-}
-
-fn child_by_rule<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    rule: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.children().find(|child| child.is_rule(rule))
-}
-
 fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_binding(node, binding).expect("grammar guarantees required binding")
+    node.child_by_binding(binding)
+        .expect("grammar guarantees required binding")
 }
 
 fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_rule(node, rule).expect("grammar guarantees required rule")
+    node.child_by_rule(rule)
+        .expect("grammar guarantees required rule")
 }
 
 /// Normalize Forth word names to uppercase (Forth-2012 Core words are case-insensitive;
@@ -106,11 +85,11 @@ fn lower_top_item(node: SyntaxNode<'_, '_, '_>) -> Result<TopItem, ParseError> {
         Some("colon_def") => {
             let def = req_rule(node, "colon-def");
             let name_node = req_binding(def, "name");
-            let body = children_by_binding(def, "body")
-                .into_iter()
+            let body = def
+                .children_by_binding("body")
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
-            let immediate = child_by_binding(def, "imm").is_some();
+            let immediate = def.child_by_binding("imm").is_some();
             Ok(TopItem::ColonDef {
                 name: normalize_word(name_node.text()),
                 body,
@@ -155,13 +134,12 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
     let kind = match node.element().alternative_name {
         Some("if") => {
             let blk = req_rule(node, "if-block");
-            let then_body = children_by_binding(blk, "then_body")
-                .into_iter()
+            let then_body = blk
+                .children_by_binding("then_body")
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
-            let else_body = if let Some(el) = child_by_binding(blk, "else_part") {
-                children_by_binding(el, "body")
-                    .into_iter()
+            let else_body = if let Some(el) = blk.child_by_binding("else_part") {
+                el.children_by_binding("body")
                     .map(lower_body_item)
                     .collect::<Result<Vec<_>, _>>()?
             } else {
@@ -174,8 +152,8 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
         }
         Some("begin") => {
             let blk = req_rule(node, "begin-block");
-            let head = children_by_binding(blk, "head")
-                .into_iter()
+            let head = blk
+                .children_by_binding("head")
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
             let tail = req_binding(blk, "tail");
@@ -183,21 +161,20 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
                 Some("until") => NodeKind::BeginUntil { body: head },
                 Some("again") => NodeKind::BeginAgain { body: head },
                 Some("multi_while") => {
-                    let cond2 = children_by_binding(tail, "cond2")
-                        .into_iter()
+                    let cond2 = tail
+                        .children_by_binding("cond2")
                         .map(lower_body_item)
                         .collect::<Result<Vec<_>, _>>()?;
-                    let body = children_by_binding(tail, "body")
-                        .into_iter()
+                    let body = tail
+                        .children_by_binding("body")
                         .map(lower_body_item)
                         .collect::<Result<Vec<_>, _>>()?;
-                    let after = children_by_binding(tail, "after")
-                        .into_iter()
+                    let after = tail
+                        .children_by_binding("after")
                         .map(lower_body_item)
                         .collect::<Result<Vec<_>, _>>()?;
-                    let else_body = if let Some(ep) = child_by_binding(tail, "else_part") {
-                        children_by_binding(ep, "body")
-                            .into_iter()
+                    let else_body = if let Some(ep) = tail.child_by_binding("else_part") {
+                        ep.children_by_binding("body")
                             .map(lower_body_item)
                             .collect::<Result<Vec<_>, _>>()?
                     } else {
@@ -212,8 +189,8 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
                     }
                 }
                 Some("while_repeat") => {
-                    let body = children_by_binding(tail, "body")
-                        .into_iter()
+                    let body = tail
+                        .children_by_binding("body")
                         .map(lower_body_item)
                         .collect::<Result<Vec<_>, _>>()?;
                     NodeKind::BeginWhileRepeat { cond: head, body }
@@ -223,8 +200,8 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
         }
         Some("do") => {
             let blk = req_rule(node, "do-block");
-            let body = children_by_binding(blk, "body")
-                .into_iter()
+            let body = blk
+                .children_by_binding("body")
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
             let end_kw = req_binding(blk, "end_kw");
@@ -257,8 +234,8 @@ fn lower_body_item(node: SyntaxNode<'_, '_, '_>) -> Result<Node, ParseError> {
         }
         Some("bracket_eval") => {
             let be = req_rule(node, "bracket-eval");
-            let body = children_by_binding(be, "body")
-                .into_iter()
+            let body = be
+                .children_by_binding("body")
                 .map(lower_body_item)
                 .collect::<Result<Vec<_>, _>>()?;
             NodeKind::BracketEval(body)

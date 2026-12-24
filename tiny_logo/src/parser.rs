@@ -74,35 +74,14 @@ fn from_grammar_error(err: arbeto::ParseError<'_>) -> ParseError {
     }
 }
 
-fn child_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.child_by_binding(binding)
-}
-
-fn children_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Vec<SyntaxNode<'t, 'g, 's>> {
-    node.children()
-        .filter(|c| c.element().binding_name == Some(binding))
-        .collect()
-}
-
-fn child_by_rule<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    rule: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.children().find(|c| c.is_rule(rule))
-}
-
 fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_binding(node, binding).expect("grammar guarantees required binding")
+    node.child_by_binding(binding)
+        .expect("grammar guarantees required binding")
 }
 
 fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_rule(node, rule).expect("grammar guarantees required rule")
+    node.child_by_rule(rule)
+        .expect("grammar guarantees required rule")
 }
 
 fn norm(name: &str) -> String {
@@ -112,12 +91,12 @@ fn norm(name: &str) -> String {
 fn lower_proc_def(node: SyntaxNode<'_, '_, '_>) -> Result<ProcDef, ParseError> {
     let name_node = req_binding(node, "name");
     let mut params = Vec::new();
-    for p in children_by_binding(node, "params") {
+    for p in node.children_by_binding("params") {
         let pn = req_binding(p, "name");
         params.push(norm(pn.text()));
     }
-    let body = children_by_binding(node, "body")
-        .into_iter()
+    let body = node
+        .children_by_binding("body")
         .map(lower_stmt)
         .collect::<Result<Vec<_>, _>>()?;
     Ok(ProcDef {
@@ -129,10 +108,7 @@ fn lower_proc_def(node: SyntaxNode<'_, '_, '_>) -> Result<ProcDef, ParseError> {
 }
 
 fn lower_block(node: SyntaxNode<'_, '_, '_>) -> Result<Vec<Stmt>, ParseError> {
-    children_by_binding(node, "body")
-        .into_iter()
-        .map(lower_stmt)
-        .collect()
+    node.children_by_binding("body").map(lower_stmt).collect()
 }
 
 fn lower_stmt(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
@@ -264,7 +240,7 @@ fn lower_stmt(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
             let s = req_rule(node, "proc-call-stmt");
             let callee = req_binding(s, "callee");
             let mut args = Vec::new();
-            for a in children_by_binding(s, "args") {
+            for a in s.children_by_binding("args") {
                 let e = req_rule(a, "expr");
                 args.push(lower_expr(e)?);
             }

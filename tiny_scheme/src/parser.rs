@@ -68,35 +68,14 @@ fn err_at(span: Span, msg: impl Into<String>) -> ParseError {
     }
 }
 
-fn child_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.child_by_binding(binding)
-}
-
-fn children_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Vec<SyntaxNode<'t, 'g, 's>> {
-    node.children()
-        .filter(|child| child.element().binding_name == Some(binding))
-        .collect()
-}
-
-fn child_by_rule<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    rule: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.children().find(|child| child.is_rule(rule))
-}
-
 fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_binding(node, binding).expect("grammar guarantees required binding")
+    node.child_by_binding(binding)
+        .expect("grammar guarantees required binding")
 }
 
 fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_rule(node, rule).expect("grammar guarantees required rule")
+    node.child_by_rule(rule)
+        .expect("grammar guarantees required rule")
 }
 
 fn wrap_tagged_list(tag: &str, inner: Datum, range: Range<usize>) -> Datum {
@@ -213,7 +192,7 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
         Some("bytevector") => {
             let bv = req_rule(node, "bytevector-datum");
             let mut bytes = Vec::new();
-            for item_node in children_by_binding(bv, "items") {
+            for item_node in bv.children_by_binding("items") {
                 let d = lower_datum(item_node)?;
                 match d.kind {
                     DatumKind::Int(n) if (0..=255).contains(&n) => bytes.push(n as u8),
@@ -232,8 +211,8 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
         }
         Some("vector") => {
             let v = req_rule(node, "vector-datum");
-            let items = children_by_binding(v, "items")
-                .into_iter()
+            let items = v
+                .children_by_binding("items")
                 .map(lower_datum)
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Datum {
@@ -251,10 +230,10 @@ fn lower_datum(node: SyntaxNode<'_, '_, '_>) -> Result<Datum, ParseError> {
                 Some("cons") => {
                     let first = lower_datum(req_binding(lst, "first"))?;
                     let mut elems = vec![first];
-                    for r in children_by_binding(lst, "rest") {
+                    for r in lst.children_by_binding("rest") {
                         elems.push(lower_datum(r)?);
                     }
-                    let mut acc = if let Some(tail) = child_by_binding(lst, "tail") {
+                    let mut acc = if let Some(tail) = lst.child_by_binding("tail") {
                         lower_datum(req_binding(tail, "cdr"))?
                     } else {
                         Datum {

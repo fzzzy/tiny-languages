@@ -61,12 +61,11 @@ pub fn parse_program(source: &str) -> Result<BasicProgram, ParseError> {
                 .parser()
                 .parse("line", line_slice, line_start)
                 .map_err(from_grammar_error)?;
-            let number_node = req_binding(parsed.matched().expect("matched root node"), "number");
+            let line = parsed.matched().expect("matched root node");
+            let number_node = req_binding(line, "number");
             let number = parse_line_number_node(number_node)?;
 
-            if let Some(body_node) =
-                child_by_binding(parsed.matched().expect("matched root node"), "body")
-            {
+            if let Some(body_node) = line.child_by_binding("body") {
                 let stmts = lower_stmt_list(body_node)?;
                 by_num.insert(
                     number,
@@ -125,26 +124,14 @@ fn err_at(span: Span, msg: impl Into<String>) -> ParseError {
     }
 }
 
-fn child_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.child_by_binding(binding)
-}
-
-fn child_by_rule<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    rule: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.children().find(|child| child.is_rule(rule))
-}
-
 fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_binding(node, binding).expect("grammar guarantees required binding")
+    node.child_by_binding(binding)
+        .expect("grammar guarantees required binding")
 }
 
 fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_rule(node, rule).expect("grammar guarantees required rule")
+    node.child_by_rule(rule)
+        .expect("grammar guarantees required rule")
 }
 
 fn parse_line_number_node(node: SyntaxNode<'_, '_, '_>) -> Result<u16, ParseError> {
@@ -223,7 +210,8 @@ fn lower_statement(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
     match node.element().alternative_name {
         Some("rem") => {
             let rem_stmt = req_rule(node, "rem-stmt");
-            let text = child_by_rule(rem_stmt, "rem-rest")
+            let text = rem_stmt
+                .child_by_rule("rem-rest")
                 .map(|n| n.text().trim().to_string())
                 .unwrap_or_default();
             Ok(Stmt::Rem(text))
@@ -232,7 +220,7 @@ fn lower_statement(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
             let print_stmt = req_rule(node, "print-stmt");
             let mut items = Vec::new();
             let mut newline = true;
-            if let Some(body) = child_by_rule(print_stmt, "print-body") {
+            if let Some(body) = print_stmt.child_by_rule("print-body") {
                 let first = req_binding(body, "first");
                 let mut width_active = first.element().alternative_name == Some("width");
                 let mut prev_kind = first.element().alternative_name;
@@ -260,7 +248,7 @@ fn lower_statement(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
                     items.push(lower_print_item(next_item)?);
                 }
 
-                if let Some(trailing) = child_by_binding(body, "trailing") {
+                if let Some(trailing) = body.child_by_binding("trailing") {
                     if trailing.element().alternative_name == Some("comma")
                         && prev_kind == Some("expr")
                     {
@@ -283,7 +271,7 @@ fn lower_statement(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
             let var = parse_var_node(req_rule(for_stmt, "var"))?;
             let start = lower_expr(req_binding(for_stmt, "start"))?;
             let limit = lower_expr(req_binding(for_stmt, "limit"))?;
-            let step = if let Some(step_node) = child_by_binding(for_stmt, "step") {
+            let step = if let Some(step_node) = for_stmt.child_by_binding("step") {
                 Some(lower_expr(req_binding(step_node, "value"))?)
             } else {
                 None
@@ -457,11 +445,11 @@ fn unwrap_sole_number<'t, 'g, 's>(
     if term_node.element().alternative_name != Some("factor") {
         return None;
     }
-    let factor = child_by_rule(term_node, "factor")?;
+    let factor = term_node.child_by_rule("factor")?;
     if factor.element().alternative_name != Some("number") {
         return None;
     }
-    child_by_rule(factor, "number")
+    factor.child_by_rule("number")
 }
 
 fn lower_term(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {

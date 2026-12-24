@@ -68,35 +68,14 @@ fn err_at(span: Span, msg: impl Into<String>) -> ParseError {
     }
 }
 
-fn child_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.child_by_binding(binding)
-}
-
-fn children_by_binding<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    binding: &str,
-) -> Vec<SyntaxNode<'t, 'g, 's>> {
-    node.children()
-        .filter(|child| child.element().binding_name == Some(binding))
-        .collect()
-}
-
-fn child_by_rule<'t, 'g, 's>(
-    node: SyntaxNode<'t, 'g, 's>,
-    rule: &str,
-) -> Option<SyntaxNode<'t, 'g, 's>> {
-    node.children().find(|child| child.is_rule(rule))
-}
-
 fn req_binding<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, binding: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_binding(node, binding).expect("grammar guarantees required binding")
+    node.child_by_binding(binding)
+        .expect("grammar guarantees required binding")
 }
 
 fn req_rule<'t, 'g, 's>(node: SyntaxNode<'t, 'g, 's>, rule: &str) -> SyntaxNode<'t, 'g, 's> {
-    child_by_rule(node, rule).expect("grammar guarantees required rule")
+    node.child_by_rule(rule)
+        .expect("grammar guarantees required rule")
 }
 
 fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
@@ -132,10 +111,10 @@ fn lower_sexpr(node: SyntaxNode<'_, '_, '_>) -> Result<SExpr, ParseError> {
                 Some("cons") => {
                     let first = lower_sexpr(req_binding(lst, "first"))?;
                     let mut elems = vec![first];
-                    for r in children_by_binding(lst, "rest") {
+                    for r in lst.children_by_binding("rest") {
                         elems.push(lower_sexpr(r)?);
                     }
-                    let mut acc = if let Some(tail) = child_by_binding(lst, "tail") {
+                    let mut acc = if let Some(tail) = lst.child_by_binding("tail") {
                         lower_sexpr(req_binding(tail, "cdr"))?
                     } else {
                         SExpr {
