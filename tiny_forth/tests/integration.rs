@@ -19,6 +19,21 @@ fn arithmetic_and_stack_words() {
 }
 
 #[test]
+fn execute_selects_colon_words_and_negative_global_tokens() {
+    let src = ": FIRST-WORD 10 ; : LAST-WORD 20 ; 12 CONSTANT EXTRA\n\
+               ' FIRST-WORD EXECUTE ' LAST-WORD EXECUTE + ' EXTRA EXECUTE + .\n";
+    let (out, stack) = run_source_captured(src, []).unwrap();
+    assert_eq!(out, "42 ");
+    assert!(stack.is_empty());
+    let src = ": WORD-A 1 ; 4294967296 EXECUTE";
+    let (compiled, entry) =
+        compile_program("invalid.fs", src, &parse_program(src).unwrap()).unwrap();
+    let state = ForthHostState::new(std::io::empty(), Vec::<u8>::new());
+    let err = run_compiled(&compiled, entry, state, Default::default()).unwrap_err();
+    assert!(matches!(err.trap, Trap::TrapCode(TRAP_ABORT)));
+}
+
+#[test]
 fn colon_definitions_recursion_and_redefinition() {
     let src = "\
 : SQUARE DUP * ;
