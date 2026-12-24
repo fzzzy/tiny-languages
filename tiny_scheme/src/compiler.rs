@@ -4,11 +4,9 @@
 //! Architecture:
 //! - True **Lisp-1** with lexical environments (mutable environment frames so
 //!   `set!`, internal `define`, and `letrec` work per R7RS-small!).
-//! - **Proper tail calls** via trampoline return (`(is_tail_call: Bool, val_or_fn: I64, tail_args: I64)`):
-//!   every compiled `lambda` returns either `(false, result, 0)` or `(true, fn_val, args_list)`,
-//!   and `scheme_apply` loops in O(1) VM stack depth until `is_tail_call == false`!
-//!   That means deep tail recursion (e.g. named `let` loops of 100,000+ iterations)
-//!   runs in constant stack space on `execution_tape`!
+//! - Lambda bodies return one value or tail-call `scheme_apply`. It resolves
+//!   a closure's function reference and host environment and tail-calls the
+//!   function through a single shared signature.
 //! - Supports R7RS-small core forms:
 //!   `quote` / `'`, `quasiquote` / `` ` `` / `,` / `,@`, `if`, `cond` (`else`),
 //!   `when`, `unless`, `and`, `or`, `begin`, `lambda` (fixed & variadic rest args),
@@ -28,6 +26,7 @@
 use crate::ast::{Datum, DatumKind};
 use execution_tape::asm::{Asm, FunctionSig, ProgramBuilder, Reg};
 use execution_tape::host::HostSig;
+use execution_tape::host_binding::HostImport;
 use execution_tape::program::{HostSigId, Pc, Program, ValueType};
 use execution_tape::source::{SourceDocument, SourceId, SourceLimits, SourceMap, SourceMapping};
 use execution_tape::trace::CodeLocation;
@@ -60,6 +59,13 @@ pub const SYM_ENV_SET: &str = "s.env_set";
 pub const SYM_ENV_LOOKUP: &str = "s.env_lookup";
 pub const SYM_ENV_BIND_PARAMS: &str = "s.env_bind_params";
 pub const SYM_MAKE_CLOSURE: &str = "s.make_closure";
+pub(crate) const MAKE_CLOSURE: HostImport = HostImport::new(
+    SYM_MAKE_CLOSURE,
+    &[ValueType::Func, ValueType::I64],
+    &[ValueType::I64],
+);
+pub(crate) const CLOSURE_TARGET: HostImport =
+    HostImport::new("s.closure_target", &[ValueType::I64], &[ValueType::Func]);
 pub const SYM_CALL_DISPATCH: &str = "s.call_dispatch";
 pub const SYM_PRIM_APPLY: &str = "s.prim_apply";
 pub const SYM_UNPACK_APPLY: &str = "s.unpack_apply";
@@ -121,6 +127,7 @@ struct HostImports {
     env_lookup: HostSigId,
     env_bind_params: HostSigId,
     make_closure: HostSigId,
+    closure_target: HostSigId,
     call_dispatch: HostSigId,
     prim_apply: HostSigId,
     unpack_apply: HostSigId,
@@ -1657,10 +1664,17 @@ fn count_lambdas(expr: &Expr) -> u32 {
     }
 }
 
+// (captured environment, argument list) -> value
+fn lambda_signature() -> FunctionSig {
+    FunctionSig {
+        arg_types: vec![ValueType::I64, ValueType::I64],
+        ret_types: vec![ValueType::I64],
+    }
+}
+
 struct ModuleCompiler {
     builder: ProgramBuilder,
     imports: HostImports,
-    lambda_funcs: Vec<FuncId>,
     all_mappings: Vec<(FuncId, Pc, Range<usize>)>,
     apply_fid: FuncId,
     interned_strings: HashMap<String, execution_tape::program::ConstId>,
@@ -1674,7 +1688,6 @@ impl ModuleCompiler {
         Self {
             builder,
             imports,
-            lambda_funcs: Vec::new(),
             all_mappings: Vec::new(),
             apply_fid,
             interned_strings: HashMap::new(),
@@ -2063,8 +2076,7 @@ impl ModuleCompiler {
         }
     }
 
-    /// Compile a lambda to a trampoline-returning `execution_tape` function:
-    /// `(captured_env: I64, args_list: I64) -> (is_tail: Bool, val_or_fn: I64, tail_args: I64)`.
+    /// Compile a lambda with the same result signature as `scheme_apply`.
     fn compile_lambda(
         &mut self,
         name: Option<&str>,
@@ -2104,7 +2116,6 @@ impl ModuleCompiler {
             &[r_env],
         );
 
-        // Emit body in TAIL position so tail calls return `(true, fn, args)` to the trampoline!
         self.emit_tail_expr(
             &mut asm,
             &mut fn_ranges,
@@ -2118,26 +2129,19 @@ impl ModuleCompiler {
 
         let fid = self
             .builder
-            .push_function_checked(
-                asm,
-                FunctionSig {
-                    arg_types: vec![ValueType::I64, ValueType::I64],
-                    ret_types: vec![ValueType::Bool, ValueType::I64, ValueType::I64],
-                },
-            )
+            .push_function_checked(asm, lambda_signature())
             .expect("compiler emits valid function bytecode");
         let label = name
             .map(|n| format!("scm_{n}"))
             .unwrap_or_else(|| format!("scm_lambda_{}", fid.0));
         let _ = self.builder.set_function_name(fid, &label);
-        self.lambda_funcs.push(fid);
         for (pc, r) in fn_ranges {
             self.all_mappings.push((fid, pc, r));
         }
         Ok(fid)
     }
 
-    /// Emit `expr` in tail position inside a lambda: terminates the current block with `ret`!
+    /// End every path with a return or a tail call.
     #[allow(clippy::too_many_arguments)]
     fn emit_tail_expr(
         &mut self,
@@ -2193,9 +2197,7 @@ impl ModuleCompiler {
             Expr::And(xs, range) => {
                 note_span(ranges, asm.pc(), range);
                 let Some((last, init)) = xs.split_last() else {
-                    let b_false = asm.alloc_register(ValueType::Bool);
-                    asm.const_bool(b_false, false);
-                    asm.ret(Reg::EFFECT, &[b_false, r_true, r_nil]);
+                    asm.ret(Reg::EFFECT, &[r_true]);
                     return Ok(());
                 };
                 for x in init {
@@ -2208,9 +2210,7 @@ impl ModuleCompiler {
                     asm.br(is_false, short_lbl, next_lbl);
                     asm.place(short_lbl)
                         .expect("compiler label placement succeeds");
-                    let b_false = asm.alloc_register(ValueType::Bool);
-                    asm.const_bool(b_false, false);
-                    asm.ret(Reg::EFFECT, &[b_false, r_false, r_nil]);
+                    asm.ret(Reg::EFFECT, &[r_false]);
                     asm.place(next_lbl)
                         .expect("compiler label placement succeeds");
                 }
@@ -2219,9 +2219,7 @@ impl ModuleCompiler {
             Expr::Or(xs, range) => {
                 note_span(ranges, asm.pc(), range);
                 let Some((last, init)) = xs.split_last() else {
-                    let b_false = asm.alloc_register(ValueType::Bool);
-                    asm.const_bool(b_false, false);
-                    asm.ret(Reg::EFFECT, &[b_false, r_false, r_nil]);
+                    asm.ret(Reg::EFFECT, &[r_false]);
                     return Ok(());
                 };
                 for x in init {
@@ -2234,9 +2232,7 @@ impl ModuleCompiler {
                     asm.br(is_false, next_lbl, hit_lbl);
                     asm.place(hit_lbl)
                         .expect("compiler label placement succeeds");
-                    let b_false = asm.alloc_register(ValueType::Bool);
-                    asm.const_bool(b_false, false);
-                    asm.ret(Reg::EFFECT, &[b_false, v, r_nil]);
+                    asm.ret(Reg::EFFECT, &[v]);
                     asm.place(next_lbl)
                         .expect("compiler label placement succeeds");
                 }
@@ -2247,24 +2243,18 @@ impl ModuleCompiler {
                 args,
                 range,
             } => {
-                // Proper tail call! Evaluate callee + args, then return `(true, r_fn, r_args)`
-                // directly to `scheme_apply`'s trampoline loop (constant VM stack!).
                 note_span(ranges, asm.pc(), range);
                 let r_fn =
                     self.emit_expr(asm, ranges, callee, r_env, r_nil, r_false, r_true, r_void)?;
                 let r_args =
                     self.emit_arg_list(asm, ranges, args, r_env, r_nil, r_false, r_true, r_void)?;
-                let b_true = asm.alloc_register(ValueType::Bool);
-                asm.const_bool(b_true, true);
-                asm.ret(Reg::EFFECT, &[b_true, r_fn, r_args]);
+                asm.tail_call(self.apply_fid, Reg::EFFECT, &[r_fn, r_args]);
                 Ok(())
             }
             _ => {
                 let val =
                     self.emit_expr(asm, ranges, expr, r_env, r_nil, r_false, r_true, r_void)?;
-                let b_false = asm.alloc_register(ValueType::Bool);
-                asm.const_bool(b_false, false);
-                asm.ret(Reg::EFFECT, &[b_false, val, r_nil]);
+                asm.ret(Reg::EFFECT, &[val]);
                 Ok(())
             }
         }
@@ -2465,9 +2455,9 @@ impl ModuleCompiler {
                     body,
                     range,
                 )?;
-                let r_fid = asm.alloc_register(ValueType::I64);
+                let r_fid = asm.alloc_register(ValueType::Func);
                 let r_clos = asm.alloc_register(ValueType::I64);
-                asm.const_i64(r_fid, i64::from(fid.0));
+                asm.const_func(r_fid, fid);
                 asm.host_call(
                     Reg::EFFECT,
                     self.imports.make_closure,
@@ -2500,25 +2490,14 @@ impl ModuleCompiler {
         }
     }
 
-    /// Emit `scheme_apply(fn_val: I64, args_list: I64) -> I64` with a proper
-    /// tail-call trampoline loop!
-    fn emit_apply_trampoline(&mut self) -> Result<FuncId, CompileError> {
+    /// Dispatch a procedure and its arguments. Built-in `apply` unpacks once and redispatches.
+    fn emit_apply(&mut self) -> Result<FuncId, CompileError> {
         let mut asm = Asm::new();
         asm.set_register_types(vec![ValueType::Unit, ValueType::I64, ValueType::I64]);
-        let r_fn = asm.alloc_register(ValueType::I64);
-        let r_args = asm.alloc_register(ValueType::I64);
-        asm.mov(r_fn, Reg(1));
-        asm.mov(r_args, Reg(2));
-
-        let loop_lbl = asm.label_named("tco_loop");
+        let (r_fn, r_args) = (Reg(1), Reg(2));
         let prim_lbl = asm.label_named("dispatch_prim");
         let apply_builtin_lbl = asm.label_named("dispatch_apply_builtin");
         let closure_lbl = asm.label_named("dispatch_closure");
-        asm.jmp(loop_lbl);
-
-        asm.place(loop_lbl)
-            .expect("compiler label placement succeeds");
-
         let r_kind = asm.alloc_register(ValueType::I64);
         let r_extra = asm.alloc_register(ValueType::I64);
         asm.host_call(
@@ -2569,54 +2548,23 @@ impl ModuleCompiler {
             &[r_args],
             &[r_app_fn, r_app_args],
         );
-        asm.mov(r_fn, r_app_fn);
-        asm.mov(r_args, r_app_args);
-        asm.jmp(loop_lbl);
+        asm.tail_call(self.apply_fid, Reg::EFFECT, &[r_app_fn, r_app_args]);
 
-        // Closure dispatch (`r_kind == func_id`, `r_extra == captured_env`)
-        asm.place(closure_lbl)
-            .expect("compiler label placement succeeds");
-
-        let r_is_tail = asm.alloc_register(ValueType::Bool);
-        let r_val_or_fn = asm.alloc_register(ValueType::I64);
-        let r_tail_args = asm.alloc_register(ValueType::I64);
-        let lambdas = self.lambda_funcs.clone();
-        for fid in lambdas {
-            let c_fid = asm.alloc_register(ValueType::I64);
-            let is_match = asm.alloc_register(ValueType::Bool);
-            let hit_lbl = asm.label();
-            let next_lbl = asm.label();
-            let done_ret_lbl = asm.label();
-            let tail_lbl = asm.label();
-            asm.const_i64(c_fid, i64::from(fid.0));
-            asm.i64_eq(is_match, r_kind, c_fid);
-            asm.br(is_match, hit_lbl, next_lbl);
-
-            asm.place(hit_lbl)
-                .expect("compiler label placement succeeds");
-            asm.call(
-                Reg::EFFECT,
-                fid,
-                Reg::EFFECT,
-                &[r_extra, r_args],
-                &[r_is_tail, r_val_or_fn, r_tail_args],
-            );
-            asm.br(r_is_tail, tail_lbl, done_ret_lbl);
-
-            asm.place(tail_lbl)
-                .expect("compiler label placement succeeds");
-            asm.mov(r_fn, r_val_or_fn);
-            asm.mov(r_args, r_tail_args);
-            asm.jmp(loop_lbl);
-
-            asm.place(done_ret_lbl)
-                .expect("compiler label placement succeeds");
-            asm.ret(Reg::EFFECT, &[r_val_or_fn]);
-
-            asm.place(next_lbl)
-                .expect("compiler label placement succeeds");
-        }
-        asm.trap(TRAP_SCHEME_ERROR);
+        // Resolve the stored code only for a closure. Its host environment stays an I64.
+        asm.place(closure_lbl).expect("closure dispatch");
+        let target = asm.alloc_register(ValueType::Func);
+        asm.host_call(
+            Reg::EFFECT,
+            self.imports.closure_target,
+            Reg::EFFECT,
+            &[r_fn],
+            &[target],
+        );
+        let sig = self
+            .builder
+            .call_sig(lambda_signature())
+            .expect("lambda signature");
+        asm.tail_call_indirect(sig, target, Reg::EFFECT, &[r_extra, r_args]);
 
         let fid = self
             .builder
@@ -2755,13 +2703,8 @@ fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
                 rets: vec![ValueType::I64],
             },
         ),
-        make_closure: builder.host_sig_for(
-            SYM_MAKE_CLOSURE,
-            HostSig {
-                args: vec![ValueType::I64, ValueType::I64],
-                rets: vec![ValueType::I64],
-            },
-        ),
+        make_closure: builder.host_import(MAKE_CLOSURE),
+        closure_target: builder.host_import(CLOSURE_TARGET),
         call_dispatch: builder.host_sig_for(
             SYM_CALL_DISPATCH,
             HostSig {
@@ -3054,7 +2997,7 @@ pub fn compile_program(
     }
     main_asm.ret(Reg::EFFECT, &[last]);
 
-    let actual_apply_fid = mc.emit_apply_trampoline()?;
+    let actual_apply_fid = mc.emit_apply()?;
     debug_assert_eq!(actual_apply_fid, apply_fid);
 
     let main_fid = mc

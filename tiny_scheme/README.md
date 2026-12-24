@@ -1,6 +1,6 @@
 # tiny_scheme
 
-R7RS-small Scheme subset featuring true Lisp-1 lexical closures, `set!`, **proper tail calls** via trampoline (`O(1)` stack depth), variadic `lambda`, `apply`, `let`/`let*`/`letrec`/named `let`, `quasiquote`/`,`/`,@`, vectors, strings, exact integers & floats, and an interactive REPL — parsed with [`arbeto`](https://github.com/forest-rs/interloko) and compiled directly to verified [`execution_tape`](https://github.com/forest-rs/execution) bytecode.
+R7RS-small Scheme subset featuring true Lisp-1 lexical closures, `set!`, **proper tail calls** via native VM instructions (`O(1)` stack depth), variadic `lambda`, `apply`, `let`/`let*`/`letrec`/named `let`, `quasiquote`/`,`/`,@`, vectors, strings, exact integers & floats, and an interactive REPL — parsed with [`arbeto`](https://github.com/forest-rs/interloko) and compiled directly to verified [`execution_tape`](https://github.com/forest-rs/execution) bytecode.
 
 Passes **272** conformance assertions from Alex Shinn's Chibi-Scheme `r7rs-tests.scm`.
 

@@ -51,6 +51,32 @@ fn goto_if_all_relops_and_loop() {
 }
 
 #[test]
+fn loop_and_return_tables_route_the_last_site_and_the_done_case() {
+    let src = "\
+10 FOR I = 1 TO 2
+20 GOSUB 100
+30 NEXT I
+40 FOR J = 3 TO 4
+50 GOSUB 200
+60 NEXT J
+70 END
+100 PRINT I
+110 RETURN
+200 PRINT J
+210 RETURN
+";
+    assert_eq!(run_source_captured(src, []).unwrap(), "1\n2\n3\n4\n");
+    let compiled = compile_program("tables.bas", src, &parse_program(src).unwrap()).unwrap();
+    let tables = compiled
+        .verified
+        .functions()
+        .flat_map(|f| f.instructions())
+        .filter(|i| i.opcode == execution_tape::opcode::Opcode::BrTable)
+        .count();
+    assert_eq!(tables, 3);
+}
+
+#[test]
 fn nested_gosub_and_return() {
     let src = "\
 10 LET X = 2

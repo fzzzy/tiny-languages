@@ -1445,19 +1445,17 @@ pub fn compile_program(
         let r_xt = ex_asm.alloc_register(ValueType::I64);
         ex_asm.host_call(Reg::EFFECT, imports.pop, Reg::EFFECT, &[], &[r_xt]);
 
-        for &fid in &colon_fids {
-            let c_xt = ex_asm.alloc_register(ValueType::I64);
-            let is_match = ex_asm.alloc_register(ValueType::Bool);
-            let hit = ex_asm.label();
-            let next = ex_asm.label();
-            ex_asm.const_i64(c_xt, i64::from(fid.0));
-            ex_asm.i64_eq(is_match, r_xt, c_xt);
-            ex_asm.br(is_match, hit, next);
-            ex_asm.place(hit).expect("execute label");
-            ex_asm.call(Reg::EFFECT, fid, Reg::EFFECT, &[], &[]);
-            ex_asm.ret(Reg::EFFECT, &[]);
-            ex_asm.place(next).expect("execute label");
+        // Colon words occupy the dense non-negative token range. Negative tokens
+        // retain the existing global lookup and invalid tokens still trap.
+        let globals = ex_asm.label();
+        let targets: Vec<_> = colon_fids.iter().map(|_| ex_asm.label()).collect();
+        ex_asm.br_table(r_xt, &targets, globals);
+        for (index, (fid, target)) in colon_fids.into_iter().zip(targets).enumerate() {
+            debug_assert_eq!(fid.0 as usize, index);
+            ex_asm.place(target).expect("colon execution token");
+            ex_asm.tail_call(fid, Reg::EFFECT, &[]);
         }
+        ex_asm.place(globals).expect("global execution token");
         for &(xt, gidx) in &global_xts {
             let c_xt = ex_asm.alloc_register(ValueType::I64);
             let is_match = ex_asm.alloc_register(ValueType::Bool);
@@ -1473,7 +1471,7 @@ pub fn compile_program(
             ex_asm.ret(Reg::EFFECT, &[]);
             ex_asm.place(next).expect("execute label");
         }
-        ex_asm.trap(1);
+        ex_asm.trap(TRAP_ABORT);
 
         let actual_ex = builder
             .push_function_checked(
