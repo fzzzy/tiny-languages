@@ -3,7 +3,7 @@ grammar tiny_scheme
 // R7RS-small trivia: whitespace and `;` line comments.
 rule ws raw = [ \t\r\n]+
 rule comment raw = `;` [^\r\n]*
-rule block-comment raw = `#|` (block-comment | !`|#` (`\n` | [^\n]))* `|#`
+rule block-comment raw = `#|` (block-comment | !`|#` ([\n] | [^\n]))* `|#`
 rule trivia raw = ws | comment | block-comment
 
 rule program = datum*
@@ -39,7 +39,7 @@ rule bool-lit-raw raw = (`#true` | `#false` | `#t` | `#f`) ![^ \t\r\n()]
 // Strings with escape support (`\"`, `\\`, `\n`, `\t`, `\xNNNN;`)
 rule string-lit = string-lit-raw
 rule string-lit-raw raw = `"` string-part* `"`
-rule string-part raw = `\` (`\n` | [^\n]) | [^"\\]
+rule string-part raw = `\` ([\n] | [^\n]) | [^"\\]
 
 // Prefixed R7RS numbers (`#x41`, `#e1e10`, `#i1/3`, `#b101`, `#o77`, `#d10`)
 rule sharp-num = sharp-num-raw

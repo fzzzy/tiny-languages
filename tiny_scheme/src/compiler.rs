@@ -2806,7 +2806,11 @@ pub fn compile_program(
         .map(desugar)
         .collect::<Result<Vec<_>, _>>()
         .expect("valid R7RS stdlib desugar");
-    let exprs = datums.iter().map(desugar).collect::<Result<Vec<_>, _>>()?;
+    let expanded = crate::macros::expand_program(datums)?;
+    let exprs = expanded
+        .iter()
+        .map(desugar)
+        .collect::<Result<Vec<_>, _>>()?;
     let total_lambdas: u32 = stdlib_exprs.iter().map(count_lambdas).sum::<u32>()
         + exprs.iter().map(count_lambdas).sum::<u32>();
     let apply_fid = FuncId(total_lambdas);

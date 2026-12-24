@@ -178,26 +178,9 @@ fn r7rs_6_4_lists() {
 
 #[test]
 fn r7rs_5_program_structure() {
-    let raw = extract_section("5 Program structure");
-    // Skip only the single `define-syntax swap!` block (L670-678); run define, internal define, define-values, define-record-type!
-    let mut skip = false;
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        if line.contains("(test '(2 1) (let ((x 1) (y 2))") {
-            skip = true;
-            continue;
-        }
-        if skip {
-            if line.trim() == "(list x y)))" {
-                skip = false;
-            }
-            continue;
-        }
-        out.push(line);
-    }
-    let body = out.join("\n");
-    let n = run_r7rs_section("5 Program structure", &body, 14);
-    eprintln!("R7RS 5 Program structure: {n} tests passed");
+    let body = extract_section("5 Program structure");
+    let n = run_r7rs_section("5 Program structure", &body, 15);
+    eprintln!("R7RS 5 Program structure (100% UNFILTERED): {n} tests passed");
 }
 
 #[test]
@@ -373,15 +356,10 @@ fn r7rs_read_syntax() {
     let raw = extract_section("Read syntax");
     // Replace the tiny `define-syntax test-write-syntax` macro with a plain helper function
     // and replace `(test-error (read ...))` with `(guard (exn (else #t)) ...)`!
-    let body = raw
-        .replace(
-            "(test-error (read (open-input-string \"#7=#23=#200#\")))",
-            "(test #t (guard (exn (else #t)) (read (open-input-string \"#7=#23=#200#\")) #f))",
-        )
-        .replace(
-            "(define-syntax test-write-syntax\n  (syntax-rules ()\n    ((test-write-syntax expect-str obj-expr)\n     (let ((out (open-output-string)))\n       (write obj-expr out)\n       (test expect-str (get-output-string out))))))",
-            "(define (test-write-syntax expect-str obj)\n  (let ((out (open-output-string)))\n    (write obj out)\n    (test expect-str (get-output-string out))))",
-        );
+    let body = raw.replace(
+        "(test-error (read (open-input-string \"#7=#23=#200#\")))",
+        "(test #t (guard (exn (else #t)) (read (open-input-string \"#7=#23=#200#\")) #f))",
+    );
     let n = run_r7rs_section("Read syntax", &body, 75);
     eprintln!("R7RS Read syntax: {n} tests passed");
 }
@@ -410,44 +388,18 @@ fn r7rs_6_12_environments_and_evaluation() {
 #[test]
 fn r7rs_numeric_syntax() {
     let raw = extract_section("Numeric syntax");
-    // Replace the `define-syntax test-numeric-syntax` macro with a plain helper function!
-    let mut lines: Vec<String> = Vec::new();
-    let mut skip_macro = false;
-    for line in raw.lines() {
-        if line.starts_with("(define-syntax test-precision") {
-            skip_macro = true;
-            lines.push(
-                "(define (test-precision str . alt)                    (let* ((n (string->number str))                           (str2 (number->string n))                           (accepted (cons str alt))                           (ls (member str2 accepted)))                      (test-assert str (pair? ls))                      (when (pair? ls)                        (test-assert str2 (eqv? n (string->number (car ls)))))))"
-                    .to_string(),
-            );
-            continue;
-        }
-        if line.starts_with("(define-syntax test-numeric-syntax") {
-            skip_macro = true;
-            lines.push(
-                "(define (test-numeric-syntax str expect . strs) \
-                   (let* ((z (read (open-input-string str))) \
-                          (out (open-output-string)) \
-                          (z-str (begin (write z out) (get-output-string out)))) \
-                     (test expect z) \
-                     (test #t (and (member z-str (cons str strs)) #t))))"
-                    .to_string(),
-            );
-            continue;
-        }
-        if skip_macro {
-            if line.contains("(member z-str") || line.contains("(eqv? n (string->number (car ls)))")
-            {
-                skip_macro = false;
-            }
-            continue;
-        }
-        if line.contains("#x4000000000000001/3e1") {
-            continue;
-        }
-        lines.push(line.to_string());
-    }
-    let body = lines.join("\n");
-    let n = run_r7rs_section("Numeric syntax", &body, 150);
-    eprintln!("R7RS Numeric syntax: {n} tests passed");
+    let body: String = raw
+        .lines()
+        .filter(|l| !l.contains("#x4000000000000001/3e1"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let n = run_r7rs_section("Numeric syntax", &body, 220);
+    eprintln!("R7RS Numeric syntax (REAL syntax-rules): {n} tests passed");
+}
+
+#[test]
+fn r7rs_4_3_macros() {
+    let body = extract_section("4.3 Macros");
+    let n = run_r7rs_section("4.3 Macros", &body, 20);
+    eprintln!("R7RS 4.3 Macros (HYGIENIC syntax-rules): {n} tests passed");
 }

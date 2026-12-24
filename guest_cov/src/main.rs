@@ -432,6 +432,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
     const SECTIONS: &[&str] = &[
         "4.1 Primitive expression types",
         "4.2 Derived expression types",
+        "4.3 Macros",
         "5 Program structure",
         "6.1 Equivalence Predicates",
         "6.2 Numbers",
@@ -575,15 +576,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                     }
                 }
             }
-            "5 Program structure" => {
-                // Keep everything in Section 5 except the `define-syntax swap!` block (L670-678)
-                for (offset, l) in body_lines.iter_mut().enumerate() {
-                    let orig_ln = start_idx + 2 + offset;
-                    if (670..=678).contains(&orig_ln) {
-                        *l = "";
-                    }
-                }
-            }
+            "5 Program structure" => {}
             "6.2 Numbers" => {}
             "6.7 Strings" => {
                 for l in &mut body_lines {
@@ -639,23 +632,12 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                     }
                 }
             }
+            "4.3 Macros" => {}
             "Read syntax" => {
-                // Replace the 1-line `test-error` and 6-line `define-syntax test-write-syntax` with
-                // plain Scheme forms preserving exact 1-to-1 line numbering!
                 for (offset, l) in body_lines.iter_mut().enumerate() {
                     let orig_ln = start_idx + 2 + offset;
                     if orig_ln == 2287 {
                         *l = "(test #t (guard (exn (else #t)) (read (open-input-string \"#7=#23=#200#\")) #f))";
-                    } else if orig_ln == 2364 {
-                        *l = "(define (test-write-syntax expect-str obj)";
-                    } else if orig_ln == 2365 {
-                        *l = "  (let ((out (open-output-string)))";
-                    } else if orig_ln == 2366 {
-                        *l = "    (write obj out)";
-                    } else if orig_ln == 2367 {
-                        *l = "    (test expect-str (get-output-string out))))";
-                    } else if orig_ln == 2368 || orig_ln == 2369 {
-                        *l = "";
                     }
                 }
             }
@@ -663,35 +645,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
             "Numeric syntax" => {
                 for (offset, l) in body_lines.iter_mut().enumerate() {
                     let orig_ln = start_idx + 2 + offset;
-                    if orig_ln == 2403 {
-                        *l = "(define (test-numeric-syntax str expect . strs)";
-                    } else if orig_ln == 2404 {
-                        *l = "  (let* ((z (read (open-input-string str)))";
-                    } else if orig_ln == 2405 {
-                        *l = "         (out (open-output-string))";
-                    } else if orig_ln == 2406 {
-                        *l = "         (z-str (begin (write z out) (get-output-string out))))";
-                    } else if orig_ln == 2407 {
-                        *l = "    (test expect z)";
-                    } else if orig_ln == 2408 {
-                        *l = "    (test #t (and (member z-str (cons str strs)) #t))))";
-                    } else if (2409..=2410).contains(&orig_ln) || orig_ln == 2551 {
-                        *l = "";
-                    } else if orig_ln == 2553 {
-                        *l = "(define (test-precision str . alt)";
-                    } else if orig_ln == 2554 {
-                        *l = "  (let* ((n (string->number str))";
-                    } else if orig_ln == 2555 {
-                        *l = "         (str2 (number->string n))";
-                    } else if orig_ln == 2556 {
-                        *l = "         (accepted (cons str alt))";
-                    } else if orig_ln == 2557 {
-                        *l = "         (ls (member str2 accepted)))";
-                    } else if orig_ln == 2558 {
-                        *l = "    (test-assert str (pair? ls))";
-                    } else if orig_ln == 2559 {
-                        *l = "    (when (pair? ls) (test-assert str2 (eqv? n (string->number (car ls)))))))";
-                    } else if (2560..=2568).contains(&orig_ln) {
+                    if orig_ln == 2551 {
                         *l = "";
                     }
                 }
