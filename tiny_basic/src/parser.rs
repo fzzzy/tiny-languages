@@ -565,3 +565,29 @@ fn generated_lines_keep_absolute_spans_when_reusing_the_parser() {
         offset += line.len() + 1;
     }
 }
+
+#[test]
+fn missing_operands_keep_their_absolute_position() {
+    for suffix in ["1-", "1+2*", "3<="] {
+        let source = format!("10 REM λ\r\n  20 PRINT {suffix}");
+        let end = source.len();
+        let error = parse_program(&source).unwrap_err();
+        assert_eq!(error.range, end..end, "{source}");
+    }
+    let source = "10 PRINT 1- ?";
+    let error = parse_program(source).unwrap_err();
+    assert_eq!(&source[error.range], "?");
+    let input = "PRINT 1-";
+    assert_eq!(
+        parse_statements(input).unwrap_err().range,
+        input.len()..input.len()
+    );
+}
+
+#[test]
+fn an_empty_print_and_a_line_deletion_are_still_valid() {
+    let program = parse_program("10 PRINT 1\n20 PRINT : PRINT\n10  \n").unwrap();
+    assert_eq!(program.lines.len(), 1);
+    assert_eq!(program.lines[0].number, 20);
+    assert_eq!(program.lines[0].stmts.len(), 2);
+}

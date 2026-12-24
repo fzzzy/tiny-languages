@@ -441,3 +441,17 @@ fn generated_program_matches_the_interpreted_tree() {
         .unwrap();
     assert_eq!(actual.root(), expected.root());
 }
+
+#[test]
+fn missing_operands_preserve_logos_minus_spacing_rule() {
+    for source in ["PRINT 1-", "PRINT 1+2*", "PRINT 3<="] {
+        let end = source.len();
+        assert_eq!(
+            parse_program(source).unwrap_err().range,
+            end..end,
+            "{source}"
+        );
+    }
+    assert!(parse_program("SETXY 0 -300").is_ok());
+    assert!(parse_program("PRINT 1 - 2").is_ok());
+}

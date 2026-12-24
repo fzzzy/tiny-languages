@@ -58,14 +58,16 @@ rule call-arg = !stmt-boundary expr
 rule stmt-boundary = kw-to | kw-end | kw-repeat | kw-ifelse | kw-if | kw-make | kw-setxy | kw-setpencolor | kw-fd | kw-bk | kw-rt | kw-lt | kw-setx | kw-sety | kw-seth | kw-setpensize | kw-arc | kw-pu | kw-pd | kw-home | kw-cs | kw-clean | kw-ht | kw-st | kw-print | kw-output | kw-stop
 
 // Expressions (with relational comparisons returning 1.0/0.0, `+`/`-`, `*`/`/`, unary `-`, built-in functions, `:var`, `REPCOUNT`)
-rule expr = lhs:arith op:relop rhs:arith #rel | arith #arith
+// Once an operator matches, require its right operand. A cut (^) keeps
+// the diagnostic at the missing operand instead of backtracking to the left.
+rule expr = lhs:arith op:^relop rhs:arith #rel | arith #arith
 rule relop = `<=` #le | `<>` #ne | `>=` #ge | `=` #eq | `<` #lt | `>` #gt
 
-rule arith = lhs:arith `+` rhs:term #add | lhs:arith bin-minus rhs:term #sub | unary-expr #unary | term #term
+rule arith = lhs:arith ^`+` rhs:term #add | lhs:arith ^bin-minus rhs:term #sub | unary-expr #unary | term #term
 // UCBLogo rule: `-` with whitespace before and NO whitespace after (`SETXY 0 -300`) starts a negative next argument, not binary subtraction!
 rule bin-minus raw = [ 	]+ `-` [ 	]+ | `-`
 rule unary-expr = `-` value:term #neg | `+` value:term #pos
-rule term = lhs:term `*` rhs:factor #mul | lhs:term `/` rhs:factor #div | factor #factor
+rule term = lhs:term ^`*` rhs:factor #mul | lhs:term ^`/` rhs:factor #div | factor #factor
 
 rule factor = `(` inner:expr `)` #paren | math-fn #math_fn | kw-repcount #repcount | kw-xcor #xcor | kw-ycor #ycor | kw-heading #heading | var-ref #var | number #number
 
