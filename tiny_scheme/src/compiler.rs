@@ -1563,75 +1563,26 @@ fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
                                 };
                             }
                         }
-                        let res_var = "__guard_res".to_string();
-                        let handle_branch = Expr::Call {
-                            callee: Box::new(Expr::Lambda {
-                                name: None,
-                                params: vec![exn_var.to_string()],
-                                rest_param: None,
-                                body: Box::new(cond_acc),
-                                range: range.clone(),
-                            }),
-                            args: vec![Expr::Call {
-                                callee: Box::new(Expr::Var("__take-raised".into(), range.clone())),
-                                args: vec![],
-                                range: range.clone(),
-                            }],
-                            range: range.clone(),
-                        };
-                        let check_res = Expr::Call {
-                            callee: Box::new(Expr::Lambda {
-                                name: None,
-                                params: vec![res_var.clone()],
-                                rest_param: None,
-                                body: Box::new(Expr::Begin(
-                                    vec![
-                                        Expr::Call {
-                                            callee: Box::new(Expr::Var(
-                                                "__exn-leave".into(),
-                                                range.clone(),
-                                            )),
-                                            args: vec![],
-                                            range: range.clone(),
-                                        },
-                                        Expr::If {
-                                            test: Box::new(Expr::Call {
-                                                callee: Box::new(Expr::Var(
-                                                    "__raised?".into(),
-                                                    range.clone(),
-                                                )),
-                                                args: vec![Expr::Var(
-                                                    res_var.clone(),
-                                                    range.clone(),
-                                                )],
-                                                range: range.clone(),
-                                            }),
-                                            then_br: Box::new(handle_branch),
-                                            else_br: Box::new(Expr::Var(res_var, range.clone())),
-                                            range: range.clone(),
-                                        },
-                                    ],
-                                    range.clone(),
-                                )),
-                                range: range.clone(),
-                            }),
-                            args: vec![body],
-                            range: range.clone(),
-                        };
-                        return Ok(Expr::Begin(
-                            vec![
-                                Expr::Call {
-                                    callee: Box::new(Expr::Var(
-                                        "__exn-enter".into(),
-                                        range.clone(),
-                                    )),
-                                    args: vec![],
+                        return Ok(Expr::Call {
+                            callee: Box::new(Expr::Var("__guard-run".into(), range.clone())),
+                            args: vec![
+                                Expr::Lambda {
+                                    name: None,
+                                    params: vec![],
+                                    rest_param: None,
+                                    body: Box::new(body),
                                     range: range.clone(),
                                 },
-                                check_res,
+                                Expr::Lambda {
+                                    name: None,
+                                    params: vec![exn_var.to_string()],
+                                    rest_param: None,
+                                    body: Box::new(cond_acc),
+                                    range: range.clone(),
+                                },
                             ],
                             range,
-                        ));
+                        });
                     }
                     _ => {}
                 }
@@ -1907,29 +1858,128 @@ impl ModuleCompiler {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn emit_quasiquote(
         &mut self,
         asm: &mut Asm,
         ranges: &mut SpanMappings,
         datum: &Datum,
+        qq_depth: usize,
         r_env: Reg,
         r_nil: Reg,
         r_false: Reg,
         r_true: Reg,
         r_void: Reg,
     ) -> Result<Reg, CompileError> {
-        // `(unquote x)` evaluates `x`
         if let Some(items) = datum.as_list()
             && items.len() == 2
-            && items[0].as_symbol() == Some("unquote")
         {
-            let e = desugar(items[1])?;
-            return self.emit_expr(asm, ranges, &e, r_env, r_nil, r_false, r_true, r_void);
+            match items[0].as_symbol() {
+                Some("unquote") => {
+                    if qq_depth == 1 {
+                        let e = desugar(items[1])?;
+                        return self
+                            .emit_expr(asm, ranges, &e, r_env, r_nil, r_false, r_true, r_void);
+                    }
+                    let tag = self.emit_datum(asm, items[0], r_nil, r_false, r_true);
+                    let inner = self.emit_quasiquote(
+                        asm,
+                        ranges,
+                        items[1],
+                        qq_depth - 1,
+                        r_env,
+                        r_nil,
+                        r_false,
+                        r_true,
+                        r_void,
+                    )?;
+                    let tail = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.cons,
+                        Reg::EFFECT,
+                        &[inner, r_nil],
+                        &[tail],
+                    );
+                    let out = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.cons,
+                        Reg::EFFECT,
+                        &[tag, tail],
+                        &[out],
+                    );
+                    return Ok(out);
+                }
+                Some("quasiquote") => {
+                    let tag = self.emit_datum(asm, items[0], r_nil, r_false, r_true);
+                    let inner = self.emit_quasiquote(
+                        asm,
+                        ranges,
+                        items[1],
+                        qq_depth + 1,
+                        r_env,
+                        r_nil,
+                        r_false,
+                        r_true,
+                        r_void,
+                    )?;
+                    let tail = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.cons,
+                        Reg::EFFECT,
+                        &[inner, r_nil],
+                        &[tail],
+                    );
+                    let out = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.cons,
+                        Reg::EFFECT,
+                        &[tag, tail],
+                        &[out],
+                    );
+                    return Ok(out);
+                }
+                Some("unquote-splicing") if qq_depth > 1 => {
+                    let tag = self.emit_datum(asm, items[0], r_nil, r_false, r_true);
+                    let inner = self.emit_quasiquote(
+                        asm,
+                        ranges,
+                        items[1],
+                        qq_depth - 1,
+                        r_env,
+                        r_nil,
+                        r_false,
+                        r_true,
+                        r_void,
+                    )?;
+                    let tail = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.cons,
+                        Reg::EFFECT,
+                        &[inner, r_nil],
+                        &[tail],
+                    );
+                    let out = asm.alloc_register(ValueType::I64);
+                    asm.host_call(
+                        Reg::EFFECT,
+                        self.imports.cons,
+                        Reg::EFFECT,
+                        &[tag, tail],
+                        &[out],
+                    );
+                    return Ok(out);
+                }
+                _ => {}
+            }
         }
         match &datum.kind {
             DatumKind::Cons(head, tail) => {
-                // `((unquote-splicing x) . tail)` appends evaluated `x` to quasiquoted `tail`
-                if let Some(hitems) = head.as_list()
+                if qq_depth == 1
+                    && let Some(hitems) = head.as_list()
                     && hitems.len() == 2
                     && hitems[0].as_symbol() == Some("unquote-splicing")
                 {
@@ -1937,7 +1987,7 @@ impl ModuleCompiler {
                     let r_splice =
                         self.emit_expr(asm, ranges, &e, r_env, r_nil, r_false, r_true, r_void)?;
                     let r_tail = self.emit_quasiquote(
-                        asm, ranges, tail, r_env, r_nil, r_false, r_true, r_void,
+                        asm, ranges, tail, qq_depth, r_env, r_nil, r_false, r_true, r_void,
                     )?;
                     let out = asm.alloc_register(ValueType::I64);
                     asm.host_call(
@@ -1949,16 +1999,63 @@ impl ModuleCompiler {
                     );
                     return Ok(out);
                 }
-                let ra =
-                    self.emit_quasiquote(asm, ranges, head, r_env, r_nil, r_false, r_true, r_void)?;
-                let rd =
-                    self.emit_quasiquote(asm, ranges, tail, r_env, r_nil, r_false, r_true, r_void)?;
+                let ra = self.emit_quasiquote(
+                    asm, ranges, head, qq_depth, r_env, r_nil, r_false, r_true, r_void,
+                )?;
+                let rd = self.emit_quasiquote(
+                    asm, ranges, tail, qq_depth, r_env, r_nil, r_false, r_true, r_void,
+                )?;
                 let out = asm.alloc_register(ValueType::I64);
                 asm.host_call(
                     Reg::EFFECT,
                     self.imports.cons,
                     Reg::EFFECT,
                     &[ra, rd],
+                    &[out],
+                );
+                Ok(out)
+            }
+            DatumKind::Vector(elems) => {
+                let mut r_list = r_nil;
+                for elem in elems.iter().rev() {
+                    if qq_depth == 1
+                        && let Some(eitems) = elem.as_list()
+                        && eitems.len() == 2
+                        && eitems[0].as_symbol() == Some("unquote-splicing")
+                    {
+                        let e = desugar(eitems[1])?;
+                        let r_splice =
+                            self.emit_expr(asm, ranges, &e, r_env, r_nil, r_false, r_true, r_void)?;
+                        let next = asm.alloc_register(ValueType::I64);
+                        asm.host_call(
+                            Reg::EFFECT,
+                            self.imports.append2,
+                            Reg::EFFECT,
+                            &[r_splice, r_list],
+                            &[next],
+                        );
+                        r_list = next;
+                    } else {
+                        let re = self.emit_quasiquote(
+                            asm, ranges, elem, qq_depth, r_env, r_nil, r_false, r_true, r_void,
+                        )?;
+                        let next = asm.alloc_register(ValueType::I64);
+                        asm.host_call(
+                            Reg::EFFECT,
+                            self.imports.cons,
+                            Reg::EFFECT,
+                            &[re, r_list],
+                            &[next],
+                        );
+                        r_list = next;
+                    }
+                }
+                let out = asm.alloc_register(ValueType::I64);
+                asm.host_call(
+                    Reg::EFFECT,
+                    self.imports.list_to_vec,
+                    Reg::EFFECT,
+                    &[r_list],
                     &[out],
                 );
                 Ok(out)
@@ -2224,7 +2321,7 @@ impl ModuleCompiler {
             }
             Expr::Quasiquote(d, range) => {
                 note_span(ranges, asm.pc(), range);
-                self.emit_quasiquote(asm, ranges, d, r_env, r_nil, r_false, r_true, r_void)
+                self.emit_quasiquote(asm, ranges, d, 1, r_env, r_nil, r_false, r_true, r_void)
             }
             Expr::Var(name, range) => {
                 note_span(ranges, asm.pc(), range);
@@ -2799,9 +2896,46 @@ const R7RS_STDLIB: &str = r#"
       (let ((h (car __exn-handlers))
             (saved __exn-handlers))
         (set! __exn-handlers (cdr saved))
-        (h obj)
-        (set! __exn-handlers saved)
-        (__raise-raw obj))))
+        (let ((hr (h obj)))
+          (set! __exn-handlers saved)
+          (if (__raised? hr) hr (__raise-raw obj))))))
+
+(define __callcc-marker (cons 'callcc '()))
+
+(define (call-with-current-continuation proc)
+  (let ((tag (cons __callcc-marker '())))
+    (__exn-enter)
+    (let ((res (proc (lambda vals
+                       (__raise-raw
+                         (cons tag
+                           (if (null? vals) #f
+                               (if (null? (cdr vals)) (car vals)
+                                   (apply values vals)))))))))
+      (__exn-leave)
+      (if (__raised? res)
+          (let ((exn (__take-raised)))
+            (if (and (pair? exn) (eq? (car exn) tag))
+                (cdr exn)
+                (__raise-raw exn)))
+          res))))
+
+(define (__guard-run body-thunk handler-fn)
+  (let ((saved-handlers __exn-handlers))
+    (set! __exn-handlers '())
+    (__exn-enter)
+    (let ((res (body-thunk)))
+      (__exn-leave)
+      (if (__raised? res)
+          (let ((exn (__take-raised)))
+            (set! __exn-handlers saved-handlers)
+            (if (and (pair? exn) (pair? (car exn)) (eq? (caar exn) __callcc-marker))
+                (__raise-raw exn)
+                (handler-fn exn)))
+          (begin
+            (set! __exn-handlers saved-handlers)
+            res)))))
+
+(define call/cc call-with-current-continuation)
 
 (define (floor-quotient a b) (call-with-values (lambda () (floor/ a b)) (lambda (q r) q)))
 (define (floor-remainder a b) (call-with-values (lambda () (floor/ a b)) (lambda (q r) r)))

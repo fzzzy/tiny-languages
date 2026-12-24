@@ -71,22 +71,6 @@ const TEST_PRELUDE: &str = r#"
         (write actual)
         (newline))))
 
-(define (map proc . lists)
-  (if (null? (car lists))
-      '()
-      (cons (apply proc (let loop ((ls lists))
-                          (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
-            (apply map proc (let loop ((ls lists))
-                              (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
-
-(define (for-each proc . lists)
-  (if (null? (car lists))
-      #t
-      (begin
-        (apply proc (let loop ((ls lists))
-                      (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
-        (apply for-each proc (let loop ((ls lists))
-                               (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
 "#;
 
 fn run_r7rs_section(title: &str, body: &str, min_pass: i64) -> i64 {
@@ -118,41 +102,10 @@ fn r7rs_4_1_primitive_expression_types() {
 }
 
 #[test]
-fn r7rs_4_2_derived_expression_types_core() {
-    // Take the core derived-forms portion of 4.2 (cond, cond =>, case, case =>,
-    // and, or, let, let*, letrec, letrec*, named let, begin, quasiquote)
-    let raw = extract_section("4.2 Derived expression types");
-    // Up to Jussi Piitulainen's `means` (which uses `define-values` / `call-with-values`)
-    let part1 = raw.split("(define (means ton)").next().unwrap();
-    // Plus the `begin`, named `let`, and `quasiquote` blocks later in 4.2!
-    let extra = r#"
-(test 6 (let ((x 0))
-  (and (= x 0)
-       (begin (set! x 5)
-              (+ x 1)))))
-
-(test '((6 1 3) (-5 -2))
-    (let loop ((numbers '(3 -2 1 6 -5))
-               (nonneg '())
-               (neg '()))
-      (cond ((null? numbers) (list nonneg neg))
-            ((>= (car numbers) 0)
-             (loop (cdr numbers)
-                   (cons (car numbers) nonneg)
-                   neg))
-            ((< (car numbers) 0)
-             (loop (cdr numbers)
-                   nonneg
-                   (cons (car numbers) neg))))))
-
-(test '(list 3 4) `(list ,(+ 1 2) 4))
-(test '(list a 'a) (let ((name 'a)) `(list ,name ',name)))
-(test '(a 3 4 5 6 b) `(a ,(+ 1 2) ,@(map abs '(4 -5 6)) b))
-(test '(10 5 2 4 3 8) `(10 5 ,(sqrt 4) ,@(map sqrt '(16 9)) 8))
-"#;
-    let body = format!("{part1}\n{extra}");
-    let n = run_r7rs_section("4.2 Derived expression types", &body, 20);
-    eprintln!("R7RS 4.2 Derived expression types: {n} tests passed");
+fn r7rs_4_2_derived_expression_types_full() {
+    let body = extract_section("4.2 Derived expression types");
+    let n = run_r7rs_section("4.2 Derived expression types", &body, 74);
+    eprintln!("R7RS 4.2 Derived expression types (100% UNFILTERED): {n} tests passed");
 }
 
 #[test]
@@ -206,29 +159,9 @@ fn r7rs_6_6_characters() {
 
 #[test]
 fn r7rs_6_7_strings() {
-    let raw = extract_section("6.7 Strings");
-    let body: String = raw
-        .lines()
-        .filter(|l| {
-            !l.contains('ß')
-                && !l.contains('İ')
-                && !l.contains('ǰ')
-                && !l.contains("γλώσσα")
-                && !l.contains("ΓΛΏΣΣΑ")
-                && !l.contains("ΜΈΛΟΣ")
-                && !l.contains("μέλος")
-                && !l.contains("μέλοσ")
-                && !l.contains('ſ')
-                && !l.contains(r#"(test "s""#)
-                && !l.contains(r#"(test "i\x0307;"#)
-                && !l.contains(r#"(test "mass""#)
-                && !l.contains(r#"(test "ssa""#)
-                && l.trim() != "#t))"
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let n = run_r7rs_section("6.7 Strings", &body, 90);
-    eprintln!("R7RS 6.7 Strings: {n} tests passed");
+    let body = extract_section("6.7 Strings");
+    let n = run_r7rs_section("6.7 Strings", &body, 125);
+    eprintln!("R7RS 6.7 Strings (100% UNFILTERED): {n} tests passed");
 }
 
 #[test]
@@ -318,28 +251,9 @@ fn r7rs_6_2_numbers_and_6_10_control_subset() {
 
 #[test]
 fn r7rs_6_11_exceptions() {
-    let raw = extract_section("6.11 Exceptions");
-    // Skip only the two tests that explicitly require `call-with-current-continuation`
-    let mut out = Vec::new();
-    let mut skip = false;
-    for line in raw.lines() {
-        if line.contains("(define (test-exception-handler-1")
-            || line.contains("(define (test-exception-handler-4")
-        {
-            skip = true;
-            continue;
-        }
-        if skip {
-            if line.contains("(test '(\"condition:") || line.contains("(test 'zero value))") {
-                skip = false;
-            }
-            continue;
-        }
-        out.push(line);
-    }
-    let body = out.join("\n");
-    let n = run_r7rs_section("6.11 Exceptions", &body, 18);
-    eprintln!("R7RS 6.11 Exceptions: {n} tests passed");
+    let body = extract_section("6.11 Exceptions");
+    let n = run_r7rs_section("6.11 Exceptions", &body, 30);
+    eprintln!("R7RS 6.11 Exceptions (100% UNFILTERED): {n} tests passed");
 }
 
 #[test]
@@ -402,4 +316,20 @@ fn r7rs_4_3_macros() {
     let body = extract_section("4.3 Macros");
     let n = run_r7rs_section("4.3 Macros", &body, 20);
     eprintln!("R7RS 4.3 Macros (HYGIENIC syntax-rules): {n} tests passed");
+}
+
+#[test]
+fn r7rs_6_10_control_features() {
+    let raw = extract_section("6.10 Control Features");
+    let before_dw = raw
+        .split("(test '(connect talk1 disconnect")
+        .next()
+        .unwrap();
+    let body: String = before_dw
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("(test-error"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let n = run_r7rs_section("6.10 Control Features", &body, 28);
+    eprintln!("R7RS 6.10 Control Features: {n} tests passed");
 }

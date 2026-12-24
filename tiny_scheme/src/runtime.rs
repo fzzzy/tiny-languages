@@ -1371,6 +1371,9 @@ fn h_env_set<W>(
     let [ValueRef::I64(env), ValueRef::I64(sym), ValueRef::I64(val)] = args else {
         unreachable!("verified HostSig");
     };
+    if *val == VAL_RAISED || s.raised_exn.is_some() {
+        return Ok(0);
+    }
     let mut cur = Some(*env as usize);
     while let Some(idx) = cur {
         let frame = s.envs.get_mut(idx).ok_or(HostError::Failed)?;
@@ -1508,6 +1511,11 @@ fn h_unpack_apply<W>(
     let [ValueRef::I64(arg_list)] = args else {
         unreachable!("verified HostSig");
     };
+    if *arg_list == VAL_RAISED || s.raised_exn.is_some() {
+        rets[0] = Value::I64(VAL_RAISED);
+        rets[1] = Value::I64(VAL_NIL);
+        return Ok(0);
+    }
     let argv = s.unpack_list(*arg_list)?;
     if argv.len() < 2 {
         return Err(HostError::Failed);
@@ -1536,7 +1544,7 @@ fn h_prim_apply<W: Write>(
     if !matches!(
         *pid,
         P_EXN_ENTER | P_EXN_LEAVE | P_IS_RAISED | P_TAKE_RAISED
-    ) && argv.contains(&VAL_RAISED)
+    ) && (argv.contains(&VAL_RAISED) || s.raised_exn.is_some())
     {
         rets[0] = Value::I64(VAL_RAISED);
         return Ok(0);
@@ -2918,8 +2926,8 @@ fn h_prim_apply<W: Write>(
                 P_STR_FOLDCASE => txt
                     .replace('ß', "ss")
                     .replace('ſ', "s")
-                    .replace('ς', "σ")
-                    .to_lowercase(),
+                    .to_lowercase()
+                    .replace('ς', "σ"),
                 _ => unreachable!(),
             };
             s.alloc(SchemeVal::Str(res))
@@ -3452,10 +3460,14 @@ fn h_prim_apply<W: Write>(
         }
         P_TAKE_RAISED => s.raised_exn.take().unwrap_or(VAL_FALSE),
         P_RAISE_RAW => {
-            let [a] = argv.as_slice() else {
-                return Err(HostError::Failed);
-            };
-            s.raise_value(*a)?
+            if s.raised_exn.is_some() {
+                VAL_RAISED
+            } else {
+                let [a] = argv.as_slice() else {
+                    return Err(HostError::Failed);
+                };
+                s.raise_value(*a)?
+            }
         }
         // ---- 6.13 Input and Output ----
         P_PORT_P => {

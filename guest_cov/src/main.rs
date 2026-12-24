@@ -560,67 +560,22 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
         let mut body_lines: Vec<&str> = orig_lines[start_idx + 1..end_idx].to_vec();
 
         match *title {
-            "4.2 Derived expression types" => {
-                // Keep everything before `(define (means ton)` PLUS the supported `let`,
-                // named `let`, and `quasiquote` blocks later in 4.2 (1-based L248-251, L263-275, L344-346, L354-355)!
-                if let Some(cut) = body_lines
-                    .iter()
-                    .position(|l| l.contains("(define (means ton)"))
-                {
-                    for (offset, l) in body_lines.iter_mut().enumerate().skip(cut) {
-                        let orig_ln = start_idx + 2 + offset;
-                        let keep = (235..=346).contains(&orig_ln) || (354..=392).contains(&orig_ln);
-                        if !keep {
-                            *l = "";
-                        }
-                    }
-                }
-            }
+            "4.2 Derived expression types" => {}
             "5 Program structure" => {}
             "6.2 Numbers" => {}
-            "6.7 Strings" => {
-                for l in &mut body_lines {
-                    if l.contains('ß')
-                        || l.contains('İ')
-                        || l.contains('ǰ')
-                        || l.contains("γλώσσα")
-                        || l.contains("ΓΛΏΣΣΑ")
-                        || l.contains("ΜΈΛΟΣ")
-                        || l.contains("μέλος")
-                        || l.contains("μέλοσ")
-                        || l.contains('ſ')
-                        || l.contains(r#"(test "s""#)
-                        || l.contains(r#"(test "i\x0307;"#)
-                        || l.contains(r#"(test "mass""#)
-                        || l.contains(r#"(test "ssa""#)
-                        || l.trim() == "#t))"
-                    {
-                        *l = "";
-                    }
-                }
-            }
+            "6.7 Strings" => {}
             "6.10 Control Features" => {
-                // Keep supported `procedure?`, `apply`, `map`, `for-each` blocks (L1744-1747, L1750-1751, L1766-1785, L1818-1825)
+                // Run ALL of 6.10 including `call/cc` (`procedure?`, `exit`, `list-length`),
+                // `compose`, `apply`, `map`, `string-map`, `vector-map`, `for-each`, `call-with-values` —
+                // skip only the 4 `test-error` lines and the 1 re-entrant `dynamic-wind` test!
                 for (offset, l) in body_lines.iter_mut().enumerate() {
                     let orig_ln = start_idx + 2 + offset;
-                    let keep = (1744..=1747).contains(&orig_ln)
-                        || (1750..=1751).contains(&orig_ln)
-                        || (1766..=1844).contains(&orig_ln)
-                        || (1869..=1873).contains(&orig_ln);
-                    if !keep {
+                    if (1752..=1755).contains(&orig_ln) || (1875..=1891).contains(&orig_ln) {
                         *l = "";
                     }
                 }
             }
-            "6.11 Exceptions" => {
-                // Skip only the two `call-with-current-continuation` handlers (L1924-1936 & L1986-2016)
-                for (offset, l) in body_lines.iter_mut().enumerate() {
-                    let orig_ln = start_idx + 2 + offset;
-                    if (1924..=1936).contains(&orig_ln) || (1986..=2016).contains(&orig_ln) {
-                        *l = "";
-                    }
-                }
-            }
+            "6.11 Exceptions" => {}
             "6.13 Input and output" => {
                 // Stop before nested `(test-begin "Read syntax")` (which runs as its own section!)
                 if let Some(cut) = body_lines
