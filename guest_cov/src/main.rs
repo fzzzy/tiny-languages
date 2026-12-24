@@ -5,11 +5,10 @@
 //! tape's verified `SourceMap`, and writing a JSON coverage summary + per-line
 //! hit counts to `coverage/guest-coverage.json`.
 
-use execution_tape::disasm::disassemble_function;
 use execution_tape::program::{Pc, Program, SpanId};
 use execution_tape::source::SourceMap;
 use execution_tape::trace::{CodeLocation, TraceLocation, TraceMask, TraceSink};
-use execution_tape::value::FuncId;
+use execution_tape::verifier::VerifiedProgram;
 use execution_tape::vm::Limits;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Cursor};
@@ -17,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 struct PcHitSink {
-    hits: BTreeMap<(u32, Pc), u64>,
+    hits: BTreeMap<CodeLocation, u64>,
 }
 
 impl TraceSink for PcHitSink {
@@ -33,7 +32,7 @@ impl TraceSink for PcHitSink {
         _span_id: Option<SpanId>,
         _opcode: u16,
     ) {
-        *self.hits.entry((location.func.0, location.pc)).or_insert(0) += 1;
+        *self.hits.entry(location.code()).or_insert(0) += 1;
     }
 }
 
@@ -50,23 +49,21 @@ fn collect_line_coverage(
     language: &'static str,
     rel_path: &str,
     source: &str,
-    program: &Program,
+    verified: &VerifiedProgram,
     source_map: &SourceMap,
     sink: &PcHitSink,
 ) -> Result<GuestFileReport, Box<dyn std::error::Error>> {
-    let bound = source_map.bind(program)?;
+    let bound = source_map.bind(verified.program())?;
     let mut executable_lines: BTreeSet<usize> = BTreeSet::new();
     let mut line_hits: BTreeMap<usize, u64> = BTreeMap::new();
 
-    for (func_idx, _) in program.functions.iter().enumerate() {
-        let fid = FuncId(func_idx as u32);
-        let dis =
-            disassemble_function(program, fid).map_err(|e| format!("disasm failed: {e:?}"))?;
+    for function in verified.functions() {
+        let fid = function.id();
         let mut active_line: Option<usize> = None;
-        for instr in dis.instrs() {
+        for instr in function.instructions() {
             let loc = CodeLocation {
                 func: fid,
-                pc: instr.pc(),
+                pc: instr.pc,
             };
             if let Some(sr) = bound.lookup(loc) {
                 let start_line = sr.start().line;
@@ -74,7 +71,7 @@ fn collect_line_coverage(
                 active_line = Some(start_line);
             }
             if let Some(line) = active_line
-                && let Some(&count) = sink.hits.get(&(fid.0, instr.pc()))
+                && let Some(&count) = sink.hits.get(&loc)
             {
                 *line_hits.entry(line).or_insert(0) += count;
             }
@@ -128,7 +125,7 @@ fn trace_basic_sessions(
         "tiny_basic",
         rel,
         &source,
-        &compiled.program,
+        &compiled.verified,
         &compiled.source_map,
         &merged,
     )
@@ -156,7 +153,7 @@ fn trace_forth(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::e
         "tiny_forth",
         rel,
         &source,
-        &compiled.program,
+        &compiled.verified,
         &compiled.source_map,
         &sink,
     )
@@ -390,7 +387,7 @@ fn trace_lisp(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::er
         "tiny_lisp",
         rel,
         &source,
-        &compiled.program,
+        &compiled.verified,
         &compiled.source_map,
         &sink,
     )
@@ -418,7 +415,7 @@ fn trace_scheme(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::
         "tiny_scheme",
         rel,
         &source,
-        &compiled.program,
+        &compiled.verified,
         &compiled.source_map,
         &sink,
     )
@@ -524,23 +521,21 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
         )
         .map_err(|e| format!("R7RS [{title}] trap: {e:?}"))?;
 
-        let bound = compiled.source_map.bind(&compiled.program)?;
-        for (func_idx, _) in compiled.program.functions.iter().enumerate() {
-            let fid = FuncId(func_idx as u32);
-            let dis = disassemble_function(&compiled.program, fid)
-                .map_err(|e| format!("disasm failed: {e:?}"))?;
+        let bound = compiled.source_map.bind(compiled.verified.program())?;
+        for function in compiled.verified.functions() {
+            let fid = function.id();
             let mut active_line: Option<usize> = None;
-            for instr in dis.instrs() {
+            for instr in function.instructions() {
                 let loc = CodeLocation {
                     func: fid,
-                    pc: instr.pc(),
+                    pc: instr.pc,
                 };
                 if let Some(sr) = bound.lookup(loc) {
                     active_line = Some(sr.start().line);
                 }
                 if let Some(full_line) = active_line
                     && full_line > prelude_line_count
-                    && let Some(&count) = sink.hits.get(&(fid.0, instr.pc()))
+                    && let Some(&count) = sink.hits.get(&loc)
                 {
                     let offset_in_body = full_line - prelude_line_count - 1;
                     let orig_line_no = start_idx + 2 + offset_in_body;
@@ -658,7 +653,7 @@ fn trace_logo(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::er
         "tiny_logo",
         rel,
         &source,
-        &compiled.program,
+        &compiled.verified,
         &compiled.source_map,
         &sink,
     )
