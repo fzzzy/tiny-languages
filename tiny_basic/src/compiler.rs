@@ -9,11 +9,10 @@
 //! - Computed `GOTO <expr>` / `GOSUB <expr>` stores the evaluated target in VM
 //!   global 26 and jumps through a shared SSA-valid `line_dispatch` ladder.
 //! - `GOSUB` / `RETURN` uses a host-managed return-site ID stack (`tb.push_ret` /
-//!   `tb.pop_ret`) with a shared `RETURN` dispatch ladder.
+//!   `tb.pop_ret`) with a shared `RETURN` branch table.
 //! - `FOR var = start TO limit [STEP step]` / `NEXT var` uses a host-managed loop
 //!   stack (`tb.for_push` / `tb.for_step`) keyed by `(var, loop_site_id)` with a
-//!   shared `next_dispatch` ladder — so arbitrary nested loops, multi-line bodies,
-//!   and early `GOTO` exits verify cleanly as a single SSA-valid `execution_tape` CFG!
+//!   branch table at each `NEXT`. Site zero continues after the loop.
 //! - Array `@(expr)`, `RND(expr)`, `SIZE`, and `PRINT` formatting (`#width`, `,`, `;`)
 //!   all use narrow typed host calls, keeping every run deterministic and replayable!
 
@@ -118,10 +117,9 @@ struct Compiler {
     uses_computed_dispatch: bool,
     /// Ordered `(line_number, label)` pairs for the computed target dispatch ladder.
     ordered_lines: Vec<(u16, Label)>,
-    /// Each `GOSUB` registers `(return_site_id, resume_label)` for the `RETURN` ladder.
-    gosub_returns: Vec<(i32, Label)>,
-    /// Each `FOR` registers `(loop_site_id, body_start_label)` for `NEXT` loop-back dispatch.
-    for_loops: Vec<(i32, Label)>,
+    /// One-based sites on the host return and loop stacks, in allocation order.
+    gosub_returns: Vec<Label>,
+    for_loops: Vec<Label>,
     /// Recorded `(pc, byte_range)` pairs for building the `SourceMap`.
     ranges: Vec<(Pc, Range<usize>)>,
     /// Preallocated constant registers initialized in the entry prelude.
@@ -641,7 +639,7 @@ impl Compiler {
                 let site_id =
                     i32::try_from(self.for_loops.len() + 1).expect("FOR loop count fits in i32");
                 let body_lbl = self.asm.label_named(&format!("for_body_{site_id}"));
-                self.for_loops.push((site_id, body_lbl));
+                self.for_loops.push(body_lbl);
 
                 let r_var = self.asm.alloc_register(ValueType::I32);
                 let r_site = self.asm.alloc_register(ValueType::I32);
@@ -679,29 +677,12 @@ impl Compiler {
                 // Update loop variable
                 self.asm.global_set(u32::from(*var), r_new);
 
-                // If site == 0: loop finished, continue to next_label.
-                // If site < 0: no matching FOR loop -> TRAP_BAD_NEXT.
-                // If site > 0: jump back to matching FOR body label!
-                let is_done = self.asm.alloc_register(ValueType::Bool);
-                let not_done_lbl = self.asm.label();
-                self.asm.i32_eq(is_done, r_site, self.r_zero);
-                self.asm.br(is_done, next_label, not_done_lbl);
-                self.asm
-                    .place(not_done_lbl)
-                    .expect("compiler label placement succeeds");
-
-                let loops = self.for_loops.clone();
-                for (site_id, body_lbl) in loops {
-                    let c_id = self.asm.alloc_register(ValueType::I32);
-                    let is_match = self.asm.alloc_register(ValueType::Bool);
-                    let next_check = self.asm.label();
-                    self.asm.const_i32(c_id, site_id);
-                    self.asm.i32_eq(is_match, r_site, c_id);
-                    self.asm.br(is_match, body_lbl, next_check);
-                    self.asm
-                        .place(next_check)
-                        .expect("compiler label placement succeeds");
-                }
+                // Site zero completes the loop. Negative and unknown sites are invalid.
+                let invalid = self.asm.label();
+                let mut targets = vec![next_label];
+                targets.extend_from_slice(&self.for_loops);
+                self.asm.br_table(r_site, &targets, invalid);
+                self.asm.place(invalid).expect("invalid NEXT site");
                 self.asm.trap(TRAP_BAD_NEXT);
                 Ok(false)
             }
@@ -764,7 +745,7 @@ impl Compiler {
                 let site_id = i32::try_from(self.gosub_returns.len() + 1)
                     .expect("GOSUB site count fits in i32");
                 let resume_lbl = self.asm.label_named(&format!("gosub_ret_{site_id}"));
-                self.gosub_returns.push((site_id, resume_lbl));
+                self.gosub_returns.push(resume_lbl);
 
                 let r_id = self.asm.alloc_register(ValueType::I32);
                 self.note_span(range);
@@ -872,18 +853,11 @@ impl Compiler {
                 &[],
                 &[ret_id],
             );
-            let returns = self.gosub_returns.clone();
-            for (site_id, target_lbl) in returns {
-                let c_id = self.asm.alloc_register(ValueType::I32);
-                let is_match = self.asm.alloc_register(ValueType::Bool);
-                let next_check = self.asm.label();
-                self.asm.const_i32(c_id, site_id);
-                self.asm.i32_eq(is_match, ret_id, c_id);
-                self.asm.br(is_match, target_lbl, next_check);
-                self.asm
-                    .place(next_check)
-                    .expect("compiler label placement succeeds");
-            }
+            let invalid = self.asm.label();
+            let mut targets = vec![invalid];
+            targets.extend_from_slice(&self.gosub_returns);
+            self.asm.br_table(ret_id, &targets, invalid);
+            self.asm.place(invalid).expect("invalid RETURN site");
             self.asm.trap(TRAP_BAD_RETURN);
         }
 
