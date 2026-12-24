@@ -527,3 +527,337 @@ fn tail_calls_through_and_and_or() {
     let (_, val) = run_source_captured(src).unwrap();
     assert_eq!(val, "(#t #f #t #f)");
 }
+
+#[test]
+fn macros_and_compiler_error_paths_coverage() {
+    // Exercise valid macro edge cases: vector patterns & templates, nested `,@` in quasiquote,
+    // `define-syntax` in expression position, improper list templates, `free-identifier=?` with
+    // core bindings, `case =>`, `guard` clauses (`=>`, 1-elem, `else`), `let-values` parallel &
+    // variadic `define-values`, `define-record-type` with defaulted field, `do` without step!
+    let ok_src = r#"
+(define-syntax vec-mac
+  (syntax-rules ()
+    ((_ #(a b ...)) (vector a b ...))))
+(define-syntax dotted-mac
+  (syntax-rules ()
+    ((_ (a . b)) (cons a 'b))))
+(define-syntax match-core
+  (syntax-rules (if)
+    ((_ if) 'got-if)
+    ((_ x) 'other)))
+(define-syntax nested-qq-mac
+  (syntax-rules ()
+    ((_ x) `(a `(b ,@,x) . ,x))))
+(define-values (dv1 . dv-rest) (values 10 20 30))
+(define-record-type <box2>
+  (make-box2 a)
+  box2?
+  (a box2-a)
+  (b box2-b set-box2-b!))
+(let ((bx (make-box2 7)))
+  (set-box2-b! bx 9)
+  (list
+    (vec-mac #(1 2 3))
+    (dotted-mac (1 . 2))
+    (match-core if)
+    (match-core 5)
+    (nested-qq-mac '(1 2))
+    dv1
+    dv-rest
+    (box2? bx)
+    (box2-a bx)
+    (box2-b bx)
+    (let-values (((p q) (values 1 2)) ((r . s) (values 3 4 5)))
+      (list p q r s))
+    (do ((i 0 (+ i 1)) (k 99)) ((= i 3) (list i k)))
+    (case 2 ((2) => (lambda (v) (* v 10))) (else 0))
+    (guard (e ((eq? e 'a) => (lambda (v) v)) (else 'other)) (raise 'a))
+    (guard (e (else 'ok)) (error "boom"))
+    (begin (define-syntax inner-m (syntax-rules () ((_) 42))) (inner-m))))
+"#;
+    let (_, val) = run_source_captured(ok_src).unwrap();
+    assert!(val.contains("#(1 2 3)"));
+    assert!(val.contains("42"));
+
+    // Exercise cyclic/shared vector write + read + formatting of all value types!
+    let io_src = r##"
+(let* ((v (vector 1 2))
+       (out (open-output-string))
+       (out2 (open-output-string)))
+  (vector-set! v 0 v)
+  (write v out)
+  (let* ((r1 (read (open-input-string "#0=#(1 #0#)")))
+         (r2 (read (open-input-string "#0=42")))
+         (p (delay 99))
+         (bv (bytevector 1 2 3))
+         (bin-in (open-input-bytevector #u8(9 8)))
+         (bin-out (open-output-bytevector)))
+    (write-shared (list bv bv) out2)
+    (write-u8 7 bin-out)
+    (list
+      (string? (get-output-string out))
+      (vector? r1)
+      r2
+      (peek-u8 bin-in)
+      (read-u8 bin-in)
+      (read-bytevector 0 bin-in)
+      (read-bytevector! bv bin-in 0 0)
+      (read-string 0 (open-input-string "abc"))
+      (string? (let ((o (open-output-string))) (display p o) (get-output-string o)))
+      (string? (let ((o (open-output-string))) (display (eof-object) o) (get-output-string o)))
+      (string? (let ((o (open-output-string))) (display (current-input-port) o) (get-output-string o)))
+      (string? (let ((o (open-output-string))) (display (values 1 2) o) (get-output-string o)))
+      (string? (let ((o (open-output-string))) (display (guard (e (else e)) (error "m")) o) (get-output-string o)))
+      (number->string 255 16)
+      (number->string 10 2)
+      (number->string 10 8)
+      (number->string 3/4 16)
+      (floor-quotient -5 2)
+      (floor-remainder -5 2)
+      (truncate-quotient -5 2)
+      (truncate-remainder -5 2)
+      (min 1.0 +nan.0)
+      (max +nan.0 1.0)
+      (get-output-bytevector bin-out))))
+"##;
+    let (_, io_val) = run_source_captured(io_src).unwrap();
+    assert!(io_val.contains("\"ff\""));
+    assert!(io_val.contains("#u8(7)"));
+
+    // Exercise compile-time validation error paths across `macros.rs` and `compiler.rs`!
+    let bad_compile = [
+        "(define-syntax)",
+        "(define-syntax 123 (syntax-rules () ((_) 1)))",
+        "(define-syntax m 123)",
+        "(define-syntax m (not-syntax-rules () ((_) 1)))",
+        "(define-syntax m (syntax-rules dots))",
+        "(define-syntax m (syntax-rules 123 ((_) 1)))",
+        "(define-syntax m (syntax-rules () 123))",
+        "(define-syntax m (syntax-rules () ((_))))",
+        "(define-syntax m (syntax-rules () ((_ x) x))) (m 1 2)",
+        "(define-syntax m (syntax-rules () ((_ x ...) (list x)))) (m 1 2)",
+        "(define-syntax m (syntax-rules () ((_ x) (list x ...)))) (m 1)",
+        "(define-syntax m (syntax-rules () ((_ (x ...) (y ...)) (list (cons x y) ...)))) (m (1 2) (3))",
+        "(define-syntax inf (syntax-rules () ((_) (inf)))) (inf)",
+        "(let-syntax ())",
+        "(let-syntax 123 1)",
+        "(let-syntax (123) 1)",
+        "(let-syntax ((m)) 1)",
+        "(let-syntax ((123 (syntax-rules () ((_) 1)))) 1)",
+        "(lambda)",
+        "(case-lambda 123)",
+        "(case-lambda (()))",
+        "(let ())",
+        "(let 123 1)",
+        "(let (123) 1)",
+        "(let ((x)) 1)",
+        "(let loop 123 1)",
+        "(let loop (123) 1)",
+        "(let loop ((x)) 1)",
+        "(let* ())",
+        "(let* 123 1)",
+        "(let* (123) 1)",
+        "(let* ((x)) 1)",
+        "(letrec ())",
+        "(letrec 123 1)",
+        "(letrec (123) 1)",
+        "(letrec ((x)) 1)",
+        "(let-values ())",
+        "(let-values 123 1)",
+        "(let-values (123) 1)",
+        "(let-values (((x))) 1)",
+        "(let*-values ())",
+        "(let*-values 123 1)",
+        "(let*-values (123) 1)",
+        "(let*-values (((x))) 1)",
+        "(do ())",
+        "(do 123 (#t))",
+        "(do (123) (#t))",
+        "(do ((i)) (#t))",
+        "(do () 123)",
+        "(do () ())",
+        "(define)",
+        "(define (123) 1)",
+        "(define 123 1)",
+        "(define-values (a))",
+        "(define-record-type a)",
+        "(define-record-type 123 (c) p)",
+        "(define-record-type a 123 p)",
+        "(define-record-type a (123) p)",
+        "(define-record-type a (c) 123)",
+        "(define-record-type a (c 123) p)",
+        "(define-record-type a (c) p 123)",
+        "(define-record-type a (c) p (f))",
+        "(define-record-type a (c) p (123 g))",
+        "(define-record-type a (c) p (f 123))",
+        "(define-record-type a (c) p (f g 123))",
+        "(cond 123)",
+        "(cond ())",
+        "(case 1)",
+        "(case 1 123)",
+        "(case 1 ((1)))",
+        "(guard (e))",
+        "(guard 123 1)",
+        "(guard () 1)",
+        "(guard (e 123) 1)",
+        "(parameterize ())",
+        "(parameterize 123 1)",
+        "(parameterize (123) 1)",
+        "(parameterize ((p)) 1)",
+        "(delay)",
+        "(delay-force)",
+        "(when #t)",
+        "(unless #f)",
+    ];
+    for bad in bad_compile {
+        let datums = tiny_scheme::parser::parse_program(bad)
+            .unwrap_or_else(|e| panic!("expected parse ok for {bad:?}, got {e:?}"));
+        let Err(err) = tiny_scheme::compiler::compile_program("bad.scm", bad, &datums) else {
+            panic!("expected CompileError for {bad:?}");
+        };
+        assert!(!format!("{err}").is_empty());
+    }
+}
+
+#[test]
+fn runtime_new_primitives_error_paths_coverage() {
+    let traps = [
+        "(exact-integer-sqrt -1)",
+        "(exact-integer-sqrt 4.0)",
+        "(exact-integer-sqrt 1/2)",
+        "(exact-integer-sqrt)",
+        "(numerator)",
+        "(denominator)",
+        "(numerator +inf.0)",
+        "(denominator +inf.0)",
+        "(rationalize 1)",
+        "(make-rectangular 1)",
+        "(make-polar 1)",
+        "(real-part)",
+        "(imag-part)",
+        "(magnitude)",
+        "(angle)",
+        "(floor/ 1 0)",
+        "(floor/ 1.5 1)",
+        "(floor/ 1)",
+        "(truncate/ 1 0)",
+        "(complex?)",
+        "(rational?)",
+        "(exact-integer?)",
+        "(finite?)",
+        "(infinite?)",
+        "(nan?)",
+        "(number->string)",
+        "(number->string 1 3)",
+        "(number->string 1.5 16)",
+        "(string->number)",
+        "(string->number \"1\" 99)",
+        "(string->number 123)",
+        "(quotient 1 0)",
+        "(quotient 1.5 1)",
+        "(even? 1.5)",
+        "(odd?)",
+        "(positive?)",
+        "(negative?)",
+        "(zero?)",
+        "(abs)",
+        "(min)",
+        "(max)",
+        "(square)",
+        "(log)",
+        "(atan)",
+        "(expt 1)",
+        "(expt 0 -1)",
+        "(gcd 1.5)",
+        "(lcm 1.5)",
+        "(port?)",
+        "(input-port?)",
+        "(output-port?)",
+        "(textual-port?)",
+        "(binary-port?)",
+        "(input-port-open?)",
+        "(output-port-open?)",
+        "(open-input-string)",
+        "(open-input-string 1)",
+        "(get-output-string)",
+        "(get-output-string 1)",
+        "(open-input-bytevector)",
+        "(open-input-bytevector 1)",
+        "(get-output-bytevector)",
+        "(get-output-bytevector 1)",
+        "(close-port)",
+        "(close-port 1)",
+        "(eof-object?)",
+        "(read-string)",
+        "(read-string 1 1)",
+        "(write-char)",
+        "(write-char 1)",
+        "(write-string)",
+        "(write-string 1)",
+        "(write-string \"ab\" (open-output-string) 2 1)",
+        "(write-string \"ab\" 1)",
+        "(read-bytevector)",
+        "(read-bytevector 1 1)",
+        "(read-bytevector!)",
+        "(read-bytevector! 1)",
+        "(read-bytevector! #u8(1) (open-input-bytevector #u8(2)) 2 1)",
+        "(read-bytevector! #u8(1) 1)",
+        "(write-u8)",
+        "(write-u8 300 (open-output-bytevector))",
+        "(write-u8 1 1)",
+        "(write-bytevector)",
+        "(write-bytevector 1)",
+        "(write-bytevector #u8(1) (open-output-bytevector) 2 1)",
+        "(write-bytevector #u8(1) 1)",
+        "(display)",
+        "(display 1 2)",
+        "(newline 1 2)",
+        "(newline 1)",
+        "(get-environment-variable)",
+        "(get-environment-variable 1)",
+        "(file-exists?)",
+        "(file-exists? 1)",
+        "(delete-file)",
+        "(delete-file 1)",
+        "(open-input-file)",
+        "(open-input-file 1)",
+        "(error)",
+        "(error \"unhandled\")",
+        "(error-object?)",
+        "(error-object-message)",
+        "(error-object-message 1)",
+        "(error-object-irritants)",
+        "(error-object-irritants 1)",
+        "(read-error?)",
+        "(file-error?)",
+        "(promise?)",
+        "(__unpack-values)",
+        "(__make-promise-box 1)",
+        "(__promise-done?)",
+        "(__promise-done? 1)",
+        "(__promise-val)",
+        "(__promise-val 1)",
+        "(__promise-set! 1 2)",
+        "(__promise-set! 1 #t 2)",
+        "(__make-record)",
+        "(__record-is? 1)",
+        "(__record-ref 1)",
+        "(__record-ref 1 0)",
+        "(__record-set! 1 2)",
+        "(__record-set! 1 0 2)",
+        "(eval)",
+        "(case-lambda ((x) x))",
+        "((case-lambda ((x) x)) 1 2)",
+    ];
+    for t in traps {
+        // `(case-lambda ...)` alone succeeds; only invoke traps for the invalid ones!
+        if t == "(case-lambda ((x) x))" {
+            assert!(run_source_captured(t).is_ok());
+            continue;
+        }
+        assert!(
+            run_source_captured(t).is_err(),
+            "expected runtime trap for {t:?}"
+        );
+    }
+}

@@ -1513,3 +1513,169 @@ fn parse_decimal_f64(s: &str) -> Option<f64> {
     }
     norm.parse::<f64>().ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bigint_edge_cases_and_ops() {
+        assert_eq!(BigInt::zero().to_i64(), Some(0));
+        assert_eq!(BigInt::zero().to_f64(), 0.0);
+        assert_eq!(BigInt::zero().bit_len(), 0);
+        assert_eq!(BigInt::zero().negate(), BigInt::zero());
+        assert_eq!(BigInt::from_i64(i64::MIN).to_i64(), Some(i64::MIN));
+        let too_big = BigInt::one().shl_bits(63);
+        assert_eq!(too_big.to_i64(), None);
+        assert_eq!(too_big.negate().to_i64(), Some(i64::MIN));
+        assert_eq!(too_big.add(&BigInt::one()).negate().to_i64(), None);
+        let huge = BigInt::one().shl_bits(96);
+        assert_eq!(huge.to_i64(), None);
+
+        // Carry propagation in add_mag, shl/shr word shifts, mul_u32
+        let max_u32 = BigInt::from_u64(u64::from(u32::MAX));
+        assert_eq!(max_u32.add(&BigInt::one()).to_i64(), Some(1i64 << 32));
+        assert_eq!(BigInt::zero().shl_bits(10), BigInt::zero());
+        assert_eq!(BigInt::zero().shr_bits(10), BigInt::zero());
+        assert_eq!(BigInt::from_i64(5).shr_bits(64), BigInt::zero());
+        assert_eq!(
+            BigInt::from_i64(1).shl_bits(64).shr_bits(32).to_i64(),
+            Some(1i64 << 32)
+        );
+        assert_eq!(BigInt::zero().mul_u32(7), BigInt::zero());
+        assert_eq!(max_u32.mul_u32(2).to_i64(), Some(2 * i64::from(u32::MAX)));
+        let mut m = BigInt::from_u64(u64::from(u32::MAX));
+        m.add_u32_mag(0);
+        m.add_u32_mag(1);
+        assert_eq!(m.to_i64(), Some(1i64 << 32));
+
+        // div_rem, isqrt, from_str_radix, to_str_radix
+        assert!(BigInt::from_i64(5).div_rem(&BigInt::zero()).is_none());
+        assert_eq!(
+            BigInt::from_i64(5).div_rem(&BigInt::from_i64(-5)),
+            Some((BigInt::from_i64(-1), BigInt::zero()))
+        );
+        assert!(BigInt::from_i64(-1).isqrt().is_none());
+        assert_eq!(
+            BigInt::zero().isqrt(),
+            Some((BigInt::zero(), BigInt::zero()))
+        );
+        assert!(BigInt::from_str_radix("", 10).is_none());
+        assert!(BigInt::from_str_radix("10", 1).is_none());
+        assert!(BigInt::from_str_radix("+", 10).is_none());
+        assert_eq!(
+            BigInt::from_str_radix("+42", 10).unwrap().to_i64(),
+            Some(42)
+        );
+        assert_eq!(BigInt::from_i64(-255).to_str_radix(16), "-ff");
+        assert_eq!(BigInt::zero().to_str_radix(10), "0");
+        assert_eq!(format!("{}", BigInt::from_i64(-99)), "-99");
+    }
+
+    #[test]
+    fn bigrat_real_complex_and_parser_edge_cases() {
+        assert!(BigRat::new(BigInt::one(), BigInt::zero()).is_none());
+        assert_eq!(
+            BigRat::new(BigInt::zero(), BigInt::from_i64(5)).unwrap(),
+            BigRat::from_i64(0)
+        );
+        assert_eq!(
+            BigRat::new(BigInt::from_i64(2), BigInt::from_i64(-4))
+                .unwrap()
+                .to_string(),
+            "-1/2"
+        );
+        assert!(BigRat::from_f64_exact(f64::NAN).is_none());
+        assert!(BigRat::from_f64_exact(f64::INFINITY).is_none());
+        // Subnormal f64 exact conversion!
+        let sub = BigRat::from_f64_exact(f64::from_bits(1)).unwrap();
+        assert!(sub.is_pos());
+        assert!(!sub.is_neg());
+        // Huge numerator/denominator `to_f64` with negative shift
+        let tiny_rat = BigRat::new(BigInt::one(), BigInt::one().shl_bits(100)).unwrap();
+        assert!(tiny_rat.to_f64() > 0.0);
+        let huge_rat = BigRat::new(BigInt::one().shl_bits(100), BigInt::from_i64(3)).unwrap();
+        assert!(huge_rat.to_f64() > 1e29);
+        assert_eq!(BigRat::from_i64(0).to_f64(), 0.0);
+
+        // Rounding & rationalize
+        let r_third = BigRat::new(BigInt::one(), BigInt::from_i64(3)).unwrap();
+        assert_eq!(r_third.truncate(), BigInt::zero());
+        assert_eq!(r_third.round(), BigInt::zero());
+        let r_half = BigRat::new(BigInt::one(), BigInt::from_i64(2)).unwrap();
+        assert_eq!(r_half.round(), BigInt::zero()); // tie to even!
+        let r_neg_3half = BigRat::new(BigInt::from_i64(-3), BigInt::from_i64(2)).unwrap();
+        assert_eq!(r_neg_3half.round(), BigInt::from_i64(-2));
+        let r_neg_4third = BigRat::new(BigInt::from_i64(-4), BigInt::from_i64(3)).unwrap();
+        assert_eq!(r_neg_4third.floor(), BigInt::from_i64(-2));
+        assert_eq!(r_neg_4third.ceiling(), BigInt::from_i64(-1));
+        assert_eq!(
+            r_third.rationalize(&BigRat::from_i64(1)),
+            BigRat::from_i64(0)
+        );
+        assert_eq!(
+            r_third
+                .negate()
+                .rationalize(&BigRat::new(BigInt::one(), BigInt::from_i64(10)).unwrap()),
+            r_third.negate()
+        );
+        let r_exact_int = BigRat::from_i64(5);
+        assert_eq!(r_exact_int.rationalize(&BigRat::from_i64(0)), r_exact_int);
+        assert!(r_third.partial_cmp(&r_half) == Some(Ordering::Less));
+        assert!(r_third.div(&BigRat::from_i64(0)).is_none());
+        assert!(BigRat::from_i64(0).pow_int(&BigInt::from_i64(-1)).is_none());
+        assert!(
+            BigRat::from_i64(2)
+                .pow_int(&BigInt::from_i64(200_000))
+                .is_none()
+        );
+
+        // Real & Complex ops, polar notation, invalid literals
+        let c1 = parse_number("1+2i", 10).unwrap();
+        let c2 = parse_number("3-4i", 10).unwrap();
+        assert_eq!(c1.add(&c2).to_string(), "4-2i");
+        assert_eq!(c1.sub(&c2).to_string(), "-2+6i");
+        assert_eq!(c1.mul(&c2).to_string(), "11+2i");
+        assert!(c1.div(&c2).is_some());
+        assert!(c1.div(&SchemeNum::from_i64(0)).is_none());
+        assert!(!c1.is_real());
+        assert!(!c1.is_rational());
+        assert!(!c1.is_integer());
+        assert!(c1.is_exact());
+        assert!(!c1.is_zero());
+        assert!(c1.to_exact().is_some());
+        assert!(c1.to_inexact().is_inexact());
+        assert!(c1.sqrt().is_inexact());
+        assert!(parse_number("1@0", 10).unwrap().is_inexact());
+        assert!(parse_number("#e1@0", 10).unwrap().is_exact());
+        assert!(parse_number("-nan.0", 10).unwrap().is_nan());
+        assert!(parse_number("1+i", 10).is_some());
+        assert!(parse_number("1-i", 10).is_some());
+        assert!(parse_number("", 10).is_none());
+        assert!(parse_number("#e#e1", 10).is_none());
+        assert!(parse_number("#b#x1", 10).is_none());
+        assert!(parse_number("#z1", 10).is_none());
+        assert!(parse_number("#e", 10).is_none());
+        assert!(parse_number("2i", 10).is_none());
+        assert!(parse_number("1/-2", 10).is_none());
+        assert!(parse_number("#b1.5", 10).is_none());
+        assert!(parse_number("+", 10).is_none());
+        assert!(parse_number("1 2", 10).is_none());
+        assert!(parse_number("1.2.3", 10).is_none());
+        assert!(parse_number("1e+2", 10).is_some());
+        assert!(
+            Real::Inexact(f64::INFINITY).cmp_real(&Real::from_i64(5)) == Some(Ordering::Greater)
+        );
+        assert!(
+            Real::Inexact(f64::NEG_INFINITY).cmp_real(&Real::from_i64(5)) == Some(Ordering::Less)
+        );
+        assert!(Real::from_i64(5).cmp_real(&Real::Inexact(f64::INFINITY)) == Some(Ordering::Less));
+        assert!(
+            Real::from_i64(5).cmp_real(&Real::Inexact(f64::NEG_INFINITY))
+                == Some(Ordering::Greater)
+        );
+        assert!(Real::Inexact(f64::NAN).eqv(&Real::Inexact(f64::NAN)));
+        assert!(!Real::from_i64(1).eqv(&Real::Inexact(1.0)));
+        assert_eq!(format_f64_r7rs(-0.0), "-0.0");
+    }
+}

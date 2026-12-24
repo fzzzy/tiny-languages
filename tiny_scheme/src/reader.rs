@@ -540,3 +540,62 @@ fn wrap_tag(tag: &str, inner: ReadDatum) -> ReadDatum {
         Box::new(ReadDatum::Pair(Box::new(inner), Box::new(ReadDatum::Nil))),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read_one(s: &str) -> Result<ReadDatum, ReadError> {
+        let mut r = R7rsReader::new(s, 0, false);
+        r.read_datum()
+    }
+
+    #[test]
+    fn reader_escapes_and_error_paths() {
+        // String escapes including \\, \r\n line continuation, unknown escape
+        assert!(matches!(read_one(r#""a\\b\z""#), Ok(ReadDatum::Str(s)) if s == "a\\bz"));
+        assert!(matches!(read_one("\"a\\ \r\n b\""), Ok(ReadDatum::Str(s)) if s == "ab"));
+        assert!(matches!(read_one("\"a\\\r\n b\""), Ok(ReadDatum::Str(s)) if s == "ab"));
+
+        // Pipe symbol escapes: \a \b \t \n \r \| \\ \" \x61; \z
+        let sym = read_one(r#"|\a\b\t\n\r\|\\\"\x61;\z|"#).unwrap();
+        assert!(matches!(sym, ReadDatum::Symbol(s) if s == "\x07\x08\t\n\r|\\\"az"));
+
+        // Character literal delimiter boundary
+        assert!(matches!(read_one("(#\\a)"), Ok(ReadDatum::Pair(_, _))));
+
+        // All malformed reader error paths
+        let bad = [
+            "#| unterminated",
+            "#;",
+            "'",
+            "`",
+            ",",
+            ",@",
+            "(1 2",
+            "(1 . 2 3)",
+            "\"unterminated\\",
+            "\"\\xZZ;\"",
+            "\"\\  x\"",
+            "|unterminated",
+            "|unterminated\\",
+            "|\\xZZ;|",
+            "#",
+            "#(1 2",
+            "#u8(1 2",
+            "#u8(300)",
+            "#u8(abc)",
+            "#\\",
+            "#\\notacharname",
+            "#\\xZZZZ",
+            "#trueish",
+            "#xZZZ",
+            "#0",
+            "#999999999999999999999=",
+            "#?",
+        ];
+        for src in bad {
+            assert!(read_one(src).is_err(), "expected ReadError for {src:?}");
+        }
+    }
+}
