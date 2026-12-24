@@ -480,14 +480,22 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
     let mut line_hits: BTreeMap<usize, u64> = BTreeMap::new();
     let mut total_instrs: u64 = 0;
 
-    // Mark every `(test ...` line in `r7rs-tests.scm` so we see exact coverage across the full file!
+    // Mark every non-commented `(test ...` line in `r7rs-tests.scm`!
+    let mut in_block_comment = false;
     for (idx, line) in orig_lines.iter().enumerate() {
-        if line.trim_start().starts_with("(test ") {
+        let t = line.trim_start();
+        if t.starts_with("#|") {
+            in_block_comment = true;
+        }
+        if !in_block_comment && t.starts_with("(test ") {
             line_hits.insert(idx + 1, 0);
+        }
+        if t.contains("|#") {
+            in_block_comment = false;
         }
     }
 
-    let prelude_line_count = PRELUDE.lines().count();
+    let prelude_line_count = PRELUDE.matches('\n').count() + 1;
 
     let run_section_body = |title: &str,
                             start_idx: usize,
@@ -606,13 +614,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                 }
             }
             "6.14 System interface" => {}
-            _ => {
-                for l in &mut body_lines {
-                    if l.contains("string-ci=?)") || l.contains("((1 1) (2 4) (3 9)) =") {
-                        *l = "";
-                    }
-                }
-            }
+            _ => {}
         }
 
         run_section_body(
