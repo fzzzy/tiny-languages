@@ -30,6 +30,9 @@ pub enum SchemeVal {
     Pair(i64, i64),
     Vector(Vec<i64>),
     Bytevector(Vec<u8>),
+    Values(Vec<i64>),
+    Promise { done: bool, val: i64 },
+    Record { tag: i64, fields: Vec<i64> },
     Closure { func_id: i64, env: i64 },
     Primitive(i64),
     ApplyBuiltin,
@@ -207,6 +210,17 @@ const P_TAN: i64 = 159;
 const P_ASIN: i64 = 160;
 const P_ACOS: i64 = 161;
 const P_ATAN: i64 = 162;
+const P_UNPACK_VALUES: i64 = 163;
+const P_MAKE_PROMISE_BOX: i64 = 164;
+const P_PROMISE_P: i64 = 165;
+const P_PROMISE_DONE_P: i64 = 166;
+const P_PROMISE_VAL: i64 = 167;
+const P_PROMISE_SET: i64 = 168;
+const P_MAKE_RECORD: i64 = 169;
+const P_RECORD_P: i64 = 170;
+const P_RECORD_REF: i64 = 171;
+const P_RECORD_SET: i64 = 172;
+const P_ERROR: i64 = 173;
 
 const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("+", P_ADD),
@@ -260,8 +274,8 @@ const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("reverse", P_REVERSE),
     ("list-ref", P_LIST_REF),
     ("list-tail", P_LIST_TAIL),
-    ("assoc", P_ASSOC),
-    ("member", P_MEMBER),
+    ("__assoc2", P_ASSOC),
+    ("__member2", P_MEMBER),
     ("vector", P_VECTOR),
     ("make-vector", P_MAKE_VECTOR),
     ("vector-length", P_VEC_LEN),
@@ -371,6 +385,17 @@ const STANDARD_PRIMITIVES: &[(&str, i64)] = &[
     ("asin", P_ASIN),
     ("acos", P_ACOS),
     ("atan", P_ATAN),
+    ("__unpack-values", P_UNPACK_VALUES),
+    ("__make-promise-box", P_MAKE_PROMISE_BOX),
+    ("promise?", P_PROMISE_P),
+    ("__promise-done?", P_PROMISE_DONE_P),
+    ("__promise-val", P_PROMISE_VAL),
+    ("__promise-set!", P_PROMISE_SET),
+    ("__make-record", P_MAKE_RECORD),
+    ("__record-is?", P_RECORD_P),
+    ("__record-ref", P_RECORD_REF),
+    ("__record-set!", P_RECORD_SET),
+    ("error", P_ERROR),
 ];
 
 /// Mutable heap, lexical environment arena, and output stream for a Scheme run.
@@ -454,6 +479,12 @@ impl<W> SchemeHostState<W> {
                 let parts: Vec<String> = bytes.iter().map(u8::to_string).collect();
                 format!("#u8({})", parts.join(" "))
             }
+            Some(SchemeVal::Values(vals)) => {
+                let parts: Vec<String> = vals.iter().map(|&v| self.format_val(v, quoted)).collect();
+                format!("#<values:{}>", parts.join(" "))
+            }
+            Some(SchemeVal::Promise { .. }) => "#<promise>".into(),
+            Some(SchemeVal::Record { tag, .. }) => format!("#<record:{tag}>"),
             Some(SchemeVal::Void) => "#<void>".into(),
             Some(SchemeVal::Int(n)) => n.to_string(),
             Some(SchemeVal::Float(f)) => {
@@ -1557,24 +1588,64 @@ fn h_prim_apply<W: Write>(
             s.alloc(SchemeVal::Str(buf))
         }
         P_NUM_TO_STR => {
-            let [a] = argv.as_slice() else {
+            if argv.is_empty() || argv.len() > 2 {
                 return Err(HostError::Failed);
+            }
+            let radix = if argv.len() == 2 {
+                s.as_int(argv[1])?
+            } else {
+                10
             };
-            let _ = s.as_num(*a)?;
-            let txt = s.format_val(*a, false);
+            let txt = match (s.as_num(argv[0])?, radix) {
+                (Num::Int(n), 2) => {
+                    if n < 0 {
+                        format!("-{:b}", n.unsigned_abs())
+                    } else {
+                        format!("{n:b}")
+                    }
+                }
+                (Num::Int(n), 8) => {
+                    if n < 0 {
+                        format!("-{:o}", n.unsigned_abs())
+                    } else {
+                        format!("{n:o}")
+                    }
+                }
+                (Num::Int(n), 10) => n.to_string(),
+                (Num::Int(n), 16) => {
+                    if n < 0 {
+                        format!("-{:x}", n.unsigned_abs())
+                    } else {
+                        format!("{n:x}")
+                    }
+                }
+                (Num::Float(_), 10) => s.format_val(argv[0], false),
+                _ => return Err(HostError::Failed),
+            };
             s.alloc(SchemeVal::Str(txt))
         }
         P_STR_TO_NUM => {
-            let [a] = argv.as_slice() else {
+            if argv.is_empty() || argv.len() > 2 {
                 return Err(HostError::Failed);
+            }
+            let radix = if argv.len() == 2 {
+                let r = s.as_int(argv[1])?;
+                if !(2..=36).contains(&r) {
+                    return Err(HostError::Failed);
+                }
+                r as u32
+            } else {
+                10
             };
-            let SchemeVal::Str(txt) = s.get(*a)? else {
+            let SchemeVal::Str(txt) = s.get(argv[0])? else {
                 return Err(HostError::Failed);
             };
             let t = txt.trim();
-            if let Ok(n) = t.parse::<i64>() {
+            if let Ok(n) = i64::from_str_radix(t, radix) {
                 s.alloc(SchemeVal::Int(n))
-            } else if let Ok(f) = t.parse::<f64>() {
+            } else if radix == 10
+                && let Ok(f) = t.parse::<f64>()
+            {
                 s.alloc(SchemeVal::Float(f))
             } else {
                 VAL_FALSE
@@ -1984,11 +2055,11 @@ fn h_prim_apply<W: Write>(
             s.alloc(SchemeVal::Vector(out_vec))
         }
         P_VALUES => {
-            // Single-value fast path for `(values x)`
-            let [a] = argv.as_slice() else {
-                return Err(HostError::Failed);
-            };
-            *a
+            if argv.len() == 1 {
+                argv[0]
+            } else {
+                s.alloc(SchemeVal::Values(argv))
+            }
         }
         P_STRING_COPY | P_SUBSTRING => {
             if argv.is_empty() || argv.len() > 3 {
@@ -2680,6 +2751,100 @@ fn h_prim_apply<W: Write>(
             };
             s.alloc(SchemeVal::Float(r))
         }
+        P_UNPACK_VALUES => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match s.get(*a)? {
+                SchemeVal::Values(vs) => {
+                    let cloned = vs.clone();
+                    s.pack_list(&cloned, VAL_NIL)
+                }
+                _ => s.pack_list(&[*a], VAL_NIL),
+            }
+        }
+        P_MAKE_PROMISE_BOX => {
+            let [done_h, val_h] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let done = *done_h != VAL_FALSE;
+            s.alloc(SchemeVal::Promise { done, val: *val_h })
+        }
+        P_PROMISE_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(s.get(*a)?, SchemeVal::Promise { .. }))
+        }
+        P_PROMISE_DONE_P => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match *s.get(*a)? {
+                SchemeVal::Promise { done, .. } => bval(done),
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_PROMISE_VAL => {
+            let [a] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            match *s.get(*a)? {
+                SchemeVal::Promise { val, .. } => val,
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_PROMISE_SET => {
+            let [p, done_h, val_h] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let done = *done_h != VAL_FALSE;
+            match s.heap.get_mut(*p as usize) {
+                Some(SchemeVal::Promise { done: d, val: v }) => {
+                    *d = done;
+                    *v = *val_h;
+                    VAL_VOID
+                }
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_MAKE_RECORD => {
+            let (&tag, fields) = argv.split_first().ok_or(HostError::Failed)?;
+            s.alloc(SchemeVal::Record {
+                tag,
+                fields: fields.to_vec(),
+            })
+        }
+        P_RECORD_P => {
+            let [tag, obj] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            bval(matches!(s.get(*obj)?, SchemeVal::Record { tag: t, .. } if t == tag))
+        }
+        P_RECORD_REF => {
+            let [obj, idx_h] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let idx = usize::try_from(s.as_int(*idx_h)?).map_err(|_| HostError::Failed)?;
+            match s.get(*obj)? {
+                SchemeVal::Record { fields, .. } => *fields.get(idx).ok_or(HostError::Failed)?,
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_RECORD_SET => {
+            let [obj, idx_h, val] = argv.as_slice() else {
+                return Err(HostError::Failed);
+            };
+            let idx = usize::try_from(s.as_int(*idx_h)?).map_err(|_| HostError::Failed)?;
+            match s.heap.get_mut(*obj as usize) {
+                Some(SchemeVal::Record { fields, .. }) if idx < fields.len() => {
+                    fields[idx] = *val;
+                    VAL_VOID
+                }
+                _ => return Err(HostError::Failed),
+            }
+        }
+        P_ERROR => return Err(HostError::Failed),
         _ => unreachable!("compiler only emits known primitive IDs"),
     };
     rets[0] = Value::I64(out);

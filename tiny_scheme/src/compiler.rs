@@ -810,6 +810,675 @@ fn desugar(datum: &Datum) -> Result<Expr, CompileError> {
                             range,
                         });
                     }
+                    "delay" => {
+                        if args.len() != 1 {
+                            return Err(CompileError {
+                                message: "delay expects 1 expression".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let thunk = Expr::Lambda {
+                            name: None,
+                            params: vec![],
+                            rest_param: None,
+                            body: Box::new(Expr::Call {
+                                callee: Box::new(Expr::Var("make-promise".into(), range.clone())),
+                                args: vec![desugar(args[0])?],
+                                range: range.clone(),
+                            }),
+                            range: range.clone(),
+                        };
+                        return Ok(Expr::Call {
+                            callee: Box::new(Expr::Var("__make-promise-box".into(), range.clone())),
+                            args: vec![
+                                Expr::Const(
+                                    Datum {
+                                        kind: DatumKind::Bool(false),
+                                        range: range.clone(),
+                                    },
+                                    range.clone(),
+                                ),
+                                thunk,
+                            ],
+                            range,
+                        });
+                    }
+                    "delay-force" => {
+                        if args.len() != 1 {
+                            return Err(CompileError {
+                                message: "delay-force expects 1 expression".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let thunk = Expr::Lambda {
+                            name: None,
+                            params: vec![],
+                            rest_param: None,
+                            body: Box::new(desugar(args[0])?),
+                            range: range.clone(),
+                        };
+                        return Ok(Expr::Call {
+                            callee: Box::new(Expr::Var("__make-promise-box".into(), range.clone())),
+                            args: vec![
+                                Expr::Const(
+                                    Datum {
+                                        kind: DatumKind::Bool(false),
+                                        range: range.clone(),
+                                    },
+                                    range.clone(),
+                                ),
+                                thunk,
+                            ],
+                            range,
+                        });
+                    }
+                    "case-lambda" => {
+                        // `(case-lambda ((formals) body...) ...)` ->
+                        // `(lambda __cl_args (cond ((= (length __cl_args) N) (apply (lambda formals body...) __cl_args)) ...))`
+                        let args_sym = "__cl_args".to_string();
+                        let mut acc = Expr::Call {
+                            callee: Box::new(Expr::Var("error".into(), range.clone())),
+                            args: vec![Expr::Const(
+                                Datum {
+                                    kind: DatumKind::Str("case-lambda: no matching clause".into()),
+                                    range: range.clone(),
+                                },
+                                range.clone(),
+                            )],
+                            range: range.clone(),
+                        };
+                        for clause in args.iter().rev() {
+                            let Some(parts) = clause.as_list() else {
+                                return Err(CompileError {
+                                    message: "case-lambda clause must be a list".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            };
+                            if parts.len() < 2 {
+                                return Err(CompileError {
+                                    message: "case-lambda clause expects formals and body".into(),
+                                    range: Some(clause.range.clone()),
+                                });
+                            }
+                            let (params, rest_param) = parse_formals(parts[0])?;
+                            let body = Box::new(desugar_body(&parts[1..], &clause.range)?);
+                            let n = params.len() as i64;
+                            let cmp_op = if rest_param.is_some() { ">=" } else { "=" };
+                            let len_call = Expr::Call {
+                                callee: Box::new(Expr::Var("length".into(), clause.range.clone())),
+                                args: vec![Expr::Var(args_sym.clone(), clause.range.clone())],
+                                range: clause.range.clone(),
+                            };
+                            let test = Expr::Call {
+                                callee: Box::new(Expr::Var(cmp_op.into(), clause.range.clone())),
+                                args: vec![
+                                    len_call,
+                                    Expr::Const(
+                                        Datum {
+                                            kind: DatumKind::Int(n),
+                                            range: clause.range.clone(),
+                                        },
+                                        clause.range.clone(),
+                                    ),
+                                ],
+                                range: clause.range.clone(),
+                            };
+                            let clause_fn = Expr::Lambda {
+                                name: None,
+                                params,
+                                rest_param,
+                                body,
+                                range: clause.range.clone(),
+                            };
+                            let then_br = Expr::Call {
+                                callee: Box::new(Expr::Var("apply".into(), clause.range.clone())),
+                                args: vec![
+                                    clause_fn,
+                                    Expr::Var(args_sym.clone(), clause.range.clone()),
+                                ],
+                                range: clause.range.clone(),
+                            };
+                            acc = Expr::If {
+                                test: Box::new(test),
+                                then_br: Box::new(then_br),
+                                else_br: Box::new(acc),
+                                range: clause.range.clone(),
+                            };
+                        }
+                        return Ok(Expr::Lambda {
+                            name: None,
+                            params: vec![],
+                            rest_param: Some(args_sym),
+                            body: Box::new(acc),
+                            range,
+                        });
+                    }
+                    "parameterize" => {
+                        // `(parameterize ((p1 v1) ...) body...)` -> save old values, set new, run body, restore old!
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "parameterize expects bindings and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let Some(pairs) = args[0].as_list() else {
+                            return Err(CompileError {
+                                message: "parameterize bindings must be a list".into(),
+                                range: Some(args[0].range.clone()),
+                            });
+                        };
+                        let mut acc = desugar_body(&args[1..], &range)?;
+                        for (i, pair) in pairs.iter().enumerate().rev() {
+                            let Some(parts) = pair.as_list() else {
+                                return Err(CompileError {
+                                    message: "parameterize binding must be (param val)".into(),
+                                    range: Some(pair.range.clone()),
+                                });
+                            };
+                            if parts.len() != 2 {
+                                return Err(CompileError {
+                                    message: "parameterize binding expects 2 elements".into(),
+                                    range: Some(pair.range.clone()),
+                                });
+                            }
+                            let p_var = format!("__pm_p{i}");
+                            let old_var = format!("__pm_old{i}");
+                            let res_var = format!("__pm_res{i}");
+                            let p_expr = desugar(parts[0])?;
+                            let v_expr = desugar(parts[1])?;
+                            // ((lambda (p)
+                            //    ((lambda (old)
+                            //       (p v)
+                            //       ((lambda (res) (p old) res) body))
+                            //     (p)))
+                            //  p_expr)
+                            let restore_and_ret = Expr::Call {
+                                callee: Box::new(Expr::Lambda {
+                                    name: None,
+                                    params: vec![res_var.clone()],
+                                    rest_param: None,
+                                    body: Box::new(Expr::Begin(
+                                        vec![
+                                            Expr::Call {
+                                                callee: Box::new(Expr::Var(
+                                                    p_var.clone(),
+                                                    range.clone(),
+                                                )),
+                                                args: vec![Expr::Var(
+                                                    old_var.clone(),
+                                                    range.clone(),
+                                                )],
+                                                range: range.clone(),
+                                            },
+                                            Expr::Var(res_var, range.clone()),
+                                        ],
+                                        range.clone(),
+                                    )),
+                                    range: range.clone(),
+                                }),
+                                args: vec![acc],
+                                range: range.clone(),
+                            };
+                            let set_and_run = Expr::Call {
+                                callee: Box::new(Expr::Lambda {
+                                    name: None,
+                                    params: vec![old_var],
+                                    rest_param: None,
+                                    body: Box::new(Expr::Begin(
+                                        vec![
+                                            Expr::Call {
+                                                callee: Box::new(Expr::Var(
+                                                    p_var.clone(),
+                                                    range.clone(),
+                                                )),
+                                                args: vec![v_expr],
+                                                range: range.clone(),
+                                            },
+                                            restore_and_ret,
+                                        ],
+                                        range.clone(),
+                                    )),
+                                    range: range.clone(),
+                                }),
+                                args: vec![Expr::Call {
+                                    callee: Box::new(Expr::Var(p_var.clone(), range.clone())),
+                                    args: vec![],
+                                    range: range.clone(),
+                                }],
+                                range: range.clone(),
+                            };
+                            acc = Expr::Call {
+                                callee: Box::new(Expr::Lambda {
+                                    name: None,
+                                    params: vec![p_var],
+                                    rest_param: None,
+                                    body: Box::new(set_and_run),
+                                    range: range.clone(),
+                                }),
+                                args: vec![p_expr],
+                                range: range.clone(),
+                            };
+                        }
+                        return Ok(acc);
+                    }
+                    "let-values" | "let*-values" => {
+                        if args.len() < 2 {
+                            return Err(CompileError {
+                                message: "let-values expects bindings and body".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let Some(clauses) = args[0].as_list() else {
+                            return Err(CompileError {
+                                message: "let-values bindings must be a list".into(),
+                                range: Some(args[0].range.clone()),
+                            });
+                        };
+                        let body = desugar_body(&args[1..], &range)?;
+                        if clauses.is_empty() {
+                            // `(let-values () body...)` still introduces a fresh lexical scope!
+                            return Ok(Expr::Call {
+                                callee: Box::new(Expr::Lambda {
+                                    name: None,
+                                    params: vec![],
+                                    rest_param: None,
+                                    body: Box::new(body),
+                                    range: range.clone(),
+                                }),
+                                args: vec![],
+                                range,
+                            });
+                        }
+                        // Nest each clause via `(call-with-values (lambda () init) (lambda formals ...))`
+                        // (For `let-values` with multiple clauses, evaluate all inits first into temp lists!)
+                        if sym == "let*-values" || clauses.len() == 1 {
+                            let mut acc = body;
+                            for clause in clauses.iter().rev() {
+                                let Some(parts) = clause.as_list() else {
+                                    return Err(CompileError {
+                                        message: "let-values clause must be (formals init)".into(),
+                                        range: Some(clause.range.clone()),
+                                    });
+                                };
+                                if parts.len() != 2 {
+                                    return Err(CompileError {
+                                        message: "let-values clause expects 2 elements".into(),
+                                        range: Some(clause.range.clone()),
+                                    });
+                                }
+                                let (params, rest_param) = parse_formals(parts[0])?;
+                                let init = desugar(parts[1])?;
+                                acc = Expr::Call {
+                                    callee: Box::new(Expr::Var(
+                                        "apply".into(),
+                                        clause.range.clone(),
+                                    )),
+                                    args: vec![
+                                        Expr::Lambda {
+                                            name: None,
+                                            params,
+                                            rest_param,
+                                            body: Box::new(acc),
+                                            range: clause.range.clone(),
+                                        },
+                                        Expr::Call {
+                                            callee: Box::new(Expr::Var(
+                                                "__unpack-values".into(),
+                                                clause.range.clone(),
+                                            )),
+                                            args: vec![init],
+                                            range: clause.range.clone(),
+                                        },
+                                    ],
+                                    range: clause.range.clone(),
+                                };
+                            }
+                            return Ok(acc);
+                        } else {
+                            // Parallel `let-values`: bind temp vars to unpacked value lists first, then apply each!
+                            let mut tmp_names = Vec::with_capacity(clauses.len());
+                            let mut tmp_inits = Vec::with_capacity(clauses.len());
+                            let mut parsed_formals = Vec::with_capacity(clauses.len());
+                            for (i, clause) in clauses.iter().enumerate() {
+                                let Some(parts) = clause.as_list() else {
+                                    return Err(CompileError {
+                                        message: "let-values clause must be (formals init)".into(),
+                                        range: Some(clause.range.clone()),
+                                    });
+                                };
+                                if parts.len() != 2 {
+                                    return Err(CompileError {
+                                        message: "let-values clause expects 2 elements".into(),
+                                        range: Some(clause.range.clone()),
+                                    });
+                                }
+                                parsed_formals.push(parse_formals(parts[0])?);
+                                tmp_names.push(format!("__lv_t{i}"));
+                                tmp_inits.push(Expr::Call {
+                                    callee: Box::new(Expr::Var(
+                                        "__unpack-values".into(),
+                                        clause.range.clone(),
+                                    )),
+                                    args: vec![desugar(parts[1])?],
+                                    range: clause.range.clone(),
+                                });
+                            }
+                            let mut acc = body;
+                            for ((params, rest_param), tname) in
+                                parsed_formals.into_iter().zip(tmp_names.iter()).rev()
+                            {
+                                acc = Expr::Call {
+                                    callee: Box::new(Expr::Var("apply".into(), range.clone())),
+                                    args: vec![
+                                        Expr::Lambda {
+                                            name: None,
+                                            params,
+                                            rest_param,
+                                            body: Box::new(acc),
+                                            range: range.clone(),
+                                        },
+                                        Expr::Var(tname.clone(), range.clone()),
+                                    ],
+                                    range: range.clone(),
+                                };
+                            }
+                            return Ok(Expr::Call {
+                                callee: Box::new(Expr::Lambda {
+                                    name: None,
+                                    params: tmp_names,
+                                    rest_param: None,
+                                    body: Box::new(acc),
+                                    range: range.clone(),
+                                }),
+                                args: tmp_inits,
+                                range,
+                            });
+                        }
+                    }
+                    "define-values" => {
+                        // `(define-values formals expr)`
+                        if args.len() != 2 {
+                            return Err(CompileError {
+                                message: "define-values expects formals and expression".into(),
+                                range: Some(range),
+                            });
+                        }
+                        let (params, rest_param) = parse_formals(args[0])?;
+                        let init = desugar(args[1])?;
+                        let list_var = "__dv_vals".to_string();
+                        let mut seq = Vec::new();
+                        // Define temp list `__dv_vals` holding `(__unpack-values init)`
+                        seq.push(Expr::Define {
+                            name: list_var.clone(),
+                            val: Box::new(Expr::Call {
+                                callee: Box::new(Expr::Var(
+                                    "__unpack-values".into(),
+                                    range.clone(),
+                                )),
+                                args: vec![init],
+                                range: range.clone(),
+                            }),
+                            range: range.clone(),
+                        });
+                        for (i, pname) in params.iter().enumerate() {
+                            seq.push(Expr::Define {
+                                name: pname.clone(),
+                                val: Box::new(Expr::Call {
+                                    callee: Box::new(Expr::Var("list-ref".into(), range.clone())),
+                                    args: vec![
+                                        Expr::Var(list_var.clone(), range.clone()),
+                                        Expr::Const(
+                                            Datum {
+                                                kind: DatumKind::Int(i as i64),
+                                                range: range.clone(),
+                                            },
+                                            range.clone(),
+                                        ),
+                                    ],
+                                    range: range.clone(),
+                                }),
+                                range: range.clone(),
+                            });
+                        }
+                        if let Some(rname) = rest_param {
+                            seq.push(Expr::Define {
+                                name: rname,
+                                val: Box::new(Expr::Call {
+                                    callee: Box::new(Expr::Var("list-tail".into(), range.clone())),
+                                    args: vec![
+                                        Expr::Var(list_var, range.clone()),
+                                        Expr::Const(
+                                            Datum {
+                                                kind: DatumKind::Int(params.len() as i64),
+                                                range: range.clone(),
+                                            },
+                                            range.clone(),
+                                        ),
+                                    ],
+                                    range: range.clone(),
+                                }),
+                                range: range.clone(),
+                            });
+                        }
+                        return Ok(Expr::Begin(seq, range));
+                    }
+                    "define-record-type" => {
+                        // `(define-record-type <name> (ctor field...) pred (field acc [mut]) ...)`
+                        if args.len() < 3 {
+                            return Err(CompileError {
+                                message:
+                                    "define-record-type expects name, constructor, and predicate"
+                                        .into(),
+                                range: Some(range),
+                            });
+                        }
+                        let Some(type_name) = args[0].as_symbol() else {
+                            return Err(CompileError {
+                                message: "define-record-type name must be a symbol".into(),
+                                range: Some(args[0].range.clone()),
+                            });
+                        };
+                        let Some(ctor_parts) = args[1].as_list() else {
+                            return Err(CompileError {
+                                message: "define-record-type constructor must be (name field...)"
+                                    .into(),
+                                range: Some(args[1].range.clone()),
+                            });
+                        };
+                        let Some(ctor_name) = ctor_parts.first().and_then(|d| d.as_symbol()) else {
+                            return Err(CompileError {
+                                message: "define-record-type constructor name must be a symbol"
+                                    .into(),
+                                range: Some(args[1].range.clone()),
+                            });
+                        };
+                        let Some(pred_name) = args[2].as_symbol() else {
+                            return Err(CompileError {
+                                message: "define-record-type predicate must be a symbol".into(),
+                                range: Some(args[2].range.clone()),
+                            });
+                        };
+                        let ctor_fields: Vec<String> = ctor_parts[1..]
+                            .iter()
+                            .map(|d| {
+                                d.as_symbol()
+                                    .map(str::to_string)
+                                    .ok_or_else(|| CompileError {
+                                        message: "record constructor field must be a symbol".into(),
+                                        range: Some(d.range.clone()),
+                                    })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let tag_datum = Datum {
+                            kind: DatumKind::Symbol(type_name.to_string()),
+                            range: args[0].range.clone(),
+                        };
+                        let mut defs = Vec::new();
+                        // Collect field order from field specs
+                        let mut all_fields: Vec<String> = Vec::new();
+                        let mut accessors: Vec<(String, usize, Option<String>)> = Vec::new();
+                        for spec in &args[3..] {
+                            let Some(sp) = spec.as_list() else {
+                                return Err(CompileError {
+                                    message: "record field spec must be (field acc [mut])".into(),
+                                    range: Some(spec.range.clone()),
+                                });
+                            };
+                            if sp.len() < 2 || sp.len() > 3 {
+                                return Err(CompileError {
+                                    message: "record field spec expects 2 or 3 elements".into(),
+                                    range: Some(spec.range.clone()),
+                                });
+                            }
+                            let fname = sp[0]
+                                .as_symbol()
+                                .ok_or_else(|| CompileError {
+                                    message: "record field name must be a symbol".into(),
+                                    range: Some(sp[0].range.clone()),
+                                })?
+                                .to_string();
+                            let acc_name = sp[1]
+                                .as_symbol()
+                                .ok_or_else(|| CompileError {
+                                    message: "record accessor name must be a symbol".into(),
+                                    range: Some(sp[1].range.clone()),
+                                })?
+                                .to_string();
+                            let mut_name = if sp.len() == 3 {
+                                Some(
+                                    sp[2]
+                                        .as_symbol()
+                                        .ok_or_else(|| CompileError {
+                                            message: "record mutator name must be a symbol".into(),
+                                            range: Some(sp[2].range.clone()),
+                                        })?
+                                        .to_string(),
+                                )
+                            } else {
+                                None
+                            };
+                            let idx = all_fields.len();
+                            all_fields.push(fname);
+                            accessors.push((acc_name, idx, mut_name));
+                        }
+                        // Constructor: `(define (ctor f1 f2 ...) (__make-record 'tag val_for_slot0 ...))`
+                        let mut ctor_call_args =
+                            vec![Expr::Quote(tag_datum.clone(), range.clone())];
+                        for field_name in &all_fields {
+                            if ctor_fields.contains(field_name) {
+                                ctor_call_args.push(Expr::Var(field_name.clone(), range.clone()));
+                            } else {
+                                ctor_call_args.push(Expr::Const(
+                                    Datum {
+                                        kind: DatumKind::Bool(false),
+                                        range: range.clone(),
+                                    },
+                                    range.clone(),
+                                ));
+                            }
+                        }
+                        defs.push(Expr::Define {
+                            name: ctor_name.to_string(),
+                            val: Box::new(Expr::Lambda {
+                                name: Some(ctor_name.to_string()),
+                                params: ctor_fields,
+                                rest_param: None,
+                                body: Box::new(Expr::Call {
+                                    callee: Box::new(Expr::Var(
+                                        "__make-record".into(),
+                                        range.clone(),
+                                    )),
+                                    args: ctor_call_args,
+                                    range: range.clone(),
+                                }),
+                                range: range.clone(),
+                            }),
+                            range: range.clone(),
+                        });
+                        // Predicate: `(define (pred obj) (__record-is? 'tag obj))`
+                        defs.push(Expr::Define {
+                            name: pred_name.to_string(),
+                            val: Box::new(Expr::Lambda {
+                                name: Some(pred_name.to_string()),
+                                params: vec!["__r".into()],
+                                rest_param: None,
+                                body: Box::new(Expr::Call {
+                                    callee: Box::new(Expr::Var(
+                                        "__record-is?".into(),
+                                        range.clone(),
+                                    )),
+                                    args: vec![
+                                        Expr::Quote(tag_datum, range.clone()),
+                                        Expr::Var("__r".into(), range.clone()),
+                                    ],
+                                    range: range.clone(),
+                                }),
+                                range: range.clone(),
+                            }),
+                            range: range.clone(),
+                        });
+                        // Accessors & optional mutators
+                        for (acc_name, idx, mut_name) in accessors {
+                            defs.push(Expr::Define {
+                                name: acc_name.clone(),
+                                val: Box::new(Expr::Lambda {
+                                    name: Some(acc_name),
+                                    params: vec!["__r".into()],
+                                    rest_param: None,
+                                    body: Box::new(Expr::Call {
+                                        callee: Box::new(Expr::Var(
+                                            "__record-ref".into(),
+                                            range.clone(),
+                                        )),
+                                        args: vec![
+                                            Expr::Var("__r".into(), range.clone()),
+                                            Expr::Const(
+                                                Datum {
+                                                    kind: DatumKind::Int(idx as i64),
+                                                    range: range.clone(),
+                                                },
+                                                range.clone(),
+                                            ),
+                                        ],
+                                        range: range.clone(),
+                                    }),
+                                    range: range.clone(),
+                                }),
+                                range: range.clone(),
+                            });
+                            if let Some(mname) = mut_name {
+                                defs.push(Expr::Define {
+                                    name: mname.clone(),
+                                    val: Box::new(Expr::Lambda {
+                                        name: Some(mname),
+                                        params: vec!["__r".into(), "__v".into()],
+                                        rest_param: None,
+                                        body: Box::new(Expr::Call {
+                                            callee: Box::new(Expr::Var(
+                                                "__record-set!".into(),
+                                                range.clone(),
+                                            )),
+                                            args: vec![
+                                                Expr::Var("__r".into(), range.clone()),
+                                                Expr::Const(
+                                                    Datum {
+                                                        kind: DatumKind::Int(idx as i64),
+                                                        range: range.clone(),
+                                                    },
+                                                    range.clone(),
+                                                ),
+                                                Expr::Var("__v".into(), range.clone()),
+                                            ],
+                                            range: range.clone(),
+                                        }),
+                                        range: range.clone(),
+                                    }),
+                                    range: range.clone(),
+                                });
+                            }
+                        }
+                        return Ok(Expr::Begin(defs, range));
+                    }
                     _ => {}
                 }
             }
@@ -1794,7 +2463,93 @@ fn declare_imports(builder: &mut ProgramBuilder) -> HostImports {
     }
 }
 
-/// Compile top-level R7RS-small Scheme datums into verified `execution_tape` bytecode.
+/// Minimal R7RS-small standard library procedures written in Scheme itself and
+/// bound into the root environment of every compiled `tiny_scheme` program.
+const R7RS_STDLIB: &str = r#"
+(define (make-promise obj)
+  (if (promise? obj) obj (__make-promise-box #t obj)))
+
+(define (force p)
+  (if (not (promise? p))
+      p
+      (if (__promise-done? p)
+          (__promise-val p)
+          (let ((result ((__promise-val p))))
+            (if (__promise-done? p)
+                (__promise-val p)
+                (if (promise? result)
+                    (begin
+                      (__promise-set! p (__promise-done? result) (__promise-val result))
+                      (force p))
+                    (begin
+                      (__promise-set! p #t result)
+                      result)))))))
+
+(define (call-with-values producer consumer)
+  (apply consumer (__unpack-values (producer))))
+
+(define (make-parameter init . conv)
+  (let ((convert (if (null? conv) (lambda (x) x) (car conv))))
+    (let ((val (convert init)))
+      (lambda args
+        (if (null? args)
+            val
+            (begin
+              (set! val (convert (car args)))
+              val))))))
+
+(define (member obj list . cmp)
+  (if (null? cmp)
+      (__member2 obj list)
+      (let ((eq (car cmp)))
+        (let loop ((cur list))
+          (cond ((null? cur) #f)
+                ((eq obj (car cur)) cur)
+                (else (loop (cdr cur))))))))
+
+(define (assoc obj alist . cmp)
+  (if (null? cmp)
+      (__assoc2 obj alist)
+      (let ((eq (car cmp)))
+        (let loop ((cur alist))
+          (cond ((null? cur) #f)
+                ((eq obj (car (car cur))) (car cur))
+                (else (loop (cdr cur))))))))
+
+(define (__any-null? ls)
+  (if (null? ls) #f (if (null? (car ls)) #t (__any-null? (cdr ls)))))
+
+(define (map proc . lists)
+  (if (__any-null? lists)
+      '()
+      (cons (apply proc (let loop ((ls lists))
+                          (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
+            (apply map proc (let loop ((ls lists))
+                              (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
+
+(define (for-each proc . lists)
+  (if (__any-null? lists)
+      #t
+      (begin
+        (apply proc (let loop ((ls lists))
+                      (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
+        (apply for-each proc (let loop ((ls lists))
+                               (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
+
+(define (string-map proc . strs)
+  (list->string (apply map proc (map string->list strs))))
+
+(define (vector-map proc . vecs)
+  (list->vector (apply map proc (map vector->list vecs))))
+
+(define (string-for-each proc . strs)
+  (apply for-each proc (map string->list strs)))
+
+(define (vector-for-each proc . vecs)
+  (apply for-each proc (map vector->list vecs)))
+"#;
+
+/// Compile top-level Scheme datums into verified `execution_tape` bytecode.
 /// Returns `(CompiledScheme, main_func_id)`.
 pub fn compile_program(
     name: impl Into<String>,
@@ -1804,8 +2559,15 @@ pub fn compile_program(
     let name = name.into();
     let source = source.into();
 
+    let stdlib_datums = crate::parser::parse_program(R7RS_STDLIB).expect("valid R7RS stdlib");
+    let stdlib_exprs = stdlib_datums
+        .iter()
+        .map(desugar)
+        .collect::<Result<Vec<_>, _>>()
+        .expect("valid R7RS stdlib desugar");
     let exprs = datums.iter().map(desugar).collect::<Result<Vec<_>, _>>()?;
-    let total_lambdas: u32 = exprs.iter().map(count_lambdas).sum();
+    let total_lambdas: u32 = stdlib_exprs.iter().map(count_lambdas).sum::<u32>()
+        + exprs.iter().map(count_lambdas).sum::<u32>();
     let apply_fid = FuncId(total_lambdas);
     let mut mc = ModuleCompiler::new(&name, apply_fid);
 
@@ -1829,8 +2591,25 @@ pub fn compile_program(
         &[r_top_env],
     );
 
+    let mut stdlib_ranges: SpanMappings = Vec::new();
     let mut main_ranges: SpanMappings = Vec::new();
     let mut last = r_void;
+    let user_lambda_start = stdlib_exprs.iter().map(count_lambdas).sum::<u32>();
+    for expr in &stdlib_exprs {
+        let _ = mc.emit_expr(
+            &mut main_asm,
+            &mut stdlib_ranges,
+            expr,
+            r_top_env,
+            r_nil,
+            r_false,
+            r_true,
+            r_void,
+        )?;
+    }
+    // Discard source mappings from internal stdlib lambdas (whose byte offsets refer to R7RS_STDLIB, not user `source`)
+    mc.all_mappings
+        .retain(|(fid, _, _)| fid.0 >= user_lambda_start);
     for expr in &exprs {
         last = mc.emit_expr(
             &mut main_asm,

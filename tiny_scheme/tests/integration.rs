@@ -502,7 +502,6 @@ fn remaining_scheme_edge_cases_and_prim_traps() {
         "(vector-fill! #(1))",
         "(vector-append 42)",
         "(string-copy)",
-        "(values 1 2)",
     ] {
         assert!(
             run_source_captured(trap_src).is_err(),

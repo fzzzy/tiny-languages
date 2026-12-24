@@ -155,16 +155,33 @@ fn r7rs_6_3_booleans() {
 
 #[test]
 fn r7rs_6_4_lists() {
-    let raw = extract_section("6.4 Lists");
-    // Filter out the 2 lines that pass a 3rd custom comparator argument to `member`/`assoc`
-    // (we can also support optional 3rd comparator later, or keep the 50+ core 6.4 tests clean)
-    let body: String = raw
-        .lines()
-        .filter(|l| !l.contains("string-ci=?)") && !l.contains("((1 1) (2 4) (3 9)) ="))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let n = run_r7rs_section("6.4 Lists", &body, 45);
+    let body = extract_section("6.4 Lists");
+    let n = run_r7rs_section("6.4 Lists", &body, 65);
     eprintln!("R7RS 6.4 Lists: {n} tests passed");
+}
+
+#[test]
+fn r7rs_5_program_structure() {
+    let raw = extract_section("5 Program structure");
+    // Skip only the single `define-syntax swap!` block (L670-678); run define, internal define, define-values, define-record-type!
+    let mut skip = false;
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.contains("(test '(2 1) (let ((x 1) (y 2))") {
+            skip = true;
+            continue;
+        }
+        if skip {
+            if line.trim() == "(list x y)))" {
+                skip = false;
+            }
+            continue;
+        }
+        out.push(line);
+    }
+    let body = out.join("\n");
+    let n = run_r7rs_section("5 Program structure", &body, 14);
+    eprintln!("R7RS 5 Program structure: {n} tests passed");
 }
 
 #[test]

@@ -432,6 +432,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
     const SECTIONS: &[&str] = &[
         "4.1 Primitive expression types",
         "4.2 Derived expression types",
+        "5 Program structure",
         "6.1 Equivalence Predicates",
         "6.2 Numbers",
         "6.3 Booleans",
@@ -449,20 +450,7 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
 (define (test-end . args) #t)
 (define (test expected actual)
   (if (equal? expected actual) (set! __pass (+ __pass 1)) #f))
-(define (any-null? ls)
-  (if (null? ls) #f (if (null? (car ls)) #t (any-null? (cdr ls)))))
-(define (map proc . lists)
-  (if (any-null? lists) '()
-      (cons (apply proc (let loop ((ls lists))
-                          (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
-            (apply map proc (let loop ((ls lists))
-                              (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
-(define (for-each proc . lists)
-  (if (any-null? lists) #t
-      (begin (apply proc (let loop ((ls lists))
-                           (if (null? ls) '() (cons (car (car ls)) (loop (cdr ls))))))
-             (apply for-each proc (let loop ((ls lists))
-                                    (if (null? ls) '() (cons (cdr (car ls)) (loop (cdr ls)))))))))
+
 "#;
 
     let source = std::fs::read_to_string(root.join(REL))?;
@@ -559,13 +547,19 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                 {
                     for (offset, l) in body_lines.iter_mut().enumerate().skip(cut) {
                         let orig_ln = start_idx + 2 + offset;
-                        let keep = (248..=261).contains(&orig_ln)
-                            || (263..=275).contains(&orig_ln)
-                            || (344..=346).contains(&orig_ln)
-                            || (354..=355).contains(&orig_ln);
+                        let keep = (235..=346).contains(&orig_ln) || (354..=392).contains(&orig_ln);
                         if !keep {
                             *l = "";
                         }
+                    }
+                }
+            }
+            "5 Program structure" => {
+                // Keep everything in Section 5 except the `define-syntax swap!` block (L670-678)
+                for (offset, l) in body_lines.iter_mut().enumerate() {
+                    let orig_ln = start_idx + 2 + offset;
+                    if (670..=678).contains(&orig_ln) {
+                        *l = "";
                     }
                 }
             }
@@ -627,7 +621,6 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                         "e18",
                         "e308",
                         "9223372036854775808",
-                        "\"100\" 16",
                         "(sqrt -1)",
                         "1024.",
                         "4611686018427387",
@@ -698,8 +691,8 @@ fn trace_scheme_r7rs(root: &Path) -> Result<GuestFileReport, Box<dyn std::error:
                     let orig_ln = start_idx + 2 + offset;
                     let keep = (1744..=1747).contains(&orig_ln)
                         || (1750..=1751).contains(&orig_ln)
-                        || (1766..=1785).contains(&orig_ln)
-                        || (1818..=1823).contains(&orig_ln);
+                        || (1766..=1844).contains(&orig_ln)
+                        || (1869..=1873).contains(&orig_ln);
                     if !keep {
                         *l = "";
                     }
