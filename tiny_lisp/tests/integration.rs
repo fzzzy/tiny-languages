@@ -358,11 +358,28 @@ fn remaining_lisp_edge_cases_and_prim_traps() {
 }
 
 #[test]
-fn proper_tail_calls_via_trampoline() {
+fn apply_dispatches_all_lambda_ids_through_one_table() {
+    use execution_tape::opcode::Opcode;
+    let src = "(LAMBDA (X) X)\n".repeat(64);
+    let (compiled, _) =
+        compile_program("dispatch.lisp", &src, &parse_program(&src).unwrap()).unwrap();
+    let apply = compiled
+        .verified
+        .functions()
+        .find(|f| compiled.program.function_name(f.id()) == Some("lisp_apply"))
+        .unwrap();
+    let count = |op| apply.instructions().filter(|i| i.opcode == op).count();
+    assert_eq!(count(Opcode::BrTable), 1);
+    assert_eq!(count(Opcode::TailCall), 64);
+    assert_eq!(count(Opcode::Call), 0);
+}
+
+#[test]
+fn proper_tail_calls_via_apply() {
     use tiny_lisp::runtime::run_source_captured;
 
     // 5,000-deep self-tail recursion + mutual tail recursion + tail AND/OR/PROGN/COND
-    // all run in O(1) execution_tape VM call-stack depth via the trampoline!
+    // all run in O(1) execution_tape VM call-stack depth through native tail calls.
     let src = r#"
 (DEFUN SUM-TAIL (N ACC)
   (COND ((ZEROP N) ACC)
