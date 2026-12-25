@@ -16,6 +16,8 @@ export interface TranscriptEntry {
   error: string
   meta: string
   disasm: string
+  displaySpans: readonly HighlightSpan[]
+  outputSpans: readonly HighlightSpan[]
 }
 
 export interface DebugViewState {

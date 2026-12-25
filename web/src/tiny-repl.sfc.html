@@ -781,23 +781,7 @@
     <section class="repl-pane" aria-label="Interactive REPL">
       <div class="transcript" data-ref="transcript">
         <div class="banner" data-slot="banner"></div>
-        <div class="entries" data-slot="entries">
-          <template data-pat="foreach">
-            <div class="entry">
-              <div class="cmd-line"><span class="prompt-tag" data-slot="prompt"></span><span class="cmd-text" data-slot="display"></span></div>
-              <div class="out-text" data-slot="output"></div>
-              <div class="val-text" data-slot="value"></div>
-              <div class="err-text" data-slot="error"></div>
-              <button
-                type="button"
-                class="meta-btn"
-                title="Click to inspect execution_tape bytecode for this turn"
-                data-attr="data-entry-key=key"
-                data-slot="meta"
-              ></button>
-            </div>
-          </template>
-        </div>
+        <div class="entries" data-ref="entriesBox"></div>
       </div>
       <form class="input-row" data-ref="form">
         <span class="input-prompt" data-slot="prompt">scheme&gt; </span>
@@ -864,7 +848,6 @@
 <script>
   import { Mumu } from 'mumulib'
   import type { DebugViewState, ExampleOption, HighlightSpan, TinyReplState } from './types'
-  import { highlight_source } from './pkg/tiny_wasm.js'
 
   const EMPTY_DEBUG: DebugViewState = {
     active: false,
@@ -1077,7 +1060,7 @@
 
       if (this.state.entries !== this.#lastEntries) {
         this.#lastEntries = this.state.entries
-        this.#highlightTranscriptCommands()
+        this.#renderEntries()
         const transcript = this.refs.transcript as HTMLElement
         transcript.scrollTop = transcript.scrollHeight
       }
@@ -1203,23 +1186,66 @@
     }
 
 
-    #highlightTranscriptCommands(): void {
-      const lang = this.state.language
-      if (lang !== 'basic') return
-      const transcript = this.refs.transcript as HTMLElement
-      for (const el of transcript.querySelectorAll<HTMLElement>('.cmd-text')) {
-        const raw = el.textContent ?? ''
-        if (!raw || raw.startsWith('[')) continue
-        let spans: HighlightSpan[] = []
-        try {
-          spans = JSON.parse(highlight_source(lang, raw)) as HighlightSpan[]
-        } catch {
-          continue
+    #renderEntries(): void {
+      const box = this.refs.entriesBox as HTMLElement
+      const frag = document.createDocumentFragment()
+      for (const st of this.state.entries) {
+        const entry = document.createElement('div')
+        entry.className = 'entry'
+
+        const cmdLine = document.createElement('div')
+        cmdLine.className = 'cmd-line'
+        const pSpan = document.createElement('span')
+        pSpan.className = 'prompt-tag'
+        pSpan.textContent = st.prompt
+        const cSpan = document.createElement('span')
+        cSpan.className = 'cmd-text'
+        if (st.displaySpans.length > 0) {
+          this.#appendHighlighted(cSpan, st.display, 0, st.displaySpans)
+        } else {
+          cSpan.textContent = st.display
         }
-        if (spans.length === 0) continue
-        el.replaceChildren()
-        this.#appendHighlighted(el, raw, 0, spans)
+        cmdLine.append(pSpan, cSpan)
+        entry.appendChild(cmdLine)
+
+        if (st.output) {
+          const outEl = document.createElement('div')
+          outEl.className = 'out-text'
+          if (st.outputSpans.length > 0) {
+            this.#appendHighlighted(outEl, st.output, 0, st.outputSpans)
+          } else {
+            outEl.textContent = st.output
+          }
+          entry.appendChild(outEl)
+        }
+
+        if (st.value) {
+          const valEl = document.createElement('div')
+          valEl.className = 'val-text'
+          valEl.textContent = st.value
+          entry.appendChild(valEl)
+        }
+
+        if (st.error) {
+          const errEl = document.createElement('div')
+          errEl.className = 'err-text'
+          errEl.textContent = st.error
+          entry.appendChild(errEl)
+        }
+
+        if (st.meta) {
+          const metaBtn = document.createElement('button')
+          metaBtn.type = 'button'
+          metaBtn.className = 'meta-btn'
+          metaBtn.title = 'Click to inspect execution_tape bytecode for this turn'
+          metaBtn.dataset.entryKey = st.key
+          metaBtn.textContent = st.meta
+          entry.appendChild(metaBtn)
+        }
+
+        frag.appendChild(entry)
       }
+      box.replaceChildren(frag)
     }
 
     #renderSource(

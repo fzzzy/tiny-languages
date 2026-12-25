@@ -157,6 +157,15 @@ class ReplApp extends App<AppState> {
     return this.state.language === 'logo'
   }
 
+  #highlight(lang: LangId, text: string): HighlightSpan[] {
+    if (!this.#ready || !text || text.startsWith('[')) return []
+    try {
+      return JSON.parse(highlight_source(lang, text)) as HighlightSpan[]
+    } catch {
+      return []
+    }
+  }
+
   #session(lang: LangId): Repl {
     let repl = this.#sessions[lang]
     if (!repl) {
@@ -237,6 +246,8 @@ class ReplApp extends App<AppState> {
             ? `${stepCount.toLocaleString()} VM instrs${debug.done ? '' : ' (stepping)'}`
             : '',
         disasm,
+        displaySpans: [],
+        outputSpans: [],
       }
       const existing = this.state.transcripts[lang]
       const idx = existing.findIndex((e) => e.key === key)
@@ -506,11 +517,13 @@ class ReplApp extends App<AppState> {
     const disasm = outcome.disasm
     const display = displayLabel ?? code
 
+    const cleanOutput = outcome.output.replace(/\n$/, '')
+    const isListCmd = lang === 'basic' && code.trim().toUpperCase() === 'LIST'
     const entry: TranscriptEntry = {
       key: String(this.#nextKey++),
       prompt: repl.prompt,
       display,
-      output: outcome.output.replace(/\n$/, ''),
+      output: cleanOutput,
       value: val ? (lang === 'forth' ? val : `=> ${val}`) : '',
       error: outcome.error ? `error: ${outcome.error}` : '',
       meta:
@@ -518,6 +531,8 @@ class ReplApp extends App<AppState> {
           ? `${instrs.toLocaleString()} VM instrs · ${elapsedMs.toFixed(1)} ms`
           : '',
       disasm,
+      displaySpans: this.#highlight(lang, display),
+      outputSpans: isListCmd ? this.#highlight(lang, cleanOutput) : [],
     }
 
     const nextList = [...this.state.transcripts[lang], entry]
