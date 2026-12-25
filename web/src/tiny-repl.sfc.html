@@ -8,7 +8,7 @@
       margin: 0 auto;
       padding: 16px;
       gap: 12px;
-      color: #586e75;
+      color: var(--fg);
     }
 
     header {
@@ -17,8 +17,10 @@
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding-bottom: 10px;
-      border-bottom: 1px solid #e2dac3;
+      padding: 10px 14px;
+      background: var(--bg-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
     }
 
     .brand {
@@ -30,13 +32,20 @@
     h1 {
       font-size: 18px;
       font-weight: 700;
-      color: #073642;
+      color: var(--fg-emph);
       letter-spacing: -0.01em;
     }
 
     .subtitle {
       font-size: 12px;
-      color: #839496;
+      color: var(--fg-muted);
+    }
+
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
     }
 
     .tabs {
@@ -46,9 +55,9 @@
     }
 
     .tab {
-      border: 1px solid #d5ccb3;
-      background: #eee8d5;
-      color: #586e75;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--fg);
       padding: 5px 12px;
       border-radius: 6px;
       font-size: 13px;
@@ -57,13 +66,79 @@
     }
 
     .tab:hover {
-      background: #e6dfc8;
+      background: var(--bg-hover);
+      color: var(--fg-emph);
     }
 
     .tab[aria-selected='true'] {
-      background: #073642;
-      border-color: #073642;
-      color: #fdf6e3;
+      background: var(--accent-bg);
+      border-color: var(--accent-bg);
+      color: var(--accent-fg);
+    }
+
+    .theme-wrap {
+      position: relative;
+    }
+
+    .theme-popover {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      min-width: 176px;
+      padding: 6px;
+      border-radius: 8px;
+      background: var(--bg-alt);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      z-index: 20;
+    }
+
+    .theme-popover[hidden] {
+      display: none;
+    }
+
+    .theme-option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 8px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--fg-emph);
+      font-size: 12px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .theme-option:hover {
+      background: var(--bg-hover);
+    }
+
+    .theme-option[aria-checked='true'] {
+      background: var(--bg);
+      border-color: var(--cyan);
+      font-weight: 600;
+    }
+
+    .swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      flex: none;
+    }
+
+    .swatch-light {
+      background: linear-gradient(135deg, #fdf6e3 50%, #eee8d5 50%);
+    }
+
+    .swatch-dark {
+      background: linear-gradient(135deg, #002b36 50%, #073642 50%);
     }
 
     .toolbar {
@@ -87,24 +162,24 @@
       font-size: 12px;
       padding: 4px 9px;
       border-radius: 5px;
-      border: 1px solid #d5ccb3;
-      background: #eee8d5;
-      color: #073642;
+      border: 1px solid var(--border);
+      background: var(--bg-alt);
+      color: var(--fg-emph);
       cursor: pointer;
     }
 
     .action-btn:hover {
-      background: #e6dfc8;
+      background: var(--bg-hover);
     }
 
     .action-btn[aria-pressed='true'] {
-      background: #073642;
-      border-color: #073642;
-      color: #fdf6e3;
+      background: var(--accent-bg);
+      border-color: var(--accent-bg);
+      color: var(--accent-fg);
     }
 
     .status {
-      color: #839496;
+      color: var(--fg-muted);
       font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
     }
 
@@ -121,8 +196,9 @@
       flex: 1;
       min-width: 0;
       min-height: 0;
-      background: #073642;
-      color: #eee8d5;
+      background: var(--bg-pane);
+      color: var(--fg);
+      border: 1px solid var(--border);
       border-radius: 8px;
       overflow: hidden;
       font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
@@ -157,29 +233,30 @@
     }
 
     .prompt-tag {
-      color: #2aa198;
+      color: var(--cyan);
       font-weight: 600;
       user-select: none;
     }
 
     .cmd-text {
-      color: #fdf6e3;
+      color: var(--fg-code);
+      font-weight: 500;
     }
 
     .out-text {
-      color: #93a1a1;
+      color: var(--fg);
       white-space: pre-wrap;
       word-break: break-word;
     }
 
     .val-text {
-      color: #859900;
+      color: var(--green);
       white-space: pre-wrap;
       word-break: break-word;
     }
 
     .err-text {
-      color: #dc322f;
+      color: var(--red);
       white-space: pre-wrap;
       word-break: break-word;
     }
@@ -189,14 +266,14 @@
       border: none;
       background: transparent;
       padding: 0;
-      color: #657b83;
+      color: var(--fg-muted);
       font: inherit;
       font-size: 11px;
       cursor: pointer;
     }
 
     .meta-btn:hover {
-      color: #2aa198;
+      color: var(--cyan);
       text-decoration: underline;
     }
 
@@ -208,10 +285,10 @@
     }
 
     .banner {
-      color: #93a1a1;
+      color: var(--fg-muted);
       font-size: 12px;
-      padding-bottom: 4px;
-      border-bottom: 1px solid #0e4a59;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border-subtle);
     }
 
     .input-row {
@@ -219,12 +296,12 @@
       align-items: flex-start;
       gap: 8px;
       padding: 10px 12px;
-      background: #002b36;
-      border-top: 1px solid #0e4a59;
+      background: var(--bg-pane-alt);
+      border-top: 1px solid var(--border);
     }
 
     .input-prompt {
-      color: #2aa198;
+      color: var(--cyan);
       font-weight: 600;
       padding-top: 4px;
       user-select: none;
@@ -236,7 +313,7 @@
       background: transparent;
       border: none;
       outline: none;
-      color: #fdf6e3;
+      color: var(--fg-code);
       font: inherit;
       resize: none;
       min-height: 24px;
@@ -246,14 +323,14 @@
     }
 
     textarea::placeholder {
-      color: #586e75;
+      color: var(--fg-muted);
     }
 
     .run-btn {
       border: none;
       border-radius: 5px;
-      background: #2aa198;
-      color: #002b36;
+      background: var(--cyan);
+      color: #fdf6e3;
       font-weight: 600;
       font-size: 12px;
       padding: 5px 12px;
@@ -261,7 +338,7 @@
     }
 
     .run-btn:hover {
-      background: #35bdb3;
+      filter: brightness(1.08);
     }
 
     .side-column {
@@ -285,7 +362,7 @@
       min-height: 0;
       display: flex;
       flex-direction: column;
-      border: 1px solid #d5ccb3;
+      border: 1px solid var(--border);
       border-radius: 8px;
       overflow: hidden;
     }
@@ -295,34 +372,27 @@
     }
 
     .bytecode-pane {
-      background: #002b36;
-      color: #93a1a1;
-      border-color: #0e4a59;
+      background: var(--bg-pane);
+      color: var(--fg);
     }
 
     .pane-header {
       padding: 6px 10px;
-      background: #eee8d5;
-      border-bottom: 1px solid #d5ccb3;
+      background: var(--bg-alt);
+      border-bottom: 1px solid var(--border);
       font-size: 12px;
       font-weight: 600;
-      color: #073642;
+      color: var(--fg-emph);
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
     }
 
-    .bytecode-pane .pane-header {
-      background: #073642;
-      border-bottom-color: #0e4a59;
-      color: #eee8d5;
-    }
-
     .pane-subtitle {
       font-weight: 400;
       font-size: 11px;
-      color: #839496;
+      color: var(--fg-muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -359,21 +429,21 @@
     }
 
     .bc-hot {
-      color: #fdf6e3;
-      background: rgba(42, 161, 152, 0.14);
+      color: var(--fg-code);
+      background: var(--hot-bg);
     }
 
     .bc-func {
-      color: #b58900;
+      color: var(--yellow);
       font-weight: 600;
     }
 
     .bc-label {
-      color: #268bd2;
+      color: var(--blue);
     }
 
     .bc-hits {
-      color: #2aa198;
+      color: var(--cyan);
       font-weight: 600;
     }
 
@@ -393,12 +463,54 @@
       <h1>tiny-languages</h1>
       <span class="subtitle">Arbeto + execution_tape in WebAssembly</span>
     </div>
-    <div class="tabs" role="tablist" aria-label="Language" data-ref="tabs">
-      <button type="button" class="tab" role="tab" data-lang="basic" aria-selected="false">BASIC</button>
-      <button type="button" class="tab" role="tab" data-lang="forth" aria-selected="false">Forth</button>
-      <button type="button" class="tab" role="tab" data-lang="lisp" aria-selected="false">Lisp</button>
-      <button type="button" class="tab" role="tab" data-lang="scheme" aria-selected="true">Scheme</button>
-      <button type="button" class="tab" role="tab" data-lang="logo" aria-selected="false">Logo</button>
+    <div class="header-right">
+      <div class="tabs" role="tablist" aria-label="Language" data-ref="tabs">
+        <button type="button" class="tab" role="tab" data-lang="basic" aria-selected="false">BASIC</button>
+        <button type="button" class="tab" role="tab" data-lang="forth" aria-selected="false">Forth</button>
+        <button type="button" class="tab" role="tab" data-lang="lisp" aria-selected="false">Lisp</button>
+        <button type="button" class="tab" role="tab" data-lang="scheme" aria-selected="true">Scheme</button>
+        <button type="button" class="tab" role="tab" data-lang="logo" aria-selected="false">Logo</button>
+      </div>
+      <div class="theme-wrap" data-ref="themeWrap">
+        <button
+          type="button"
+          class="action-btn"
+          data-ref="themeBtn"
+          aria-haspopup="menu"
+          data-attr="aria-expanded=themeExpanded"
+          data-slot="themeLabel"
+        >
+          Solarized Light ▾
+        </button>
+        <div
+          class="theme-popover"
+          role="menu"
+          aria-label="Theme"
+          data-ref="themePopover"
+          data-attr="hidden=hideThemeMenu"
+        >
+          <button
+            type="button"
+            class="theme-option"
+            role="menuitemradio"
+            data-theme-pick="solarized-light"
+            data-attr="aria-checked=isLight"
+          >
+            <span class="swatch swatch-light"></span>
+            <span>Solarized Light</span>
+          </button>
+          <button
+            type="button"
+            class="theme-option"
+            role="menuitemradio"
+            data-theme-pick="solarized-dark"
+            data-attr="aria-checked=isDark"
+          >
+            <span class="swatch swatch-dark"></span>
+            <span>Solarized Dark</span>
+          </button>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -492,6 +604,8 @@
       showBytecode: false,
       disasm: '',
       disasmTitle: '',
+      theme: 'solarized-light',
+      themeMenuOpen: false,
     }
 
     #lastLang = ''
@@ -516,6 +630,28 @@
 
     get bytecodePressed(): string {
       return String(this.state.showBytecode)
+    }
+
+    get hideThemeMenu(): boolean {
+      return !this.state.themeMenuOpen
+    }
+
+    get themeExpanded(): string {
+      return String(this.state.themeMenuOpen)
+    }
+
+    get themeLabel(): string {
+      return this.state.theme === 'solarized-dark'
+        ? 'Solarized Dark ▾'
+        : 'Solarized Light ▾'
+    }
+
+    get isLight(): string {
+      return String(this.state.theme === 'solarized-light')
+    }
+
+    get isDark(): string {
+      return String(this.state.theme === 'solarized-dark')
     }
 
     onMount(): void {
@@ -607,6 +743,18 @@
     onClick(event: MouseEvent): void {
       const target = event.target as HTMLElement | null
       if (!target) return
+      const themePick = target.closest('button[data-theme-pick]') as HTMLButtonElement | null
+      if (themePick?.dataset.themePick) {
+        this.emit('settheme', { theme: themePick.dataset.themePick })
+        return
+      }
+      if (target === this.refs.themeBtn) {
+        this.emit('togglethememenu', {})
+        return
+      }
+      if (this.state.themeMenuOpen && !target.closest('[data-ref="themeWrap"]')) {
+        this.emit('togglethememenu', {})
+      }
       const tab = target.closest('button[data-lang]') as HTMLButtonElement | null
       if (tab?.dataset.lang) {
         this.emit('select', { lang: tab.dataset.lang })
@@ -639,6 +787,10 @@
     }
 
     onKeyDown(event: KeyboardEvent): void {
+      if (event.key === 'Escape' && this.state.themeMenuOpen) {
+        this.emit('togglethememenu', {})
+        return
+      }
       const input = this.refs.input as HTMLTextAreaElement
       if (event.target !== input) return
 

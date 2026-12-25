@@ -1,12 +1,38 @@
 import { App, mountApp, mumuElement } from 'mumulib'
 import TinyRepl from './tiny-repl.sfc.html'
-import type { ExampleOption, TranscriptEntry } from './types'
+import type { ExampleOption, ThemeId, TranscriptEntry } from './types'
 import init, { Repl, example_source } from './pkg/tiny_wasm.js'
 import './style.css'
 
 customElements.define('tiny-repl', mumuElement(TinyRepl))
 
 type LangId = 'basic' | 'forth' | 'lisp' | 'scheme' | 'logo'
+
+const THEME_STORAGE_KEY = 'tiny-languages-theme'
+
+function loadSavedTheme(): ThemeId {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY)
+    if (saved === 'solarized-dark' || saved === 'solarized-light') {
+      return saved
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+  return 'solarized-light'
+}
+
+function applyTheme(theme: ThemeId): void {
+  document.documentElement.dataset.theme = theme
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, theme)
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const initialTheme = loadSavedTheme()
+applyTheme(initialTheme)
 
 interface ExampleSpec extends ExampleOption {
   autoRun?: boolean
@@ -54,6 +80,8 @@ interface AppState {
   showBytecode: boolean
   disasm: string
   disasmTitle: string
+  theme: ThemeId
+  themeMenuOpen: boolean
 }
 
 class ReplApp extends App<AppState> {
@@ -72,6 +100,8 @@ class ReplApp extends App<AppState> {
     showBytecode: false,
     disasm: '',
     disasmTitle: '',
+    theme: initialTheme,
+    themeMenuOpen: false,
   }
 
   #ready = false
@@ -116,6 +146,16 @@ class ReplApp extends App<AppState> {
     } catch (err) {
       this.update({ status: `WASM failed: ${String(err)}` })
     }
+  }
+
+  toggleThemeMenu(): void {
+    this.update({ themeMenuOpen: !this.state.themeMenuOpen })
+  }
+
+  setTheme(event: CustomEvent<{ theme: ThemeId }>): void {
+    const theme = event.detail.theme
+    applyTheme(theme)
+    this.update({ theme, themeMenuOpen: false })
   }
 
   selectLanguage(event: CustomEvent<{ lang: LangId }>): void {

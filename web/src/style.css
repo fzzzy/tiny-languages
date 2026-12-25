@@ -6,10 +6,65 @@
   padding: 0;
 }
 
+/* Official Ethan Schoonover Solarized palette:
+ * base03 #002b36, base02 #073642, base01 #586e75, base00 #657b83,
+ * base0  #839496, base1  #93a1a1, base2  #eee8d5, base3  #fdf6e3,
+ * yellow #b58900, orange #cb4b16, red    #dc322f, magenta #d33682,
+ * violet #6c71c4, blue   #268bd2, cyan   #2aa198, green   #859900
+ */
+:root,
+html[data-theme='solarized-light'] {
+  color-scheme: light;
+  --bg: #fdf6e3;
+  --bg-alt: #eee8d5;
+  --bg-hover: #e5dec9;
+  --bg-pane: #fdf6e3;
+  --bg-pane-alt: #eee8d5;
+  --border: #d5ccb3;
+  --border-subtle: #e2dac3;
+  --fg: #657b83;
+  --fg-emph: #073642;
+  --fg-muted: #93a1a1;
+  --fg-code: #073642;
+  --accent-bg: #073642;
+  --accent-fg: #fdf6e3;
+  --cyan: #2aa198;
+  --green: #859900;
+  --yellow: #b58900;
+  --blue: #268bd2;
+  --red: #dc322f;
+  --hot-bg: rgba(42, 161, 152, 0.14);
+  --shadow: 0 6px 20px rgba(0, 43, 54, 0.16);
+}
+
+html[data-theme='solarized-dark'] {
+  color-scheme: dark;
+  --bg: #002b36;
+  --bg-alt: #073642;
+  --bg-hover: #0d4452;
+  --bg-pane: #073642;
+  --bg-pane-alt: #002b36;
+  --border: #174b59;
+  --border-subtle: #0e414f;
+  --fg: #839496;
+  --fg-emph: #eee8d5;
+  --fg-muted: #586e75;
+  --fg-code: #fdf6e3;
+  --accent-bg: #2aa198;
+  --accent-fg: #002b36;
+  --cyan: #2aa198;
+  --green: #859900;
+  --yellow: #b58900;
+  --blue: #268bd2;
+  --red: #dc322f;
+  --hot-bg: rgba(42, 161, 152, 0.16);
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
 html,
 body {
   height: 100%;
-  background: #fdf6e3;
-  color: #586e75;
+  background: var(--bg);
+  color: var(--fg);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
 }

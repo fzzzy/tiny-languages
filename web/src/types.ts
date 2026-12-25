@@ -1,3 +1,5 @@
+export type ThemeId = 'solarized-light' | 'solarized-dark'
+
 export interface ExampleOption {
   id: string
   label: string
@@ -26,4 +28,6 @@ export interface TinyReplState {
   showBytecode: boolean
   disasm: string
   disasmTitle: string
+  theme: ThemeId
+  themeMenuOpen: boolean
 }
