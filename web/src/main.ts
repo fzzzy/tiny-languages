@@ -15,6 +15,8 @@ const EMPTY_DEBUG: DebugViewState = {
   active: false,
   done: false,
   slowMo: false,
+  hitBreakpoint: false,
+  breakpoints: [],
   title: '',
   source: '',
   sourceLine: 0,
@@ -132,6 +134,7 @@ class ReplApp extends App<AppState> {
   #debugTitle = ''
   #debugSource = ''
   #debugEntryKey: string | null = null
+  #breakpoints: Set<string> = new Set()
   #slowMoTimer: number | null = null
 
   get banner(): string {
@@ -175,6 +178,7 @@ class ReplApp extends App<AppState> {
     this.#debugTitle = ''
     this.#debugSource = ''
     this.#debugEntryKey = null
+    this.#breakpoints.clear()
   }
 
   #applyDebugSnapshot(snap: DebugSnapshot): void {
@@ -192,6 +196,8 @@ class ReplApp extends App<AppState> {
       active: true,
       done: snap.done,
       slowMo: !snap.done && this.#slowMoTimer !== null,
+      hitBreakpoint: snap.hit_breakpoint,
+      breakpoints: [...this.#breakpoints],
       title: this.#debugTitle,
       source: this.#debugSource,
       sourceLine: snap.source_line,
@@ -341,6 +347,30 @@ class ReplApp extends App<AppState> {
     }
   }
 
+  toggleBreakpoint(event: CustomEvent<{ funcId: number; pc: number }>): void {
+    if (!this.#debugSession) return
+    const { funcId, pc } = event.detail
+    const isSet = this.#debugSession.toggle_breakpoint(funcId, pc)
+    const key = `${funcId}:${pc}`
+    if (isSet) {
+      this.#breakpoints.add(key)
+    } else {
+      this.#breakpoints.delete(key)
+    }
+    this.update({
+      debug: {
+        ...this.state.debug,
+        breakpoints: [...this.#breakpoints],
+      },
+    })
+  }
+
+  debugContinue(): void {
+    if (!this.#debugSession || this.state.debug.done) return
+    this.#stopSlowMoTimer()
+    this.#applyDebugSnapshot(this.#debugSession.continue_run())
+  }
+
   debugStep(): void {
     if (!this.#debugSession) return
     this.#stopSlowMoTimer()
@@ -362,7 +392,19 @@ class ReplApp extends App<AppState> {
         this.#stopSlowMoTimer()
         return
       }
-      this.#applyDebugSnapshot(this.#debugSession.step_instruction())
+      const snap = this.#debugSession.step_instruction()
+      const atBp =
+        !snap.done && this.#breakpoints.has(`${snap.func_id}:${snap.pc}`)
+      if (atBp) {
+        this.#stopSlowMoTimer()
+      }
+      this.#applyDebugSnapshot(snap)
+      if (atBp) {
+        this.update({
+          debug: { ...this.state.debug, hitBreakpoint: true, slowMo: false },
+          status: `hit breakpoint · step ${this.state.debug.stepCount.toLocaleString()}`,
+        })
+      }
     }, SLOW_MO_INTERVAL_MS)
     // Take the first step immediately so the toggle feels snappy, then every 250ms!
     this.#applyDebugSnapshot(this.#debugSession.step_instruction())

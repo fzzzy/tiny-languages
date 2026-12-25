@@ -12,8 +12,8 @@ use execution_tape::program::{Pc, Program};
 use execution_tape::source::SourceMap;
 use execution_tape::trace::{CodeLocation, SpanId, TraceLocation, TraceMask, TraceSink};
 use execution_tape::value::{FuncId, FuncRef, Value};
-use execution_tape::vm::{ComputationId, Limits, TurnOptions, TurnOutcome, Vm};
-use std::collections::HashMap;
+use execution_tape::vm::{ComputationId, Limits, RunStatus, TurnOptions, TurnOutcome, Vm};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io;
 use std::sync::Arc;
@@ -63,6 +63,7 @@ enum DebugVm {
 #[derive(Debug, Clone, Default)]
 pub struct DebugSnapshot {
     done: bool,
+    hit_breakpoint: bool,
     func_id: i32,
     pc: i32,
     source_line: u32,
@@ -82,6 +83,11 @@ impl DebugSnapshot {
     #[wasm_bindgen(getter)]
     pub fn done(&self) -> bool {
         self.done
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn hit_breakpoint(&self) -> bool {
+        self.hit_breakpoint
     }
 
     #[wasm_bindgen(getter)]
@@ -152,6 +158,8 @@ pub struct DebugSession {
     program: Program,
     source_lines: HashMap<(u32, u32), u32>,
     saved: Option<ComputationId>,
+    breakpoints: HashSet<(u32, u32)>,
+    hit_breakpoint: bool,
     trace: DebugTrace,
     raw_disasm: String,
     final_value: String,
@@ -173,12 +181,28 @@ impl DebugSession {
         self.build_snapshot()
     }
 
+    /// Toggle a bytecode breakpoint at `(func_id, pc)`. Returns `true` if now set.
+    pub fn toggle_breakpoint(&mut self, func_id: u32, pc: u32) -> bool {
+        let key = (func_id, pc);
+        if !self.breakpoints.remove(&key) {
+            self.breakpoints.insert(key);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Remove all breakpoints in this debug session.
+    pub fn clear_breakpoints(&mut self) {
+        self.breakpoints.clear();
+    }
+
     /// Execute **one** `execution_tape` VM instruction and pause again!
     pub fn step_instruction(&mut self) -> DebugSnapshot {
+        self.hit_breakpoint = false;
         let Some(comp_id) = self.saved.take() else {
             return self.build_snapshot();
         };
-
         let outcome = match &mut self.vm {
             DebugVm::Basic(vm) => drive_one(vm, comp_id, &mut self.trace),
             DebugVm::Forth(vm) => drive_one(vm, comp_id, &mut self.trace),
@@ -186,22 +210,25 @@ impl DebugSession {
             DebugVm::Scheme(vm) => drive_one(vm, comp_id, &mut self.trace),
             DebugVm::Logo(vm) => drive_one(vm, comp_id, &mut self.trace),
         };
+        self.apply_outcome(outcome);
+        self.build_snapshot()
+    }
 
-        match outcome {
-            Ok(TurnOutcome::Saved(next_id)) => {
-                self.saved = Some(next_id);
-            }
-            Ok(TurnOutcome::Returned(vals)) => {
-                self.final_value = format_returned_value(&self.vm, &vals);
-            }
-            Ok(TurnOutcome::Trapped(trap)) => {
-                self.error = format!("runtime trap: {trap:?}");
-            }
-            Ok(_) => {}
-            Err(err) => {
-                self.error = err;
-            }
-        }
+    /// Run until a breakpoint is hit, the program completes, or a trap occurs.
+    pub fn continue_run(&mut self) -> DebugSnapshot {
+        self.hit_breakpoint = false;
+        let Some(comp_id) = self.saved.take() else {
+            return self.build_snapshot();
+        };
+        let (outcome, hit_bp) = match &mut self.vm {
+            DebugVm::Basic(vm) => drive_until_bp(vm, comp_id, &self.breakpoints, &mut self.trace),
+            DebugVm::Forth(vm) => drive_until_bp(vm, comp_id, &self.breakpoints, &mut self.trace),
+            DebugVm::Lisp(vm) => drive_until_bp(vm, comp_id, &self.breakpoints, &mut self.trace),
+            DebugVm::Scheme(vm) => drive_until_bp(vm, comp_id, &self.breakpoints, &mut self.trace),
+            DebugVm::Logo(vm) => drive_until_bp(vm, comp_id, &self.breakpoints, &mut self.trace),
+        };
+        self.hit_breakpoint = hit_bp;
+        self.apply_outcome(outcome);
         self.build_snapshot()
     }
 }
@@ -349,11 +376,31 @@ impl DebugSession {
             program,
             source_lines,
             saved: Some(comp_id),
+            breakpoints: HashSet::new(),
+            hit_breakpoint: false,
             trace: DebugTrace::default(),
             raw_disasm,
             final_value: String::new(),
             error: String::new(),
         })
+    }
+
+    fn apply_outcome(&mut self, outcome: Result<TurnOutcome, String>) {
+        match outcome {
+            Ok(TurnOutcome::Saved(next_id)) => {
+                self.saved = Some(next_id);
+            }
+            Ok(TurnOutcome::Returned(vals)) => {
+                self.final_value = format_returned_value(&self.vm, &vals);
+            }
+            Ok(TurnOutcome::Trapped(trap)) => {
+                self.error = format!("runtime trap: {trap:?}");
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.error = err;
+            }
+        }
     }
 
     fn build_snapshot(&self) -> DebugSnapshot {
@@ -383,6 +430,7 @@ impl DebugSession {
 
         DebugSnapshot {
             done: self.saved.is_none(),
+            hit_breakpoint: self.hit_breakpoint,
             func_id,
             pc,
             source_line,
@@ -412,6 +460,56 @@ fn drive_one<H: execution_tape::host::Host>(
             .map_err(|_| "failed to save paused debug computation".to_string()),
         Err(trap) => Ok(TurnOutcome::Trapped(trap)),
     }
+}
+
+fn drive_until_bp<H: execution_tape::host::Host>(
+    vm: &mut Vm<H>,
+    comp_id: ComputationId,
+    breakpoints: &HashSet<(u32, u32)>,
+    trace: &mut DebugTrace,
+) -> (Result<TurnOutcome, String>, bool) {
+    let opts = TurnOptions::default().trace(TraceMask::INSTR, trace);
+    let mut turn = match vm.resume(comp_id, opts) {
+        Ok(t) => t,
+        Err(e) => return (Err(format!("{e:?}")), false),
+    };
+
+    if breakpoints.is_empty() {
+        return match turn.drive(DEBUG_FUEL) {
+            Ok(_) => (
+                turn.finish()
+                    .map_err(|_| "failed to save paused debug computation".to_string()),
+                false,
+            ),
+            Err(trap) => (Ok(TurnOutcome::Trapped(trap)), false),
+        };
+    }
+
+    let mut hit_bp = false;
+    for _ in 0..DEBUG_FUEL {
+        match turn.drive(1) {
+            Ok(RunStatus::Complete) => break,
+            Ok(_) => {
+                let paused_at = turn
+                    .inspect()
+                    .frames()
+                    .next()
+                    .map(|f| (f.location.func.0, f.location.pc.0));
+                if let Some(loc) = paused_at
+                    && breakpoints.contains(&loc)
+                {
+                    hit_bp = true;
+                    break;
+                }
+            }
+            Err(trap) => return (Ok(TurnOutcome::Trapped(trap)), false),
+        }
+    }
+
+    let res = turn
+        .finish()
+        .map_err(|_| "failed to save paused debug computation".to_string());
+    (res, hit_bp)
 }
 
 fn inspect_vm<H: execution_tape::host::Host>(
@@ -659,5 +757,28 @@ mod tests {
         assert!(!s1.done());
         assert_eq!(s1.step_count(), 1);
         assert!(!s1.registers().is_empty());
+    }
+
+    #[test]
+    fn breakpoints_and_continue_run() {
+        let fib = example_source("basic", "fibonacci");
+        let mut dbg = DebugSession::create(Language::Basic, &fib).unwrap();
+        // Step once to grab a real reachable PC, then set a breakpoint further down (`0x000c`!)
+        assert!(dbg.toggle_breakpoint(0, 0x000c));
+        let stopped = dbg.continue_run();
+        assert!(!stopped.done());
+        assert!(stopped.hit_breakpoint());
+        assert_eq!(stopped.func_id(), 0);
+        assert_eq!(stopped.pc(), 0x000c);
+        assert_eq!(stopped.step_count(), 3);
+
+        // Toggle breakpoint off and continue straight to completion at full speed!
+        assert!(!dbg.toggle_breakpoint(0, 0x000c));
+        dbg.clear_breakpoints();
+        let finished = dbg.continue_run();
+        assert!(finished.done());
+        assert!(!finished.hit_breakpoint());
+        assert!(finished.output().contains("F( 12 ) = 89"));
+        assert_eq!(finished.step_count(), 604);
     }
 }

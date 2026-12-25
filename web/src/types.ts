@@ -20,6 +20,8 @@ export interface DebugViewState {
   active: boolean
   done: boolean
   slowMo: boolean
+  hitBreakpoint: boolean
+  breakpoints: readonly string[]
   title: string
   source: string
   sourceLine: number

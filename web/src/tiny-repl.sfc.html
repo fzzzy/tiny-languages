@@ -555,6 +555,27 @@
       font-weight: 600;
     }
 
+    .bc-clickable {
+      cursor: pointer;
+    }
+
+    .bc-clickable:hover {
+      background: var(--bg-hover);
+    }
+
+    .bc-bp-gutter {
+      display: inline-block;
+      width: 14px;
+      text-align: center;
+      color: var(--red);
+      font-weight: 700;
+      user-select: none;
+    }
+
+    .bc-bp {
+      box-shadow: inset 2px 0 0 var(--red);
+    }
+
     @media (max-width: 900px) {
       .workspace {
         flex-direction: column;
@@ -650,6 +671,14 @@
       <button
         type="button"
         class="action-btn primary"
+        data-ref="continueBtn"
+        data-attr="disabled=debugDone"
+      >
+        Continue
+      </button>
+      <button
+        type="button"
+        class="action-btn"
         data-ref="stepBtn"
         data-attr="disabled=debugDone"
       >
@@ -750,6 +779,8 @@
     active: false,
     done: false,
     slowMo: false,
+    hitBreakpoint: false,
+    breakpoints: [],
     title: '',
     source: '',
     sourceLine: 0,
@@ -845,7 +876,8 @@
       const d = this.state.debug
       if (d.error) return 'TRAPPED'
       if (d.done) return 'DONE'
-      return d.slowMo ? 'SLOW-MO' : 'PAUSED'
+      if (d.slowMo) return 'SLOW-MO'
+      return d.hitBreakpoint ? 'BREAKPOINT' : 'PAUSED'
     }
 
     get debugLocation(): string {
@@ -923,13 +955,16 @@
       }
 
       const d = this.state.debug
-      const disasmKey = `${this.state.disasm}|${d.active ? `${d.funcId}:${d.pc}` : ''}`
+      const bpKey = d.breakpoints.join(',')
+      const disasmKey = `${this.state.disasm}|${d.active ? `${d.funcId}:${d.pc}:${bpKey}` : ''}`
       if (disasmKey !== this.#lastDisasmKey) {
         this.#lastDisasmKey = disasmKey
         this.#renderDisasm(
           this.state.disasm,
           d.active && !d.done ? d.funcId : -1,
           d.active && !d.done ? d.pc : -1,
+          d.active,
+          new Set(d.breakpoints),
         )
       }
 
@@ -940,7 +975,13 @@
       }
     }
 
-    #renderDisasm(text: string, curFunc: number, curPc: number): void {
+    #renderDisasm(
+      text: string,
+      curFunc: number,
+      curPc: number,
+      debugActive: boolean,
+      bpSet: Set<string>,
+    ): void {
       const pre = this.refs.bytecodeBody as HTMLElement
       pre.replaceChildren()
       if (!text) {
@@ -961,27 +1002,45 @@
         if (colon > 0 && /^[0-9a-fA-F]+$/.test(trimmed.slice(0, colon))) {
           linePc = Number.parseInt(trimmed.slice(0, colon), 16)
         }
+        const isInstr = activeFunc >= 0 && linePc >= 0
+        const bpKey = isInstr ? `${activeFunc}:${linePc}` : ''
+        const hasBp = isInstr && bpSet.has(bpKey)
         const isCurrent = curFunc >= 0 && activeFunc === curFunc && linePc === curPc
 
         const span = document.createElement('span')
         const hitIdx = line.lastIndexOf(' ; x')
         const hasHits = hitIdx !== -1 && /^ ; x\d+$/.test(line.slice(hitIdx))
 
+        if (debugActive && isInstr) {
+          span.dataset.bpFunc = String(activeFunc)
+          span.dataset.bpPc = String(linePc)
+          span.title = hasBp ? 'Click to remove breakpoint' : 'Click to set breakpoint'
+        }
+
+        const bpPrefix = () => {
+          const g = document.createElement('span')
+          g.className = 'bc-bp-gutter'
+          g.textContent = hasBp ? '●' : ''
+          return g
+        }
+
         if (isCurrent) {
-          span.className = 'bc-line bc-current'
+          span.className = `bc-line bc-current${debugActive && isInstr ? ' bc-clickable' : ''}${hasBp ? ' bc-bp' : ''}`
           const hits = document.createElement('span')
           hits.className = 'bc-hits'
           hits.textContent = hasHits ? `▶${line.slice(hitIdx + 4)}×`.padStart(5, ' ') + ' ' : '   ▶ '
           const body = hasHits ? line.slice(0, hitIdx).trimEnd() : line
+          if (debugActive && isInstr) span.append(bpPrefix())
           span.append(hits, document.createTextNode(body))
           currentEl = span
         } else if (hasHits) {
-          span.className = 'bc-line bc-hot'
+          span.className = `bc-line bc-hot${debugActive && isInstr ? ' bc-clickable' : ''}${hasBp ? ' bc-bp' : ''}`
           const count = line.slice(hitIdx + 4)
           const hits = document.createElement('span')
           hits.className = 'bc-hits'
           hits.textContent = `${count}×`.padStart(5, ' ') + ' '
           const code = document.createTextNode(line.slice(0, hitIdx).trimEnd())
+          if (debugActive && isInstr) span.append(bpPrefix())
           span.append(hits, code)
         } else if (line.startsWith('func ')) {
           span.className = 'bc-line bc-func'
@@ -990,8 +1049,12 @@
           span.className = 'bc-line bc-label'
           span.textContent = line
         } else {
-          span.className = 'bc-line'
-          span.textContent = line
+          span.className = `bc-line${debugActive && isInstr ? ' bc-clickable' : ''}${hasBp ? ' bc-bp' : ''}`
+          if (debugActive && isInstr) {
+            span.append(bpPrefix(), document.createTextNode(line))
+          } else {
+            span.textContent = line
+          }
         }
         frag.appendChild(span)
       }
@@ -1038,6 +1101,18 @@
         if (select.value) {
           this.emit('debugexample', { id: select.value })
         }
+        return
+      }
+      const bpLine = target.closest('[data-bp-pc]') as HTMLElement | null
+      if (bpLine?.dataset.bpFunc !== undefined && bpLine.dataset.bpPc !== undefined) {
+        this.emit('togglebp', {
+          funcId: Number(bpLine.dataset.bpFunc),
+          pc: Number(bpLine.dataset.bpPc),
+        })
+        return
+      }
+      if (target === this.refs.continueBtn) {
+        this.emit('debugcontinue', {})
         return
       }
       if (target === this.refs.stepBtn) {
