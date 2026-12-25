@@ -1,0 +1,38 @@
+// Syntax highlighting selectors for Forth-2012 Core.
+colon-def:name @function.declaration
+variable-decl:name @variable.declaration
+constant-decl:name @variable.declaration
+create-decl:name @variable.declaration
+
+dot-quote @string
+s-quote @string
+char-lit:ch @string
+tick-expr:target @function.declaration
+
+// Structural & control-flow keywords
+kw-colon @keyword.control
+kw-semi @keyword.control
+kw-if @keyword.control
+kw-else @keyword.control
+kw-then @keyword.control
+kw-begin @keyword.control
+kw-while @keyword.control
+kw-repeat @keyword.control
+kw-until @keyword.control
+kw-again @keyword.control
+kw-do @keyword.control
+kw-loop @keyword.control
+kw-plus-loop @keyword.control
+kw-variable @keyword
+kw-constant @keyword
+kw-create @keyword
+kw-immediate @keyword
+kw-char @keyword
+kw-bchar @keyword
+kw-tick @operator
+kw-btick @operator
+kw-postpone @keyword
+kw-lbrack @operator
+kw-rbrack @operator
+
+word-call @identifier

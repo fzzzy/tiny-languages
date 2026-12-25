@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use wasm_bindgen::prelude::*;
 
 const BASIC_SELECTORS: &str = include_str!("../../tiny_basic/src/highlight.arbeto");
+const FORTH_SELECTORS: &str = include_str!("../../tiny_forth/src/highlight.arbeto");
 const LISP_SELECTORS: &str = include_str!("../../tiny_lisp/src/highlight.arbeto");
 
 fn basic_selectors() -> &'static Selectors<'static> {
@@ -20,6 +21,50 @@ fn basic_selectors() -> &'static Selectors<'static> {
         Selectors::highlights(grammar, &[("tiny_basic", BASIC_SELECTORS)])
             .expect("tiny_basic highlight selectors compile cleanly")
     })
+}
+
+fn forth_selectors() -> &'static Selectors<'static> {
+    static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
+    SEL.get_or_init(|| {
+        let grammar = tiny_forth::parser::compiled_grammar();
+        Selectors::highlights(grammar, &[("tiny_forth", FORTH_SELECTORS)])
+            .expect("tiny_forth highlight selectors compile cleanly")
+            .with_fallback(|elem| match elem.kind {
+                SyntaxKind::Trivia { .. }
+                    if elem.text.contains('\\') || elem.text.contains('(') =>
+                {
+                    Some("comment")
+                }
+                _ => None,
+            })
+    })
+}
+
+fn classify_forth_word(word: &str) -> &'static str {
+    if word.parse::<i64>().is_ok() {
+        return "number";
+    }
+    if let Some(hex) = word.strip_prefix('$')
+        && !hex.is_empty()
+        && hex.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return "number";
+    }
+    match word.to_ascii_uppercase().as_str() {
+        "EXIT" | "RECURSE" | "LEAVE" | "UNLOOP" | "ABORT" | "QUIT" => "keyword.control",
+        "TRUE" | "FALSE" => "boolean",
+        "+" | "-" | "*" | "/" | "MOD" | "/MOD" | "*/" | "*/MOD" | "1+" | "1-" | "2*" | "2/"
+        | "=" | "<>" | "<" | ">" | "<=" | ">=" | "0=" | "0<" | "0>" | "U<" | "U>" | "AND"
+        | "OR" | "XOR" | "INVERT" | "NEGATE" | "LSHIFT" | "RSHIFT" | "@" | "!" | "+!" | "C@"
+        | "C!" | "2@" | "2!" => "operator",
+        "DUP" | "DROP" | "SWAP" | "OVER" | "ROT" | "-ROT" | "NIP" | "TUCK" | "?DUP" | "2DUP"
+        | "2DROP" | "2SWAP" | "2OVER" | "DEPTH" | "PICK" | "ROLL" | ">R" | "R>" | "R@" | "I"
+        | "J" | "ABS" | "MIN" | "MAX" | "." | "U." | ".S" | "EMIT" | "CR" | "SPACE" | "SPACES"
+        | "TYPE" | "KEY" | "BL" | "HERE" | "ALLOT" | "," | "C," | "CELLS" | "CELL+" | "CHAR+"
+        | "CHARS" | "ALIGN" | "ALIGNED" | "FILL" | "MOVE" | "COUNT" | "EXECUTE" | "HEX"
+        | "DECIMAL" | "BASE" | "STATE" => "function.builtin",
+        _ => "variable",
+    }
 }
 
 fn lisp_selectors() -> &'static Selectors<'static> {
@@ -73,9 +118,81 @@ pub struct HighlightSpan {
 pub fn highlight_spans(language: &str, source: &str) -> Vec<HighlightSpan> {
     match language.trim().to_ascii_lowercase().as_str() {
         "basic" | "tiny_basic" => highlight_basic(source),
+        "forth" | "tiny_forth" => highlight_forth(source),
         "lisp" | "tiny_lisp" => highlight_lisp(source),
         _ => Vec::new(),
     }
+}
+
+fn emit_forth_comment_spans(
+    base: usize,
+    text: &str,
+    byte_to_u16: &[usize],
+    spans: &mut Vec<HighlightSpan>,
+) {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && (i + 1 == bytes.len() || bytes[i + 1].is_ascii_whitespace()) {
+            let start = base + i;
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\r' {
+                end += 1;
+            }
+            spans.push(HighlightSpan {
+                start: byte_to_u16[start],
+                end: byte_to_u16[base + end],
+                scope: "comment",
+            });
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'(' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_whitespace() {
+            let start = base + i;
+            let mut end = i + 2;
+            while end < bytes.len() && bytes[end] != b')' {
+                end += 1;
+            }
+            if end < bytes.len() && bytes[end] == b')' {
+                end += 1;
+            }
+            spans.push(HighlightSpan {
+                start: byte_to_u16[start],
+                end: byte_to_u16[base + end],
+                scope: "comment",
+            });
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn highlight_forth(source: &str) -> Vec<HighlightSpan> {
+    let grammar = tiny_forth::parser::compiled_grammar();
+    let selectors = forth_selectors();
+    let byte_to_u16 = byte_to_u16_table(source);
+    let mut spans = Vec::new();
+    let _ = highlight::visit(grammar, "program", source, 0, selectors, |elem, scope| {
+        if elem.span.start >= elem.span.end {
+            return;
+        }
+        if scope == "comment" {
+            emit_forth_comment_spans(elem.span.start, elem.text, &byte_to_u16, &mut spans);
+            return;
+        }
+        let refined = if scope == "identifier" {
+            classify_forth_word(elem.text)
+        } else {
+            scope
+        };
+        spans.push(HighlightSpan {
+            start: byte_to_u16[elem.span.start],
+            end: byte_to_u16[elem.span.end],
+            scope: refined,
+        });
+    });
+    spans
 }
 
 fn highlight_lisp(source: &str) -> Vec<HighlightSpan> {
@@ -249,8 +366,8 @@ mod tests {
         assert!(json.contains("\"keyword\""));
         assert!(json.contains("\"number\""));
 
-        // Other languages return empty for now
-        assert!(highlight_spans("forth", "1 2 +").is_empty());
+        // Other languages not yet enabled return empty
+        assert!(highlight_spans("logo", "FD 50").is_empty());
     }
 
     #[test]
@@ -275,5 +392,27 @@ mod tests {
         // Full classic_1960.lisp example highlights cleanly
         let classic = crate::example_source("lisp", "classic_1960");
         assert!(highlight_spans("lisp", &classic).len() > 80);
+    }
+
+    #[test]
+    fn highlights_forth_comments_defs_control_flow_strings_and_words() {
+        let src = "\\ Demo\n: SQ ( n -- n^2 ) DUP * ;\n.\" hi\" 7 SQ . CR\n";
+        let spans = highlight_spans("forth", src);
+        let tagged: Vec<(&str, &str)> = spans
+            .iter()
+            .map(|s| (&src[s.start..s.end], s.scope))
+            .collect();
+        assert!(tagged.contains(&("\\ Demo", "comment")));
+        assert!(tagged.contains(&(":", "keyword.control")));
+        assert!(tagged.contains(&("SQ", "function.declaration")));
+        assert!(tagged.contains(&("( n -- n^2 )", "comment")));
+        assert!(tagged.contains(&("DUP", "function.builtin")));
+        assert!(tagged.contains(&("*", "operator")));
+        assert!(tagged.contains(&(";", "keyword.control")));
+        assert!(tagged.contains(&(".\" hi\"", "string")));
+        assert!(tagged.contains(&("7", "number")));
+
+        let fib = crate::example_source("forth", "fibonacci");
+        assert!(highlight_spans("forth", &fib).len() > 40);
     }
 }
