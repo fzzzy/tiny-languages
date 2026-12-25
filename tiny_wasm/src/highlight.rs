@@ -13,6 +13,7 @@ use wasm_bindgen::prelude::*;
 const BASIC_SELECTORS: &str = include_str!("../../tiny_basic/src/highlight.arbeto");
 const FORTH_SELECTORS: &str = include_str!("../../tiny_forth/src/highlight.arbeto");
 const LISP_SELECTORS: &str = include_str!("../../tiny_lisp/src/highlight.arbeto");
+const LOGO_SELECTORS: &str = include_str!("../../tiny_logo/src/highlight.arbeto");
 
 fn basic_selectors() -> &'static Selectors<'static> {
     static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
@@ -81,6 +82,25 @@ fn lisp_selectors() -> &'static Selectors<'static> {
     })
 }
 
+fn logo_selectors() -> &'static Selectors<'static> {
+    static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
+    SEL.get_or_init(|| {
+        let grammar = tiny_logo::parser::compiled_grammar();
+        Selectors::highlights(grammar, &[("tiny_logo", LOGO_SELECTORS)])
+            .expect("tiny_logo highlight selectors compile cleanly")
+            .with_fallback(|elem| match elem.kind {
+                SyntaxKind::Trivia { .. } if elem.text.contains(';') => Some("comment"),
+                SyntaxKind::Literal { .. } if matches!(elem.text, "+" | "-" | "*" | "/") => {
+                    Some("operator")
+                }
+                SyntaxKind::Rule {
+                    name: "bin-minus", ..
+                } => Some("operator"),
+                _ => None,
+            })
+    })
+}
+
 fn byte_to_u16_table(source: &str) -> Vec<usize> {
     let mut table = vec![0usize; source.len() + 1];
     let mut u16_pos = 0usize;
@@ -120,6 +140,7 @@ pub fn highlight_spans(language: &str, source: &str) -> Vec<HighlightSpan> {
         "basic" | "tiny_basic" => highlight_basic(source),
         "forth" | "tiny_forth" => highlight_forth(source),
         "lisp" | "tiny_lisp" => highlight_lisp(source),
+        "logo" | "tiny_logo" => highlight_logo(source),
         _ => Vec::new(),
     }
 }
@@ -195,6 +216,64 @@ fn highlight_forth(source: &str) -> Vec<HighlightSpan> {
     spans
 }
 
+fn emit_semicolon_comment_spans(
+    base: usize,
+    text: &str,
+    byte_to_u16: &[usize],
+    spans: &mut Vec<HighlightSpan>,
+) {
+    let mut off = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+        if let Some(semi) = line.find(';') {
+            let s_byte = base + off + semi;
+            let e_byte = base + off + line.len();
+            spans.push(HighlightSpan {
+                start: byte_to_u16[s_byte],
+                end: byte_to_u16[e_byte],
+                scope: "comment",
+            });
+        }
+        off += raw_line.len();
+    }
+}
+
+fn highlight_logo(source: &str) -> Vec<HighlightSpan> {
+    let grammar = tiny_logo::parser::compiled_grammar();
+    let selectors = logo_selectors();
+    let byte_to_u16 = byte_to_u16_table(source);
+    let mut spans = Vec::new();
+    let _ = highlight::visit(grammar, "program", source, 0, selectors, |elem, scope| {
+        if elem.span.start >= elem.span.end {
+            return;
+        }
+        if scope == "comment" {
+            emit_semicolon_comment_spans(elem.span.start, elem.text, &byte_to_u16, &mut spans);
+            return;
+        }
+        if scope == "operator" {
+            // `bin-minus` includes surrounding spaces (` - `), so trim to the `-` itself.
+            let trimmed = elem.text.trim();
+            if let Some(rel) = elem.text.find(trimmed) {
+                let s = elem.span.start + rel;
+                let e = s + trimmed.len();
+                spans.push(HighlightSpan {
+                    start: byte_to_u16[s],
+                    end: byte_to_u16[e],
+                    scope,
+                });
+            }
+            return;
+        }
+        spans.push(HighlightSpan {
+            start: byte_to_u16[elem.span.start],
+            end: byte_to_u16[elem.span.end],
+            scope,
+        });
+    });
+    spans
+}
+
 fn highlight_lisp(source: &str) -> Vec<HighlightSpan> {
     let grammar = tiny_lisp::parser::compiled_grammar();
     let selectors = lisp_selectors();
@@ -205,23 +284,7 @@ fn highlight_lisp(source: &str) -> Vec<HighlightSpan> {
             return;
         }
         if scope == "comment" {
-            // A trivia block may bundle leading whitespace with one or more `; ...` comments:
-            // emit clean spans for just each `; ...` comment segment!
-            let base = elem.span.start;
-            let mut off = 0usize;
-            for raw_line in elem.text.split_inclusive('\n') {
-                let line = raw_line.trim_end_matches(['\r', '\n']);
-                if let Some(semi) = line.find(';') {
-                    let s_byte = base + off + semi;
-                    let e_byte = base + off + line.len();
-                    spans.push(HighlightSpan {
-                        start: byte_to_u16[s_byte],
-                        end: byte_to_u16[e_byte],
-                        scope: "comment",
-                    });
-                }
-                off += raw_line.len();
-            }
+            emit_semicolon_comment_spans(elem.span.start, elem.text, &byte_to_u16, &mut spans);
             return;
         }
         let refined = if scope == "identifier" {
@@ -367,7 +430,7 @@ mod tests {
         assert!(json.contains("\"number\""));
 
         // Other languages not yet enabled return empty
-        assert!(highlight_spans("logo", "FD 50").is_empty());
+        assert!(highlight_spans("scheme", "(define x 1)").is_empty());
     }
 
     #[test]
@@ -414,5 +477,120 @@ mod tests {
 
         let fib = crate::example_source("forth", "fibonacci");
         assert!(highlight_spans("forth", &fib).len() > 40);
+    }
+
+    #[test]
+    fn highlights_logo_comments_procs_turtle_commands_vars_and_ops() {
+        let src = "; Snowflake
+TO KOCH :len :depth
+  IFELSE :depth = 0 [
+    FD :len
+  ] [
+    KOCH :len / 3 :depth - 1
+  ]
+END
+SETPENCOLOR \"blue
+REPEAT 3 [ KOCH 480 4 RT 120 ]
+";
+        let spans = highlight_spans("logo", src);
+        let tagged: Vec<(&str, &str)> = spans
+            .iter()
+            .map(|s| (&src[s.start..s.end], s.scope))
+            .collect();
+        assert!(tagged.contains(&("; Snowflake", "comment")), "{tagged:?}");
+        assert!(tagged.contains(&("TO", "keyword.control")), "{tagged:?}");
+        assert!(
+            tagged.contains(&("KOCH", "function.declaration")),
+            "{tagged:?}"
+        );
+        assert!(
+            tagged.contains(&(":len", "variable.declaration")),
+            "{tagged:?}"
+        );
+        assert!(
+            tagged.contains(&(":depth", "variable.declaration")),
+            "{tagged:?}"
+        );
+        assert!(
+            tagged.contains(&("IFELSE", "keyword.control")),
+            "{tagged:?}"
+        );
+        assert!(tagged.contains(&(":depth", "variable")), "{tagged:?}");
+        assert!(tagged.contains(&("=", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&("0", "number")), "{tagged:?}");
+        assert!(tagged.contains(&("FD", "function.builtin")), "{tagged:?}");
+        assert!(tagged.contains(&(":len", "variable")), "{tagged:?}");
+        assert!(tagged.contains(&("KOCH", "function")), "{tagged:?}");
+        assert!(tagged.contains(&("/", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&("-", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&("END", "keyword.control")), "{tagged:?}");
+        assert!(
+            tagged.contains(&("SETPENCOLOR", "function.builtin")),
+            "{tagged:?}"
+        );
+        assert!(tagged.contains(&("\"blue", "string")), "{tagged:?}");
+        assert!(
+            tagged.contains(&("REPEAT", "keyword.control")),
+            "{tagged:?}"
+        );
+        assert!(tagged.contains(&("RT", "function.builtin")), "{tagged:?}");
+
+        // Also check MAKE, PRINT string-list, negative numbers, and reporters
+        let extra = "MAKE \"n -10\nPRINT [hello world]\nFD XCOR + SIN 90\n";
+        let extra_spans = highlight_spans("logo", extra);
+        let extra_tagged: Vec<(&str, &str)> = extra_spans
+            .iter()
+            .map(|s| (&extra[s.start..s.end], s.scope))
+            .collect();
+        assert!(
+            extra_tagged.contains(&("MAKE", "keyword")),
+            "{extra_tagged:?}"
+        );
+        assert!(
+            extra_tagged.contains(&("\"n", "string")),
+            "{extra_tagged:?}"
+        );
+        assert!(
+            extra_tagged.contains(&("-", "operator")),
+            "{extra_tagged:?}"
+        );
+        assert!(extra_tagged.contains(&("10", "number")), "{extra_tagged:?}");
+        assert!(
+            extra_tagged.contains(&("PRINT", "keyword")),
+            "{extra_tagged:?}"
+        );
+        assert!(
+            extra_tagged.contains(&("[hello world]", "string")),
+            "{extra_tagged:?}"
+        );
+        assert!(
+            extra_tagged.contains(&("XCOR", "function.builtin")),
+            "{extra_tagged:?}"
+        );
+        assert!(
+            extra_tagged.contains(&("+", "operator")),
+            "{extra_tagged:?}"
+        );
+        assert!(
+            extra_tagged.contains(&("SIN", "function.builtin")),
+            "{extra_tagged:?}"
+        );
+
+        for ex in ["spirograph", "koch", "tree", "polyspi"] {
+            let src = crate::example_source("logo", ex);
+            let ex_spans = highlight_spans("logo", &src);
+            assert!(
+                ex_spans.len() > 20,
+                "expected highlights for logo example {ex}"
+            );
+            for w in ex_spans.windows(2) {
+                assert!(
+                    w[0].end <= w[1].start,
+                    "overlapping or unsorted spans in {ex}: {:?} vs {:?}",
+                    w[0],
+                    w[1]
+                );
+            }
+        }
     }
 }

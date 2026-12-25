@@ -1,0 +1,60 @@
+// Syntax highlighting selectors for Tiny Logo (UCBLogo / Papert turtle graphics).
+
+// Procedure definitions, parameters, and calls
+proc-def:name @function.declaration
+param @variable.declaration
+proc-call-stmt:callee @function
+
+// Literals & variables
+number @number
+quoted-word @string
+string-list @string
+var-ref @variable
+relop @operator
+
+// Control-flow keywords
+kw-to @keyword.control
+kw-end @keyword.control
+kw-repeat @keyword.control
+kw-ifelse @keyword.control
+kw-if @keyword.control
+kw-output @keyword.control
+kw-stop @keyword.control
+
+// Variable binding & I/O keywords
+kw-make @keyword
+kw-print @keyword
+
+// Built-in turtle graphics commands
+kw-fd @function.builtin
+kw-bk @function.builtin
+kw-rt @function.builtin
+kw-lt @function.builtin
+kw-pu @function.builtin
+kw-pd @function.builtin
+kw-home @function.builtin
+kw-cs @function.builtin
+kw-clean @function.builtin
+kw-ht @function.builtin
+kw-st @function.builtin
+kw-setxy @function.builtin
+kw-setx @function.builtin
+kw-sety @function.builtin
+kw-seth @function.builtin
+kw-setpencolor @function.builtin
+kw-setpensize @function.builtin
+kw-arc @function.builtin
+
+// Built-in reporters & math functions
+kw-repcount @function.builtin
+kw-xcor @function.builtin
+kw-ycor @function.builtin
+kw-heading @function.builtin
+kw-sin @function.builtin
+kw-cos @function.builtin
+kw-sqrt @function.builtin
+kw-abs @function.builtin
+kw-int @function.builtin
+kw-round @function.builtin
+kw-random @function.builtin
+kw-minus @function.builtin
