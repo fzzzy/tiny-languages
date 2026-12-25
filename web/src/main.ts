@@ -17,6 +17,7 @@ const EMPTY_DEBUG: DebugViewState = {
   slowMo: false,
   hitBreakpoint: false,
   breakpoints: [],
+  lineBreakpoints: [],
   title: '',
   source: '',
   sourceLine: 0,
@@ -135,6 +136,7 @@ class ReplApp extends App<AppState> {
   #debugSource = ''
   #debugEntryKey: string | null = null
   #breakpoints: Set<string> = new Set()
+  #lineBreakpoints: Set<number> = new Set()
   #slowMoTimer: number | null = null
 
   get banner(): string {
@@ -179,6 +181,7 @@ class ReplApp extends App<AppState> {
     this.#debugSource = ''
     this.#debugEntryKey = null
     this.#breakpoints.clear()
+    this.#lineBreakpoints.clear()
   }
 
   #applyDebugSnapshot(snap: DebugSnapshot): void {
@@ -198,6 +201,7 @@ class ReplApp extends App<AppState> {
       slowMo: !snap.done && this.#slowMoTimer !== null,
       hitBreakpoint: snap.hit_breakpoint,
       breakpoints: [...this.#breakpoints],
+      lineBreakpoints: [...this.#lineBreakpoints],
       title: this.#debugTitle,
       source: this.#debugSource,
       sourceLine: snap.source_line,
@@ -365,6 +369,29 @@ class ReplApp extends App<AppState> {
     })
   }
 
+  toggleLineBreakpoint(event: CustomEvent<{ line: number }>): void {
+    if (!this.#debugSession) return
+    const { line } = event.detail
+    const isSet = this.#debugSession.toggle_line_breakpoint(line)
+    if (isSet) {
+      this.#lineBreakpoints.add(line)
+    } else {
+      this.#lineBreakpoints.delete(line)
+    }
+    this.update({
+      debug: {
+        ...this.state.debug,
+        lineBreakpoints: [...this.#lineBreakpoints],
+      },
+    })
+  }
+
+  debugStepLine(): void {
+    if (!this.#debugSession || this.state.debug.done) return
+    this.#stopSlowMoTimer()
+    this.#applyDebugSnapshot(this.#debugSession.step_line())
+  }
+
   debugContinue(): void {
     if (!this.#debugSession || this.state.debug.done) return
     this.#stopSlowMoTimer()
@@ -392,9 +419,14 @@ class ReplApp extends App<AppState> {
         this.#stopSlowMoTimer()
         return
       }
+      const prevLine = this.state.debug.sourceLine
       const snap = this.#debugSession.step_instruction()
-      const atBp =
-        !snap.done && this.#breakpoints.has(`${snap.func_id}:${snap.pc}`)
+      const atPcBp = this.#breakpoints.has(`${snap.func_id}:${snap.pc}`)
+      const atLineBp =
+        snap.source_line > 0 &&
+        snap.source_line !== prevLine &&
+        this.#lineBreakpoints.has(snap.source_line)
+      const atBp = !snap.done && (atPcBp || atLineBp)
       if (atBp) {
         this.#stopSlowMoTimer()
       }

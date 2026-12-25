@@ -406,12 +406,14 @@
 
     .side-column[hidden],
     .canvas-pane[hidden],
+    .source-pane[hidden],
     .bytecode-pane[hidden],
     .debug-state-pane[hidden] {
       display: none;
     }
 
     .canvas-pane,
+    .source-pane,
     .bytecode-pane,
     .debug-state-pane {
       display: flex;
@@ -422,16 +424,36 @@
     }
 
     .canvas-pane,
+    .source-pane,
     .bytecode-pane {
       flex: 1;
       min-height: 0;
     }
 
-    .debug-state-pane {
-      flex: none;
-      max-height: 220px;
+    .source-pane {
       background: var(--bg-pane);
       color: var(--fg);
+      max-height: 36%;
+    }
+
+    .debug-state-pane {
+      flex: none;
+      max-height: 170px;
+      background: var(--bg-pane);
+      color: var(--fg);
+    }
+
+    .src-lno {
+      display: inline-block;
+      width: 28px;
+      padding-right: 8px;
+      text-align: right;
+      color: var(--fg-muted);
+      user-select: none;
+    }
+
+    .bc-current .src-lno {
+      color: var(--accent-fg);
     }
 
     .canvas-pane {
@@ -679,10 +701,18 @@
       <button
         type="button"
         class="action-btn"
+        data-ref="stepLineBtn"
+        data-attr="disabled=debugDone"
+      >
+        Step Line
+      </button>
+      <button
+        type="button"
+        class="action-btn"
         data-ref="stepBtn"
         data-attr="disabled=debugDone"
       >
-        Step
+        Step Insn
       </button>
       <button
         type="button"
@@ -760,6 +790,14 @@
         <div class="canvas-body" data-ref="canvasBody"></div>
       </aside>
 
+      <aside class="source-pane" data-ref="sourcePane" data-attr="hidden=hideDebug">
+        <div class="pane-header">
+          <span>Source Code</span>
+          <span class="pane-subtitle">click any line for breakpoint</span>
+        </div>
+        <pre class="bytecode-body" data-ref="sourceBody"></pre>
+      </aside>
+
       <aside class="bytecode-pane" data-ref="bytecodePane" data-attr="hidden=hideBytecode">
         <div class="pane-header">
           <span>execution_tape Bytecode</span>
@@ -781,6 +819,7 @@
     slowMo: false,
     hitBreakpoint: false,
     breakpoints: [],
+    lineBreakpoints: [],
     title: '',
     source: '',
     sourceLine: 0,
@@ -818,6 +857,7 @@
     #lastExamples: readonly ExampleOption[] | null = null
     #lastSvg = ''
     #lastDisasmKey = ''
+    #lastSourceKey = ''
     #lastEntries: readonly unknown[] | null = null
     #histories: Record<string, string[]> = {}
     #histIdx = 0
@@ -968,6 +1008,18 @@
         )
       }
 
+      const srcKey = d.active
+        ? `${d.source}|${d.done ? 0 : d.sourceLine}|${d.lineBreakpoints.join(',')}`
+        : ''
+      if (srcKey !== this.#lastSourceKey) {
+        this.#lastSourceKey = srcKey
+        this.#renderSource(
+          d.source,
+          d.active && !d.done ? d.sourceLine : 0,
+          new Set(d.lineBreakpoints),
+        )
+      }
+
       if (this.state.entries !== this.#lastEntries) {
         this.#lastEntries = this.state.entries
         const transcript = this.refs.transcript as HTMLElement
@@ -1064,6 +1116,44 @@
       }
     }
 
+
+    #renderSource(source: string, activeLine: number, lineBps: Set<number>): void {
+      const pre = this.refs.sourceBody as HTMLElement
+      pre.replaceChildren()
+      if (!source) return
+      const frag = document.createDocumentFragment()
+      let currentEl: HTMLElement | null = null
+      const lines = source.split('\n')
+      for (let idx = 0; idx < lines.length; idx++) {
+        const lineNo = idx + 1
+        const text = lines[idx] ?? ''
+        const hasBp = lineBps.has(lineNo)
+        const isCurrent = activeLine === lineNo
+        const span = document.createElement('span')
+        span.dataset.srcLine = String(lineNo)
+        span.title = hasBp ? 'Click to remove line breakpoint' : 'Click to set line breakpoint'
+        span.className = `bc-line bc-clickable${isCurrent ? ' bc-current' : ''}${hasBp ? ' bc-bp' : ''}`
+
+        const gutter = document.createElement('span')
+        gutter.className = 'bc-bp-gutter'
+        gutter.textContent = hasBp ? '●' : isCurrent ? '▶' : ''
+
+        const lno = document.createElement('span')
+        lno.className = 'src-lno'
+        lno.textContent = String(lineNo)
+
+        span.append(gutter, lno, document.createTextNode(text))
+        if (isCurrent) {
+          currentEl = span
+        }
+        frag.appendChild(span)
+      }
+      pre.appendChild(frag)
+      if (currentEl) {
+        currentEl.scrollIntoView({ block: 'nearest' })
+      }
+    }
+
     onClick(event: MouseEvent): void {
       const target = event.target as HTMLElement | null
       if (!target) return
@@ -1103,6 +1193,11 @@
         }
         return
       }
+      const srcLine = target.closest('[data-src-line]') as HTMLElement | null
+      if (srcLine?.dataset.srcLine !== undefined) {
+        this.emit('togglelinebp', { line: Number(srcLine.dataset.srcLine) })
+        return
+      }
       const bpLine = target.closest('[data-bp-pc]') as HTMLElement | null
       if (bpLine?.dataset.bpFunc !== undefined && bpLine.dataset.bpPc !== undefined) {
         this.emit('togglebp', {
@@ -1113,6 +1208,10 @@
       }
       if (target === this.refs.continueBtn) {
         this.emit('debugcontinue', {})
+        return
+      }
+      if (target === this.refs.stepLineBtn) {
+        this.emit('debugstepline', {})
         return
       }
       if (target === this.refs.stepBtn) {
