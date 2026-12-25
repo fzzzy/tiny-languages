@@ -1,4 +1,4 @@
-.PHONY: build check lint fix test coverage guest-coverage run stop tail dev certs clean
+.PHONY: build check lint fix test coverage guest-coverage wasm web web-dev run stop tail dev certs clean
 
 PORT = 8080
 HTTPS_PORT = 8443
@@ -39,6 +39,19 @@ coverage: guest-coverage
 	cargo llvm-cov report --html --output-dir $(COVERAGE_DIR)
 	cargo llvm-cov report --json --output-path $(COVERAGE_JSON)
 	@python3 scripts/coverage_report.py
+
+# Build all five languages into a single WebAssembly bundle for the browser REPL.
+wasm:
+	@command -v wasm-pack > /dev/null || { echo "No wasm-pack: cargo install wasm-pack"; exit 1; }
+	wasm-pack build tiny_wasm --release --target web --out-dir ../web/src/pkg --no-opt
+
+# Build the static mumulib + Vite browser REPL into web/dist/.
+web: wasm
+	cd web && npm install --no-audit --no-fund && npm run typecheck && npm run build
+
+# Run the Vite dev server with HMR for the browser REPL (http://127.0.0.1:5173/).
+web-dev: wasm
+	cd web && npm install --no-audit --no-fund && npm run dev
 
 # The certificate for HTTPS/HTTP2, made by mkcert -- whose root this machine
 # trusts once `mkcert -install` has run. Without one, `make run` serves plain

@@ -621,6 +621,7 @@ pub struct SchemeHostState<W> {
     stdin_port: i64,
     stdout_port: i64,
     stderr_port: i64,
+    #[cfg(not(target_arch = "wasm32"))]
     start_instant: std::time::Instant,
     exn_depth: usize,
     raised_exn: Option<i64>,
@@ -667,6 +668,7 @@ impl<W> SchemeHostState<W> {
             stdin_port: 5,
             stdout_port: 6,
             stderr_port: 7,
+            #[cfg(not(target_arch = "wasm32"))]
             start_instant: std::time::Instant::now(),
             exn_depth: 0,
             raised_exn: None,
@@ -4059,14 +4061,20 @@ fn h_prim_apply<W: Write>(
             s.pack_list(&args, VAL_NIL)
         }
         P_CURRENT_SECOND => {
+            #[cfg(not(target_arch = "wasm32"))]
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0);
+            #[cfg(target_arch = "wasm32")]
+            let secs = 0.0;
             s.alloc(SchemeVal::Float(secs))
         }
         P_CURRENT_JIFFY => {
+            #[cfg(not(target_arch = "wasm32"))]
             let us = s.start_instant.elapsed().as_micros() as i64;
+            #[cfg(target_arch = "wasm32")]
+            let us = 0i64;
             s.alloc(SchemeVal::Int(us))
         }
         P_JIFFIES_PER_SEC => s.alloc(SchemeVal::Int(1_000_000)),

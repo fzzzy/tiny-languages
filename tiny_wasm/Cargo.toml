@@ -1,0 +1,17 @@
+[package]
+name = "tiny_wasm"
+version.workspace = true
+edition.workspace = true
+description = "WebAssembly bindings exposing interactive REPLs for all five tiny-languages"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+execution_tape.workspace = true
+tiny_basic = { path = "../tiny_basic" }
+tiny_forth = { path = "../tiny_forth" }
+tiny_lisp = { path = "../tiny_lisp" }
+tiny_scheme = { path = "../tiny_scheme" }
+tiny_logo = { path = "../tiny_logo" }
+wasm-bindgen = "0.2"

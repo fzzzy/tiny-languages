@@ -2,3 +2,6 @@
 .DS_Store
 coverage/
 var/
+web/node_modules/
+web/dist/
+web/src/pkg/
