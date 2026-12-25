@@ -14,6 +14,7 @@ const BASIC_SELECTORS: &str = include_str!("../../tiny_basic/src/highlight.arbet
 const FORTH_SELECTORS: &str = include_str!("../../tiny_forth/src/highlight.arbeto");
 const LISP_SELECTORS: &str = include_str!("../../tiny_lisp/src/highlight.arbeto");
 const LOGO_SELECTORS: &str = include_str!("../../tiny_logo/src/highlight.arbeto");
+const SCHEME_SELECTORS: &str = include_str!("../../tiny_scheme/src/highlight.arbeto");
 
 fn basic_selectors() -> &'static Selectors<'static> {
     static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
@@ -101,6 +102,294 @@ fn logo_selectors() -> &'static Selectors<'static> {
     })
 }
 
+fn scheme_selectors() -> &'static Selectors<'static> {
+    static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
+    SEL.get_or_init(|| {
+        let grammar = tiny_scheme::parser::compiled_grammar();
+        Selectors::highlights(grammar, &[("tiny_scheme", SCHEME_SELECTORS)])
+            .expect("tiny_scheme highlight selectors compile cleanly")
+            .with_fallback(|elem| match elem.kind {
+                SyntaxKind::Trivia { .. }
+                    if elem.text.contains(';') || elem.text.contains("#|") =>
+                {
+                    Some("comment")
+                }
+                SyntaxKind::Literal { .. }
+                    if matches!(elem.text, "'" | "`" | "," | ",@" | "#(" | "#u8(") =>
+                {
+                    Some("operator")
+                }
+                _ if elem.text == "`" => Some("operator"),
+                _ => None,
+            })
+    })
+}
+
+fn classify_scheme_symbol(sym: &str) -> &'static str {
+    match sym {
+        "define" | "define-values" | "define-record-type" | "define-syntax" | "let-syntax"
+        | "letrec-syntax" | "syntax-rules" | "lambda" | "case-lambda" | "let" | "let*"
+        | "letrec" | "letrec*" | "let-values" | "let*-values" | "set!" | "if" | "cond" | "else"
+        | "=>" | "case" | "when" | "unless" | "begin" | "and" | "or" | "do" | "quote"
+        | "quasiquote" | "unquote" | "unquote-splicing" | "delay" | "delay-force"
+        | "parameterize" | "guard" | "import" | "library" | "export" | "include" | "include-ci"
+        | "cond-expand" => "keyword.control",
+        "+" | "-" | "*" | "/" | "=" | "<" | ">" | "<=" | ">=" => "operator",
+        "apply"
+        | "eval"
+        | "environment"
+        | "null-environment"
+        | "values"
+        | "call-with-values"
+        | "call-with-current-continuation"
+        | "call/cc"
+        | "dynamic-wind"
+        | "make-promise"
+        | "promise?"
+        | "force"
+        | "make-parameter"
+        | "with-exception-handler"
+        | "raise"
+        | "raise-continuable"
+        | "error"
+        | "error-object?"
+        | "error-object-message"
+        | "error-object-irritants"
+        | "read-error?"
+        | "file-error?"
+        | "not"
+        | "boolean?"
+        | "boolean=?"
+        | "eq?"
+        | "eqv?"
+        | "equal?"
+        | "pair?"
+        | "cons"
+        | "car"
+        | "cdr"
+        | "set-car!"
+        | "set-cdr!"
+        | "caar"
+        | "cadr"
+        | "cdar"
+        | "cddr"
+        | "caddr"
+        | "null?"
+        | "list?"
+        | "make-list"
+        | "list"
+        | "length"
+        | "append"
+        | "reverse"
+        | "list-tail"
+        | "list-ref"
+        | "list-set!"
+        | "list-copy"
+        | "memq"
+        | "memv"
+        | "member"
+        | "assq"
+        | "assv"
+        | "assoc"
+        | "map"
+        | "for-each"
+        | "symbol?"
+        | "symbol=?"
+        | "symbol->string"
+        | "string->symbol"
+        | "number?"
+        | "complex?"
+        | "real?"
+        | "rational?"
+        | "integer?"
+        | "exact?"
+        | "inexact?"
+        | "exact-integer?"
+        | "finite?"
+        | "infinite?"
+        | "nan?"
+        | "zero?"
+        | "positive?"
+        | "negative?"
+        | "odd?"
+        | "even?"
+        | "max"
+        | "min"
+        | "abs"
+        | "quotient"
+        | "remainder"
+        | "modulo"
+        | "floor/"
+        | "floor-quotient"
+        | "floor-remainder"
+        | "truncate/"
+        | "truncate-quotient"
+        | "truncate-remainder"
+        | "gcd"
+        | "lcm"
+        | "numerator"
+        | "denominator"
+        | "floor"
+        | "ceiling"
+        | "truncate"
+        | "round"
+        | "rationalize"
+        | "square"
+        | "exact-integer-sqrt"
+        | "expt"
+        | "sqrt"
+        | "exp"
+        | "log"
+        | "sin"
+        | "cos"
+        | "tan"
+        | "asin"
+        | "acos"
+        | "atan"
+        | "make-rectangular"
+        | "make-polar"
+        | "real-part"
+        | "imag-part"
+        | "magnitude"
+        | "angle"
+        | "exact"
+        | "inexact"
+        | "number->string"
+        | "string->number"
+        | "char?"
+        | "char=?"
+        | "char<?"
+        | "char>?"
+        | "char<=?"
+        | "char>=?"
+        | "char-ci=?"
+        | "char-ci<?"
+        | "char-ci>?"
+        | "char-ci<=?"
+        | "char-ci>=?"
+        | "char-alphabetic?"
+        | "char-numeric?"
+        | "char-whitespace?"
+        | "char-upper-case?"
+        | "char-lower-case?"
+        | "digit-value"
+        | "char->integer"
+        | "integer->char"
+        | "char-upcase"
+        | "char-downcase"
+        | "char-foldcase"
+        | "string?"
+        | "make-string"
+        | "string"
+        | "string-length"
+        | "string-ref"
+        | "string-set!"
+        | "string=?"
+        | "string-ci=?"
+        | "string<?"
+        | "string>?"
+        | "string<=?"
+        | "string>=?"
+        | "string-ci<?"
+        | "string-ci>?"
+        | "string-ci<=?"
+        | "string-ci>=?"
+        | "string-upcase"
+        | "string-downcase"
+        | "string-foldcase"
+        | "substring"
+        | "string-append"
+        | "string->list"
+        | "list->string"
+        | "string-copy"
+        | "string-copy!"
+        | "string-fill!"
+        | "string-map"
+        | "string-for-each"
+        | "string->vector"
+        | "vector->string"
+        | "vector?"
+        | "make-vector"
+        | "vector"
+        | "vector-length"
+        | "vector-ref"
+        | "vector-set!"
+        | "vector->list"
+        | "list->vector"
+        | "vector-copy"
+        | "vector-copy!"
+        | "vector-append"
+        | "vector-fill!"
+        | "vector-map"
+        | "vector-for-each"
+        | "bytevector?"
+        | "make-bytevector"
+        | "bytevector"
+        | "bytevector-length"
+        | "bytevector-u8-ref"
+        | "bytevector-u8-set!"
+        | "bytevector-copy"
+        | "bytevector-copy!"
+        | "bytevector-append"
+        | "utf8->string"
+        | "string->utf8"
+        | "procedure?"
+        | "port?"
+        | "input-port?"
+        | "output-port?"
+        | "textual-port?"
+        | "binary-port?"
+        | "input-port-open?"
+        | "output-port-open?"
+        | "current-input-port"
+        | "current-output-port"
+        | "current-error-port"
+        | "open-input-string"
+        | "open-output-string"
+        | "get-output-string"
+        | "open-input-bytevector"
+        | "open-output-bytevector"
+        | "get-output-bytevector"
+        | "close-port"
+        | "close-input-port"
+        | "close-output-port"
+        | "eof-object"
+        | "eof-object?"
+        | "char-ready?"
+        | "u8-ready?"
+        | "read"
+        | "read-char"
+        | "peek-char"
+        | "read-line"
+        | "read-string"
+        | "read-u8"
+        | "peek-u8"
+        | "read-bytevector"
+        | "read-bytevector!"
+        | "write"
+        | "write-shared"
+        | "write-simple"
+        | "display"
+        | "newline"
+        | "write-char"
+        | "write-string"
+        | "write-u8"
+        | "write-bytevector"
+        | "flush-output-port"
+        | "file-exists?"
+        | "delete-file"
+        | "open-input-file"
+        | "get-environment-variable"
+        | "get-environment-variables"
+        | "command-line"
+        | "current-second"
+        | "current-jiffy"
+        | "jiffies-per-second"
+        | "features" => "function.builtin",
+        _ => "variable",
+    }
+}
+
 fn byte_to_u16_table(source: &str) -> Vec<usize> {
     let mut table = vec![0usize; source.len() + 1];
     let mut u16_pos = 0usize;
@@ -141,6 +430,7 @@ pub fn highlight_spans(language: &str, source: &str) -> Vec<HighlightSpan> {
         "forth" | "tiny_forth" => highlight_forth(source),
         "lisp" | "tiny_lisp" => highlight_lisp(source),
         "logo" | "tiny_logo" => highlight_logo(source),
+        "scheme" | "tiny_scheme" => highlight_scheme(source),
         _ => Vec::new(),
     }
 }
@@ -269,6 +559,83 @@ fn highlight_logo(source: &str) -> Vec<HighlightSpan> {
             start: byte_to_u16[elem.span.start],
             end: byte_to_u16[elem.span.end],
             scope,
+        });
+    });
+    spans
+}
+
+fn emit_scheme_comment_spans(
+    base: usize,
+    text: &str,
+    byte_to_u16: &[usize],
+    spans: &mut Vec<HighlightSpan>,
+) {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b';' {
+            let start = base + i;
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\r' {
+                end += 1;
+            }
+            spans.push(HighlightSpan {
+                start: byte_to_u16[start],
+                end: byte_to_u16[base + end],
+                scope: "comment",
+            });
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'#' && i + 1 < bytes.len() && bytes[i + 1] == b'|' {
+            let start = base + i;
+            let mut depth = 1usize;
+            let mut end = i + 2;
+            while end < bytes.len() && depth > 0 {
+                if bytes[end] == b'#' && end + 1 < bytes.len() && bytes[end + 1] == b'|' {
+                    depth += 1;
+                    end += 2;
+                } else if bytes[end] == b'|' && end + 1 < bytes.len() && bytes[end + 1] == b'#' {
+                    depth -= 1;
+                    end += 2;
+                } else {
+                    end += 1;
+                }
+            }
+            spans.push(HighlightSpan {
+                start: byte_to_u16[start],
+                end: byte_to_u16[base + end],
+                scope: "comment",
+            });
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn highlight_scheme(source: &str) -> Vec<HighlightSpan> {
+    let grammar = tiny_scheme::parser::compiled_grammar();
+    let selectors = scheme_selectors();
+    let byte_to_u16 = byte_to_u16_table(source);
+    let mut spans = Vec::new();
+    let _ = highlight::visit(grammar, "program", source, 0, selectors, |elem, scope| {
+        if elem.span.start >= elem.span.end {
+            return;
+        }
+        if scope == "comment" {
+            emit_scheme_comment_spans(elem.span.start, elem.text, &byte_to_u16, &mut spans);
+            return;
+        }
+        let refined = if scope == "identifier" {
+            classify_scheme_symbol(elem.text)
+        } else {
+            scope
+        };
+        spans.push(HighlightSpan {
+            start: byte_to_u16[elem.span.start],
+            end: byte_to_u16[elem.span.end],
+            scope: refined,
         });
     });
     spans
@@ -429,8 +796,8 @@ mod tests {
         assert!(json.contains("\"keyword\""));
         assert!(json.contains("\"number\""));
 
-        // Other languages not yet enabled return empty
-        assert!(highlight_spans("scheme", "(define x 1)").is_empty());
+        // Unknown languages return empty
+        assert!(highlight_spans("unknown", "1 + 2").is_empty());
     }
 
     #[test]
@@ -591,6 +958,59 @@ REPEAT 3 [ KOCH 480 4 RT 120 ]
                     w[1]
                 );
             }
+        }
+    }
+
+    #[test]
+    fn highlights_scheme_r7rs_comments_forms_literals_and_builtins() {
+        let src = "; Line comment\n#| nested #| block |# comment |#\n(define (triple x) (* 3 x))\n(let ((ok #true) (ch #\\space) (v #(1 2.5 #x10)) (s \"hi\"))\n  (display `(,ok ,@'(a . b))))\n";
+        let spans = highlight_spans("scheme", src);
+        let tagged: Vec<(&str, &str)> = spans
+            .iter()
+            .map(|s| (&src[s.start..s.end], s.scope))
+            .collect();
+        assert!(
+            tagged.contains(&("; Line comment", "comment")),
+            "{tagged:?}"
+        );
+        assert!(
+            tagged.contains(&("#| nested #| block |# comment |#", "comment")),
+            "{tagged:?}"
+        );
+        assert!(
+            tagged.contains(&("define", "keyword.control")),
+            "{tagged:?}"
+        );
+        assert!(tagged.contains(&("triple", "variable")), "{tagged:?}");
+        assert!(tagged.contains(&("*", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&("let", "keyword.control")), "{tagged:?}");
+        assert!(tagged.contains(&("#true", "boolean")), "{tagged:?}");
+        assert!(tagged.contains(&("#\\space", "character")), "{tagged:?}");
+        assert!(tagged.contains(&("#(", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&("1", "number")), "{tagged:?}");
+        assert!(tagged.contains(&("2.5", "number")), "{tagged:?}");
+        assert!(tagged.contains(&("#x10", "number")), "{tagged:?}");
+        assert!(tagged.contains(&("\"hi\"", "string")), "{tagged:?}");
+        assert!(
+            tagged.contains(&("display", "function.builtin")),
+            "{tagged:?}"
+        );
+        assert!(tagged.contains(&("`", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&(",", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&(",@", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&("'", "operator")), "{tagged:?}");
+        assert!(tagged.contains(&(".", "operator")), "{tagged:?}");
+
+        let sicp = crate::example_source("scheme", "sicp_demo");
+        let sicp_spans = highlight_spans("scheme", &sicp);
+        assert!(sicp_spans.len() > 60);
+        for w in sicp_spans.windows(2) {
+            assert!(
+                w[0].end <= w[1].start,
+                "overlapping or unsorted spans in sicp_demo: {:?} vs {:?}",
+                w[0],
+                w[1]
+            );
         }
     }
 }

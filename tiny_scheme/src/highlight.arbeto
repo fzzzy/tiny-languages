@@ -1,0 +1,10 @@
+// Syntax highlighting selectors for R7RS-small Scheme.
+char-lit @character
+bool-lit @boolean
+string-lit @string
+sharp-num @number
+float-lit @number
+int-lit @number
+dot-tok @operator
+pipe-symbol @identifier
+symbol @identifier
