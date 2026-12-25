@@ -2,31 +2,68 @@
 //! five `tiny-languages` compilers (`tiny_basic`, `tiny_forth`, `tiny_lisp`,
 //! `tiny_scheme`, `tiny_logo`) running on `execution_tape`.
 
+use execution_tape::disasm::disassemble;
 use execution_tape::program::{Pc, Program};
 use execution_tape::trace::{SpanId, TraceLocation, TraceMask, TraceSink};
 use execution_tape::vm::Limits;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use wasm_bindgen::prelude::*;
 
 const REPL_FUEL: u64 = 10_000_000;
 
-/// Minimal `TraceSink` that counts executed `execution_tape` VM instructions.
+/// `TraceSink` that counts total executed instructions and per-`(func, pc)` hits
+/// so the browser disassembly inspector can annotate hot instructions!
 #[derive(Default)]
 struct InstrCounter {
     count: u64,
+    hits: HashMap<(u32, u32), u64>,
 }
 
 impl TraceSink for InstrCounter {
     fn instr(
         &mut self,
         _program: &Program,
-        _loc: TraceLocation,
+        loc: TraceLocation,
         _next_pc: Pc,
         _span_id: Option<SpanId>,
         _opcode: u16,
     ) {
         self.count += 1;
+        *self.hits.entry((loc.func.0, loc.pc.0)).or_insert(0) += 1;
+    }
+}
+
+impl InstrCounter {
+    /// Render `disassemble(program)` annotated with `×N` execution hit counts on
+    /// every executed PC!
+    fn annotate_disasm(&self, program: &Program) -> String {
+        let raw = format!("{}", disassemble(program));
+        let mut out = String::with_capacity(raw.len() + 256);
+        let mut cur_func: Option<u32> = None;
+        for line in raw.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("func f") {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                cur_func = digits.parse::<u32>().ok();
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            if let Some(fid) = cur_func
+                && let Some((pc_hex, _)) = trimmed.split_once(':')
+                && !pc_hex.is_empty()
+                && pc_hex.chars().all(|c| c.is_ascii_hexdigit())
+                && let Ok(pc) = u32::from_str_radix(pc_hex, 16)
+                && let Some(&n) = self.hits.get(&(fid, pc))
+            {
+                out.push_str(&format!("{line:<58} ; x{n}\n"));
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
     }
 }
 
@@ -81,6 +118,7 @@ pub struct EvalOutcome {
     value: String,
     error: String,
     svg: String,
+    disasm: String,
     instrs: u64,
 }
 
@@ -104,6 +142,11 @@ impl EvalOutcome {
     #[wasm_bindgen(getter)]
     pub fn svg(&self) -> String {
         self.svg.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn disasm(&self) -> String {
+        self.disasm.clone()
     }
 
     #[wasm_bindgen(getter)]
@@ -294,6 +337,7 @@ fn run_basic_source(src: &str, stdin_text: &str) -> EvalOutcome {
             let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
             EvalOutcome {
                 output,
+                disasm: counter.annotate_disasm(&compiled.program),
                 instrs: counter.count,
                 ..EvalOutcome::default()
             }
@@ -436,6 +480,7 @@ fn eval_forth(defs: &mut String, data_stack: &mut Vec<i64>, input: &str) -> Eval
             EvalOutcome {
                 output,
                 value: format_forth_stack(data_stack),
+                disasm: counter.annotate_disasm(&compiled.program),
                 instrs: counter.count,
                 ..EvalOutcome::default()
             }
@@ -498,6 +543,7 @@ fn eval_lisp(defs: &mut String, input: &str) -> EvalOutcome {
             EvalOutcome {
                 output,
                 value,
+                disasm: counter.annotate_disasm(&compiled.program),
                 instrs: counter.count,
                 ..EvalOutcome::default()
             }
@@ -560,6 +606,7 @@ fn eval_scheme(defs: &mut String, input: &str) -> EvalOutcome {
             EvalOutcome {
                 output,
                 value,
+                disasm: counter.annotate_disasm(&compiled.program),
                 instrs: counter.count,
                 ..EvalOutcome::default()
             }
@@ -628,6 +675,7 @@ fn eval_logo(defs: &mut String, commands: &mut String, input: &str) -> EvalOutco
             EvalOutcome {
                 output,
                 svg,
+                disasm: counter.annotate_disasm(&compiled.program),
                 instrs: counter.count,
                 ..EvalOutcome::default()
             }
@@ -670,6 +718,8 @@ mod tests {
         let ran = r.eval("RUN");
         assert_eq!(ran.output().trim(), "42");
         assert!(ran.instrs() > 0);
+        assert!(ran.disasm().contains("func f"));
+        assert!(ran.disasm().contains("; x"));
         // Immediate expression
         let imm = r.eval("PRINT 6 * 7");
         assert_eq!(imm.output().trim(), "42");
@@ -721,6 +771,7 @@ mod tests {
         let res = r.eval("(fact 6)");
         assert!(res.ok());
         assert_eq!(res.value(), "720");
+        assert!(res.disasm().contains("scheme_apply"));
         assert!(
             r.eval("(define-syntax dbl (syntax-rules () ((_ x) (+ x x))))")
                 .ok()

@@ -11,6 +11,7 @@ export interface TranscriptEntry {
   value: string
   error: string
   meta: string
+  disasm: string
 }
 
 export interface TinyReplState {
@@ -22,4 +23,7 @@ export interface TinyReplState {
   entries: TranscriptEntry[]
   svg: string
   showCanvas: boolean
+  showBytecode: boolean
+  disasm: string
+  disasmTitle: string
 }

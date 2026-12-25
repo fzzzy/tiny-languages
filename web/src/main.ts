@@ -51,6 +51,9 @@ interface AppState {
   status: string
   transcripts: Record<LangId, TranscriptEntry[]>
   svg: string
+  showBytecode: boolean
+  disasm: string
+  disasmTitle: string
 }
 
 class ReplApp extends App<AppState> {
@@ -66,6 +69,9 @@ class ReplApp extends App<AppState> {
       logo: [],
     },
     svg: '',
+    showBytecode: false,
+    disasm: '',
+    disasmTitle: '',
   }
 
   #ready = false
@@ -115,7 +121,29 @@ class ReplApp extends App<AppState> {
   selectLanguage(event: CustomEvent<{ lang: LangId }>): void {
     const language = event.detail.lang
     const prompt = this.#ready ? this.#session(language).prompt : `${language}> `
-    this.update({ language, prompt })
+    const list = this.state.transcripts[language]
+    const lastWithDisasm = [...list].reverse().find((e) => e.disasm)
+    this.update({
+      language,
+      prompt,
+      disasm: lastWithDisasm?.disasm ?? '',
+      disasmTitle: lastWithDisasm?.display ?? '',
+    })
+  }
+
+  toggleBytecode(): void {
+    this.update({ showBytecode: !this.state.showBytecode })
+  }
+
+  inspectEntry(event: CustomEvent<{ key: string }>): void {
+    const list = this.state.transcripts[this.state.language]
+    const found = list.find((e) => e.key === event.detail.key)
+    if (!found || !found.disasm) return
+    this.update({
+      showBytecode: true,
+      disasm: found.disasm,
+      disasmTitle: found.display,
+    })
   }
 
   evalCode(event: CustomEvent<{ code: string }>): void {
@@ -144,6 +172,8 @@ class ReplApp extends App<AppState> {
     this.update({
       transcripts: { ...this.state.transcripts, [lang]: [] },
       svg: lang === 'logo' ? '' : this.state.svg,
+      disasm: '',
+      disasmTitle: '',
       status: `${lang} session reset`,
     })
   }
@@ -156,11 +186,13 @@ class ReplApp extends App<AppState> {
     const elapsedMs = performance.now() - t0
     const instrs = Number(outcome.instrs)
     const val = outcome.value
+    const disasm = outcome.disasm
+    const display = displayLabel ?? code
 
     const entry: TranscriptEntry = {
       key: String(this.#nextKey++),
       prompt: repl.prompt,
-      display: displayLabel ?? code,
+      display,
       output: outcome.output.replace(/\n$/, ''),
       value: val ? (lang === 'forth' ? val : `=> ${val}`) : '',
       error: outcome.error ? `error: ${outcome.error}` : '',
@@ -168,6 +200,7 @@ class ReplApp extends App<AppState> {
         instrs > 0
           ? `${instrs.toLocaleString()} VM instrs · ${elapsedMs.toFixed(1)} ms`
           : '',
+      disasm,
     }
 
     const nextList = [...this.state.transcripts[lang], entry]
@@ -181,6 +214,8 @@ class ReplApp extends App<AppState> {
     this.update({
       transcripts: { ...this.state.transcripts, [lang]: nextList },
       svg: nextSvg,
+      disasm: disasm || this.state.disasm,
+      disasmTitle: disasm ? display : this.state.disasmTitle,
       status: nextStatus,
     })
   }
