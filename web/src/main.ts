@@ -1,7 +1,7 @@
 import { App, mountApp, mumuElement } from 'mumulib'
 import TinyRepl from './tiny-repl.sfc.html'
-import type { ExampleOption, ThemeId, TranscriptEntry } from './types'
-import init, { Repl, example_source } from './pkg/tiny_wasm.js'
+import type { DebugViewState, ExampleOption, ThemeId, TranscriptEntry } from './types'
+import init, { DebugSession, DebugSnapshot, Repl, example_source } from './pkg/tiny_wasm.js'
 import './style.css'
 
 customElements.define('tiny-repl', mumuElement(TinyRepl))
@@ -9,6 +9,25 @@ customElements.define('tiny-repl', mumuElement(TinyRepl))
 type LangId = 'basic' | 'forth' | 'lisp' | 'scheme' | 'logo'
 
 const THEME_STORAGE_KEY = 'tiny-languages-theme'
+const SLOW_MO_INTERVAL_MS = 1000 / 16
+
+const EMPTY_DEBUG: DebugViewState = {
+  active: false,
+  done: false,
+  slowMo: false,
+  title: '',
+  source: '',
+  sourceLine: 0,
+  funcId: -1,
+  pc: -1,
+  stepCount: 0,
+  frames: '',
+  registers: '',
+  langState: '',
+  output: '',
+  value: '',
+  error: '',
+}
 
 function loadSavedTheme(): ThemeId {
   try {
@@ -82,6 +101,7 @@ interface AppState {
   disasmTitle: string
   theme: ThemeId
   themeMenuOpen: boolean
+  debug: DebugViewState
 }
 
 class ReplApp extends App<AppState> {
@@ -102,11 +122,17 @@ class ReplApp extends App<AppState> {
     disasmTitle: '',
     theme: initialTheme,
     themeMenuOpen: false,
+    debug: EMPTY_DEBUG,
   }
 
   #ready = false
   #nextKey = 1
   #sessions: Partial<Record<LangId, Repl>> = {}
+  #debugSession: DebugSession | null = null
+  #debugTitle = ''
+  #debugSource = ''
+  #debugEntryKey: string | null = null
+  #slowMoTimer: number | null = null
 
   get banner(): string {
     return BANNERS[this.state.language]
@@ -131,6 +157,93 @@ class ReplApp extends App<AppState> {
       this.#sessions[lang] = repl
     }
     return repl
+  }
+
+  #stopSlowMoTimer(): void {
+    if (this.#slowMoTimer !== null) {
+      window.clearInterval(this.#slowMoTimer)
+      this.#slowMoTimer = null
+    }
+  }
+
+  #clearDebug(): void {
+    this.#stopSlowMoTimer()
+    if (this.#debugSession) {
+      this.#debugSession.free()
+      this.#debugSession = null
+    }
+    this.#debugTitle = ''
+    this.#debugSource = ''
+    this.#debugEntryKey = null
+  }
+
+  #applyDebugSnapshot(snap: DebugSnapshot): void {
+    const lang = this.state.language
+    const disasm = snap.disasm
+    const svg = snap.svg
+    const stepCount = Number(snap.step_count)
+    const outText = snap.output
+    const valText = snap.value
+    const errText = snap.error
+    if (snap.done) {
+      this.#stopSlowMoTimer()
+    }
+    const debug: DebugViewState = {
+      active: true,
+      done: snap.done,
+      slowMo: !snap.done && this.#slowMoTimer !== null,
+      title: this.#debugTitle,
+      source: this.#debugSource,
+      sourceLine: snap.source_line,
+      funcId: snap.func_id,
+      pc: snap.pc,
+      stepCount,
+      frames: snap.frames,
+      registers: snap.registers,
+      langState: snap.lang_state,
+      output: outText,
+      value: valText,
+      error: errText,
+    }
+    snap.free()
+
+    let nextTranscripts = this.state.transcripts
+    if (this.#debugEntryKey !== null) {
+      const key = this.#debugEntryKey
+      const prompt = this.#session(lang).prompt
+      const updatedEntry: TranscriptEntry = {
+        key,
+        prompt,
+        display: `[${this.#debugTitle}]`,
+        output: outText.replace(/\n$/, ''),
+        value: valText ? (lang === 'forth' ? valText : `=> ${valText}`) : '',
+        error: errText ? `error: ${errText}` : '',
+        meta:
+          stepCount > 0
+            ? `${stepCount.toLocaleString()} VM instrs${debug.done ? '' : ' (stepping)'}`
+            : '',
+        disasm,
+      }
+      const existing = this.state.transcripts[lang]
+      const idx = existing.findIndex((e) => e.key === key)
+      const nextList =
+        idx >= 0
+          ? [...existing.slice(0, idx), updatedEntry, ...existing.slice(idx + 1)]
+          : [...existing, updatedEntry]
+      nextTranscripts = { ...this.state.transcripts, [lang]: nextList }
+    }
+
+    this.update({
+      transcripts: nextTranscripts,
+      showBytecode: true,
+      disasm,
+      disasmTitle: this.#debugTitle,
+      svg: svg || this.state.svg,
+      debug,
+      status: debug.done
+        ? `debug finished (${stepCount.toLocaleString()} steps)`
+        : `debugging · step ${stepCount.toLocaleString()}`,
+    })
   }
 
   onMount(): void {
@@ -159,6 +272,7 @@ class ReplApp extends App<AppState> {
   }
 
   selectLanguage(event: CustomEvent<{ lang: LangId }>): void {
+    this.#clearDebug()
     const language = event.detail.lang
     const prompt = this.#ready ? this.#session(language).prompt : `${language}> `
     const list = this.state.transcripts[language]
@@ -166,6 +280,7 @@ class ReplApp extends App<AppState> {
     this.update({
       language,
       prompt,
+      debug: EMPTY_DEBUG,
       disasm: lastWithDisasm?.disasm ?? '',
       disasmTitle: lastWithDisasm?.display ?? '',
     })
@@ -193,11 +308,13 @@ class ReplApp extends App<AppState> {
 
   runExample(event: CustomEvent<{ id: string }>): void {
     if (!this.#ready) return
+    this.#clearDebug()
     const lang = this.state.language
     const exId = event.detail.id
     const spec = EXAMPLES[lang].find((e) => e.id === exId)
     const src = example_source(lang, exId)
     if (!src) return
+    this.update({ debug: EMPTY_DEBUG })
     this.#session(lang).reset()
     this.#runSnippet(src, `[example: ${exId}]`)
     if (spec?.autoRun) {
@@ -205,8 +322,63 @@ class ReplApp extends App<AppState> {
     }
   }
 
+  debugExample(event: CustomEvent<{ id: string }>): void {
+    if (!this.#ready) return
+    const lang = this.state.language
+    const exId = event.detail.id
+    const src = example_source(lang, exId)
+    if (!src) return
+    this.#clearDebug()
+    try {
+      const session = new DebugSession(lang, src)
+      this.#debugSession = session
+      this.#debugTitle = `debug: ${exId}`
+      this.#debugSource = src
+      this.#debugEntryKey = String(this.#nextKey++)
+      this.#applyDebugSnapshot(session.snapshot())
+    } catch (err) {
+      this.update({ status: `debug error: ${String(err)}` })
+    }
+  }
+
+  debugStep(): void {
+    if (!this.#debugSession) return
+    this.#stopSlowMoTimer()
+    this.#applyDebugSnapshot(this.#debugSession.step_instruction())
+  }
+
+  debugSlowMo(): void {
+    if (!this.#debugSession || this.state.debug.done) return
+    if (this.#slowMoTimer !== null) {
+      this.#stopSlowMoTimer()
+      this.update({
+        debug: { ...this.state.debug, slowMo: false },
+        status: `paused · step ${this.state.debug.stepCount.toLocaleString()}`,
+      })
+      return
+    }
+    this.#slowMoTimer = window.setInterval(() => {
+      if (!this.#debugSession || this.state.debug.done) {
+        this.#stopSlowMoTimer()
+        return
+      }
+      this.#applyDebugSnapshot(this.#debugSession.step_instruction())
+    }, SLOW_MO_INTERVAL_MS)
+    // Take the first step immediately so the toggle feels snappy, then every 250ms!
+    this.#applyDebugSnapshot(this.#debugSession.step_instruction())
+  }
+
+  debugStop(): void {
+    this.#clearDebug()
+    this.update({
+      debug: EMPTY_DEBUG,
+      status: 'debugger stopped',
+    })
+  }
+
   resetSession(): void {
     if (!this.#ready) return
+    this.#clearDebug()
     const lang = this.state.language
     this.#session(lang).reset()
     this.update({
@@ -214,6 +386,7 @@ class ReplApp extends App<AppState> {
       svg: lang === 'logo' ? '' : this.state.svg,
       disasm: '',
       disasmTitle: '',
+      debug: EMPTY_DEBUG,
       status: `${lang} session reset`,
     })
   }

@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 use wasm_bindgen::prelude::*;
 
+pub mod debug;
+
 const REPL_FUEL: u64 = 10_000_000;
 
 /// `TraceSink` that counts total executed instructions and per-`(func, pc)` hits

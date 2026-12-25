@@ -173,8 +173,13 @@
       cursor: pointer;
     }
 
-    .action-btn:hover {
+    .action-btn:hover:not(:disabled) {
       background: var(--bg-hover);
+    }
+
+    .action-btn:disabled {
+      opacity: 0.45;
+      cursor: default;
     }
 
     .action-btn[aria-pressed='true'] {
@@ -183,9 +188,53 @@
       color: var(--accent-fg);
     }
 
+    .action-btn.primary {
+      background: var(--cyan);
+      border-color: var(--cyan);
+      color: #fdf6e3;
+      font-weight: 600;
+    }
+
+    .action-btn.primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+    }
+
     .status {
       color: var(--fg-muted);
       font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+    }
+
+    .debug-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 7px 12px;
+      background: var(--bg-alt);
+      border: 1px solid var(--cyan);
+      border-radius: 7px;
+      font-size: 12px;
+    }
+
+    .debug-bar[hidden] {
+      display: none;
+    }
+
+    .debug-info {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+      color: var(--fg-emph);
+    }
+
+    .debug-badge {
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--hot-bg);
+      color: var(--cyan);
+      font-weight: 600;
     }
 
     .workspace {
@@ -347,7 +396,7 @@
     }
 
     .side-column {
-      width: 440px;
+      width: 480px;
       flex: none;
       display: flex;
       flex-direction: column;
@@ -357,19 +406,32 @@
 
     .side-column[hidden],
     .canvas-pane[hidden],
-    .bytecode-pane[hidden] {
+    .bytecode-pane[hidden],
+    .debug-state-pane[hidden] {
       display: none;
+    }
+
+    .canvas-pane,
+    .bytecode-pane,
+    .debug-state-pane {
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
     }
 
     .canvas-pane,
     .bytecode-pane {
       flex: 1;
       min-height: 0;
-      display: flex;
-      flex-direction: column;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      overflow: hidden;
+    }
+
+    .debug-state-pane {
+      flex: none;
+      max-height: 220px;
+      background: var(--bg-pane);
+      color: var(--fg);
     }
 
     .canvas-pane {
@@ -415,7 +477,7 @@
     .canvas-body svg {
       width: 100%;
       height: 100%;
-      max-height: 420px;
+      max-height: 360px;
     }
 
     .bytecode-body {
@@ -429,6 +491,37 @@
       margin: 0;
     }
 
+    .debug-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      padding: 8px 10px;
+      overflow-y: auto;
+      font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.45;
+    }
+
+    .debug-section-title {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-muted);
+      margin-bottom: 3px;
+    }
+
+    .debug-pre {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--fg-code);
+    }
+
+    .debug-full {
+      grid-column: 1 / -1;
+    }
+
     .bc-line {
       display: block;
     }
@@ -436,6 +529,16 @@
     .bc-hot {
       color: var(--fg-code);
       background: var(--hot-bg);
+    }
+
+    .bc-current {
+      color: var(--accent-fg);
+      background: var(--cyan);
+      font-weight: 600;
+    }
+
+    .bc-current .bc-hits {
+      color: var(--accent-fg);
     }
 
     .bc-func {
@@ -458,7 +561,7 @@
       }
       .side-column {
         width: 100%;
-        height: 360px;
+        height: 420px;
       }
     }
   </style>
@@ -524,6 +627,7 @@
       <label for="example-select">Example:</label>
       <select id="example-select" data-ref="exampleSelect" aria-label="Load example"></select>
       <button type="button" class="action-btn" data-ref="loadBtn">Run example</button>
+      <button type="button" class="action-btn" data-ref="debugExampleBtn">Debug example</button>
       <button type="button" class="action-btn" data-ref="resetBtn">Reset session</button>
       <button
         type="button"
@@ -535,6 +639,32 @@
       </button>
     </div>
     <span class="status" data-slot="status">Loading WebAssembly…</span>
+  </div>
+
+  <div class="debug-bar" data-attr="hidden=hideDebug">
+    <div class="debug-info">
+      <span class="debug-badge" data-slot="debugStatusBadge">PAUSED</span>
+      <span data-slot="debugLocation">f0 @ 0000</span>
+    </div>
+    <div class="controls">
+      <button
+        type="button"
+        class="action-btn primary"
+        data-ref="stepBtn"
+        data-attr="disabled=debugDone"
+      >
+        Step
+      </button>
+      <button
+        type="button"
+        class="action-btn"
+        data-ref="slowMoBtn"
+        data-attr="aria-pressed=slowMoPressed,disabled=debugDone"
+      >
+        Slow-mo
+      </button>
+      <button type="button" class="action-btn" data-ref="stopDebugBtn">Stop</button>
+    </div>
   </div>
 
   <div class="workspace">
@@ -575,6 +705,27 @@
     </section>
 
     <div class="side-column" data-attr="hidden=hideSideColumn">
+      <aside class="debug-state-pane" data-attr="hidden=hideDebug">
+        <div class="pane-header">
+          <span>Debugger State</span>
+          <span class="pane-subtitle" data-slot="debugSourceLineText"></span>
+        </div>
+        <div class="debug-grid">
+          <div>
+            <div class="debug-section-title">Call Stack</div>
+            <pre class="debug-pre" data-slot="debugFrames"></pre>
+          </div>
+          <div>
+            <div class="debug-section-title">Live Registers</div>
+            <pre class="debug-pre" data-slot="debugRegisters"></pre>
+          </div>
+          <div class="debug-full" data-attr="hidden=hideDebugLangState">
+            <div class="debug-section-title">Runtime State</div>
+            <pre class="debug-pre" data-slot="debugLangState"></pre>
+          </div>
+        </div>
+      </aside>
+
       <aside class="canvas-pane" data-ref="canvasPane" data-attr="hidden=hideCanvas">
         <div class="pane-header">Logo Turtle Canvas</div>
         <div class="canvas-body" data-ref="canvasBody"></div>
@@ -593,7 +744,25 @@
 
 <script>
   import { Mumu } from 'mumulib'
-  import type { ExampleOption, TinyReplState } from './types'
+  import type { DebugViewState, ExampleOption, TinyReplState } from './types'
+
+  const EMPTY_DEBUG: DebugViewState = {
+    active: false,
+    done: false,
+    slowMo: false,
+    title: '',
+    source: '',
+    sourceLine: 0,
+    funcId: -1,
+    pc: -1,
+    stepCount: 0,
+    frames: '',
+    registers: '',
+    langState: '',
+    output: '',
+    value: '',
+    error: '',
+  }
 
   export default class TinyRepl extends Mumu<TinyReplState> {
     static template = template
@@ -611,13 +780,14 @@
       disasmTitle: '',
       theme: 'solarized-light',
       themeMenuOpen: false,
+      debug: EMPTY_DEBUG,
     }
 
     #lastLang = ''
     #lastExamples: readonly ExampleOption[] | null = null
     #lastSvg = ''
-    #lastDisasm = ''
-    #lastEntryCount = 0
+    #lastDisasmKey = ''
+    #lastEntries: readonly unknown[] | null = null
     #histories: Record<string, string[]> = {}
     #histIdx = 0
 
@@ -629,8 +799,16 @@
       return !this.state.showBytecode
     }
 
+    get hideDebug(): boolean {
+      return !this.state.debug.active
+    }
+
+    get debugDone(): boolean {
+      return this.state.debug.done
+    }
+
     get hideSideColumn(): boolean {
-      return !this.state.showCanvas && !this.state.showBytecode
+      return !this.state.showCanvas && !this.state.showBytecode && !this.state.debug.active
     }
 
     get bytecodePressed(): string {
@@ -657,6 +835,51 @@
 
     get isDark(): string {
       return String(this.state.theme === 'solarized-dark')
+    }
+
+    get slowMoPressed(): string {
+      return String(this.state.debug.slowMo)
+    }
+
+    get debugStatusBadge(): string {
+      const d = this.state.debug
+      if (d.error) return 'TRAPPED'
+      if (d.done) return 'DONE'
+      return d.slowMo ? 'SLOW-MO' : 'PAUSED'
+    }
+
+    get debugLocation(): string {
+      const d = this.state.debug
+      if (d.done) {
+        const res = d.error ? d.error : d.value ? `=> ${d.value}` : 'completed'
+        return `${d.title} · ${d.stepCount.toLocaleString()} steps · ${res}`
+      }
+      const pcHex = d.pc >= 0 ? d.pc.toString(16).padStart(4, '0') : '----'
+      const linePart = d.sourceLine > 0 ? ` · line ${d.sourceLine}` : ''
+      return `${d.title} · f${d.funcId} @ ${pcHex}${linePart} · step ${d.stepCount.toLocaleString()}`
+    }
+
+    get debugSourceLineText(): string {
+      const d = this.state.debug
+      if (!d.source || d.sourceLine <= 0) return ''
+      const line = d.source.split('\n')[d.sourceLine - 1] ?? ''
+      return `L${d.sourceLine}: ${line.trim()}`
+    }
+
+    get debugFrames(): string {
+      return this.state.debug.frames || '(finished)'
+    }
+
+    get debugRegisters(): string {
+      return this.state.debug.registers || '(none initialized)'
+    }
+
+    get debugLangState(): string {
+      return this.state.debug.langState
+    }
+
+    get hideDebugLangState(): boolean {
+      return !this.state.debug.langState
     }
 
     onMount(): void {
@@ -699,19 +922,25 @@
         ;(this.refs.canvasBody as HTMLElement).innerHTML = this.state.svg
       }
 
-      if (this.state.disasm !== this.#lastDisasm) {
-        this.#lastDisasm = this.state.disasm
-        this.#renderDisasm(this.state.disasm)
+      const d = this.state.debug
+      const disasmKey = `${this.state.disasm}|${d.active ? `${d.funcId}:${d.pc}` : ''}`
+      if (disasmKey !== this.#lastDisasmKey) {
+        this.#lastDisasmKey = disasmKey
+        this.#renderDisasm(
+          this.state.disasm,
+          d.active && !d.done ? d.funcId : -1,
+          d.active && !d.done ? d.pc : -1,
+        )
       }
 
-      if (this.state.entries.length !== this.#lastEntryCount) {
-        this.#lastEntryCount = this.state.entries.length
+      if (this.state.entries !== this.#lastEntries) {
+        this.#lastEntries = this.state.entries
         const transcript = this.refs.transcript as HTMLElement
         transcript.scrollTop = transcript.scrollHeight
       }
     }
 
-    #renderDisasm(text: string): void {
+    #renderDisasm(text: string, curFunc: number, curPc: number): void {
       const pre = this.refs.bytecodeBody as HTMLElement
       pre.replaceChildren()
       if (!text) {
@@ -719,10 +948,34 @@
         return
       }
       const frag = document.createDocumentFragment()
+      let activeFunc = -1
+      let currentEl: HTMLElement | null = null
       for (const line of text.split('\n')) {
+        const trimmed = line.trimStart()
+        if (trimmed.startsWith('func f')) {
+          const match = /^func f(\d+)/.exec(trimmed)
+          activeFunc = match ? Number(match[1]) : -1
+        }
+        let linePc = -1
+        const colon = trimmed.indexOf(':')
+        if (colon > 0 && /^[0-9a-fA-F]+$/.test(trimmed.slice(0, colon))) {
+          linePc = Number.parseInt(trimmed.slice(0, colon), 16)
+        }
+        const isCurrent = curFunc >= 0 && activeFunc === curFunc && linePc === curPc
+
         const span = document.createElement('span')
         const hitIdx = line.lastIndexOf(' ; x')
-        if (hitIdx !== -1 && /^ ; x\d+$/.test(line.slice(hitIdx))) {
+        const hasHits = hitIdx !== -1 && /^ ; x\d+$/.test(line.slice(hitIdx))
+
+        if (isCurrent) {
+          span.className = 'bc-line bc-current'
+          const hits = document.createElement('span')
+          hits.className = 'bc-hits'
+          hits.textContent = hasHits ? `▶${line.slice(hitIdx + 4)}×`.padStart(5, ' ') + ' ' : '   ▶ '
+          const body = hasHits ? line.slice(0, hitIdx).trimEnd() : line
+          span.append(hits, document.createTextNode(body))
+          currentEl = span
+        } else if (hasHits) {
           span.className = 'bc-line bc-hot'
           const count = line.slice(hitIdx + 4)
           const hits = document.createElement('span')
@@ -733,7 +986,7 @@
         } else if (line.startsWith('func ')) {
           span.className = 'bc-line bc-func'
           span.textContent = line
-        } else if (line.trimStart().startsWith('@L')) {
+        } else if (trimmed.startsWith('@L')) {
           span.className = 'bc-line bc-label'
           span.textContent = line
         } else {
@@ -743,6 +996,9 @@
         frag.appendChild(span)
       }
       pre.appendChild(frag)
+      if (currentEl) {
+        currentEl.scrollIntoView({ block: 'nearest' })
+      }
     }
 
     onClick(event: MouseEvent): void {
@@ -775,6 +1031,25 @@
         if (select.value) {
           this.emit('example', { id: select.value })
         }
+        return
+      }
+      if (target === this.refs.debugExampleBtn) {
+        const select = this.refs.exampleSelect as HTMLSelectElement
+        if (select.value) {
+          this.emit('debugexample', { id: select.value })
+        }
+        return
+      }
+      if (target === this.refs.stepBtn) {
+        this.emit('debugstep', {})
+        return
+      }
+      if (target === this.refs.slowMoBtn) {
+        this.emit('debugslowmo', {})
+        return
+      }
+      if (target === this.refs.stopDebugBtn) {
+        this.emit('debugstop', {})
         return
       }
       if (target === this.refs.resetBtn) {

@@ -16,6 +16,24 @@ export interface TranscriptEntry {
   disasm: string
 }
 
+export interface DebugViewState {
+  active: boolean
+  done: boolean
+  slowMo: boolean
+  title: string
+  source: string
+  sourceLine: number
+  funcId: number
+  pc: number
+  stepCount: number
+  frames: string
+  registers: string
+  langState: string
+  output: string
+  value: string
+  error: string
+}
+
 export interface TinyReplState {
   language: string
   prompt: string
@@ -30,4 +48,5 @@ export interface TinyReplState {
   disasmTitle: string
   theme: ThemeId
   themeMenuOpen: boolean
+  debug: DebugViewState
 }
