@@ -332,23 +332,27 @@ class ReplApp extends App<AppState> {
     }
   }
 
-  debugExample(event: CustomEvent<{ id: string }>): void {
-    if (!this.#ready) return
-    const lang = this.state.language
-    const exId = event.detail.id
-    const src = example_source(lang, exId)
-    if (!src) return
+  #startDebugSession(lang: LangId, src: string, title: string): void {
     this.#clearDebug()
     try {
       const session = new DebugSession(lang, src)
       this.#debugSession = session
-      this.#debugTitle = `debug: ${exId}`
+      this.#debugTitle = title
       this.#debugSource = src
       this.#debugEntryKey = String(this.#nextKey++)
       this.#applyDebugSnapshot(session.snapshot())
     } catch (err) {
       this.update({ status: `debug error: ${String(err)}` })
     }
+  }
+
+  debugExample(event: CustomEvent<{ id: string }>): void {
+    if (!this.#ready) return
+    const lang = this.state.language
+    const exId = event.detail.id
+    const src = example_source(lang, exId)
+    if (!src) return
+    this.#startDebugSession(lang, src, `debug: ${exId}`)
   }
 
   toggleBreakpoint(event: CustomEvent<{ funcId: number; pc: number }>): void {
@@ -390,6 +394,27 @@ class ReplApp extends App<AppState> {
     if (!this.#debugSession || this.state.debug.done) return
     this.#stopSlowMoTimer()
     this.#applyDebugSnapshot(this.#debugSession.step_line())
+  }
+
+  debugStepOver(): void {
+    if (!this.#debugSession || this.state.debug.done) return
+    this.#stopSlowMoTimer()
+    this.#applyDebugSnapshot(this.#debugSession.step_over())
+  }
+
+  debugStepOut(): void {
+    if (!this.#debugSession || this.state.debug.done) return
+    this.#stopSlowMoTimer()
+    this.#applyDebugSnapshot(this.#debugSession.step_out())
+  }
+
+  debugInput(event: CustomEvent<{ code: string }>): void {
+    if (!this.#ready) return
+    const lang = this.state.language
+    const code = event.detail.code
+    const assembled = this.#session(lang).assemble_for_debug(code)
+    if (!assembled.trim()) return
+    this.#startDebugSession(lang, assembled, `debug: ${code.split('\n')[0].slice(0, 40)}`)
   }
 
   debugContinue(): void {

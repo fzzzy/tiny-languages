@@ -240,6 +240,50 @@ impl Repl {
         self.state = SessionState::new(self.lang);
     }
 
+    /// Assemble runnable source combining the current REPL session's definitions
+    /// (or BASIC line buffer) with `input` so `DebugSession` can step through it.
+    pub fn assemble_for_debug(&self, input: &str) -> String {
+        let trimmed = input.trim();
+        match &self.state {
+            SessionState::Basic { lines } => {
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("RUN") {
+                    assemble_basic(lines)
+                } else if trimmed.contains('\n') || split_basic_numbered(trimmed).is_some() {
+                    format!("{trimmed}\n")
+                } else {
+                    format!("1 {trimmed}\n")
+                }
+            }
+            SessionState::Forth { defs, .. }
+            | SessionState::Lisp { defs }
+            | SessionState::Scheme { defs } => {
+                if defs.is_empty() {
+                    format!("{trimmed}\n")
+                } else if trimmed.is_empty() {
+                    defs.clone()
+                } else {
+                    format!("{defs}\n{trimmed}\n")
+                }
+            }
+            SessionState::Logo { defs, commands } => {
+                let mut out = String::new();
+                if !defs.is_empty() {
+                    out.push_str(defs);
+                    out.push('\n');
+                }
+                if !commands.is_empty() {
+                    out.push_str(commands);
+                    out.push('\n');
+                }
+                if !trimmed.is_empty() {
+                    out.push_str(trimmed);
+                    out.push('\n');
+                }
+                out
+            }
+        }
+    }
+
     /// Evaluate one line or multi-line snippet in the current REPL session.
     pub fn eval(&mut self, input: &str) -> EvalOutcome {
         self.eval_with_stdin(input, "")

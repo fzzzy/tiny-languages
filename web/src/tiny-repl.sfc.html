@@ -709,6 +709,22 @@
       <button
         type="button"
         class="action-btn"
+        data-ref="stepOverBtn"
+        data-attr="disabled=debugDone"
+      >
+        Step Over
+      </button>
+      <button
+        type="button"
+        class="action-btn"
+        data-ref="stepOutBtn"
+        data-attr="disabled=debugDone"
+      >
+        Step Out
+      </button>
+      <button
+        type="button"
+        class="action-btn"
         data-ref="stepBtn"
         data-attr="disabled=debugDone"
       >
@@ -759,6 +775,7 @@
           aria-label="REPL input"
           placeholder="Enter expression (Shift+Enter newline, ↑/↓ history)"
         ></textarea>
+        <button type="button" class="action-btn" data-ref="debugInputBtn">Debug</button>
         <button type="submit" class="run-btn">Eval</button>
       </form>
     </section>
@@ -1214,6 +1231,18 @@
         this.emit('debugstepline', {})
         return
       }
+      if (target === this.refs.stepOverBtn) {
+        this.emit('debugstepover', {})
+        return
+      }
+      if (target === this.refs.stepOutBtn) {
+        this.emit('debugstepout', {})
+        return
+      }
+      if (target === this.refs.debugInputBtn) {
+        this.#debugCurrentInput()
+        return
+      }
       if (target === this.refs.stepBtn) {
         this.emit('debugstep', {})
         return
@@ -1297,6 +1326,22 @@
       input.value = ''
       this.#autoResize(input)
       this.emit('eval', { code })
+    }
+
+    #debugCurrentInput(): void {
+      const input = this.refs.input as HTMLTextAreaElement
+      const code = input.value.trim()
+      if (!code) return
+      const lang = this.state.language
+      const hist = this.#histories[lang] ?? []
+      this.#histories[lang] = hist
+      if (hist[hist.length - 1] !== code) {
+        hist.push(code)
+      }
+      this.#histIdx = hist.length
+      input.value = ''
+      this.#autoResize(input)
+      this.emit('debuginput', { code })
     }
   }
 </script>
