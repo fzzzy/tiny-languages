@@ -6,11 +6,12 @@
 //! can slice `source.slice(start, end)` directly and style each token with
 //! Solarized Light / Dark CSS custom properties!
 
-use arbeto::{Selectors, highlight};
+use arbeto::{Selectors, SyntaxKind, highlight};
 use std::sync::OnceLock;
 use wasm_bindgen::prelude::*;
 
 const BASIC_SELECTORS: &str = include_str!("../../tiny_basic/src/highlight.arbeto");
+const LISP_SELECTORS: &str = include_str!("../../tiny_lisp/src/highlight.arbeto");
 
 fn basic_selectors() -> &'static Selectors<'static> {
     static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
@@ -19,6 +20,45 @@ fn basic_selectors() -> &'static Selectors<'static> {
         Selectors::highlights(grammar, &[("tiny_basic", BASIC_SELECTORS)])
             .expect("tiny_basic highlight selectors compile cleanly")
     })
+}
+
+fn lisp_selectors() -> &'static Selectors<'static> {
+    static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
+    SEL.get_or_init(|| {
+        let grammar = tiny_lisp::parser::compiled_grammar();
+        Selectors::highlights(grammar, &[("tiny_lisp", LISP_SELECTORS)])
+            .expect("tiny_lisp highlight selectors compile cleanly")
+            .with_fallback(|elem| match elem.kind {
+                SyntaxKind::Trivia { .. } if elem.text.contains(';') => Some("comment"),
+                SyntaxKind::Literal { .. } if elem.text == "'" => Some("operator"),
+                _ => None,
+            })
+    })
+}
+
+fn byte_to_u16_table(source: &str) -> Vec<usize> {
+    let mut table = vec![0usize; source.len() + 1];
+    let mut u16_pos = 0usize;
+    for (byte_idx, ch) in source.char_indices() {
+        table[byte_idx] = u16_pos;
+        u16_pos += ch.len_utf16();
+    }
+    table[source.len()] = u16_pos;
+    table
+}
+
+fn classify_lisp_symbol(sym: &str) -> &'static str {
+    match sym.to_ascii_uppercase().as_str() {
+        "DEFUN" | "DEFINE" | "LAMBDA" | "LABEL" | "COND" | "QUOTE" | "AND" | "OR" | "SETQ"
+        | "LET" | "IF" | "PROGN" | "PROG" | "GO" | "RETURN" => "keyword.control",
+        "T" | "NIL" => "boolean",
+        "CAR" | "CDR" | "CAAR" | "CADR" | "CDAR" | "CDDR" | "CADDR" | "CONS" | "ATOM" | "EQ"
+        | "EQUAL" | "NULL" | "NOT" | "LIST" | "APPEND" | "REVERSE" | "LENGTH" | "ASSOC"
+        | "MEMBER" | "PLUS" | "MINUS" | "TIMES" | "QUOTIENT" | "REMAINDER" | "ADD1" | "SUB1"
+        | "LESSP" | "GREATERP" | "ZEROP" | "NUMBERP" | "PRINT" | "TERPRI" | "APPLY" | "EVAL"
+        | "MAPCAR" => "function.builtin",
+        _ => "variable",
+    }
 }
 
 /// A single non-overlapping highlight span in UTF-16 code-unit coordinates.
@@ -30,29 +70,62 @@ pub struct HighlightSpan {
 }
 
 /// Highlight `source` for `language` into UTF-16 `[start, end, scope]` spans.
-/// Currently implemented for `"basic"` using `tiny_basic/src/highlight.arbeto`.
 pub fn highlight_spans(language: &str, source: &str) -> Vec<HighlightSpan> {
-    if !matches!(
-        language.trim().to_ascii_lowercase().as_str(),
-        "basic" | "tiny_basic"
-    ) {
-        return Vec::new();
+    match language.trim().to_ascii_lowercase().as_str() {
+        "basic" | "tiny_basic" => highlight_basic(source),
+        "lisp" | "tiny_lisp" => highlight_lisp(source),
+        _ => Vec::new(),
     }
-    highlight_basic(source)
+}
+
+fn highlight_lisp(source: &str) -> Vec<HighlightSpan> {
+    let grammar = tiny_lisp::parser::compiled_grammar();
+    let selectors = lisp_selectors();
+    let byte_to_u16 = byte_to_u16_table(source);
+    let mut spans = Vec::new();
+    let _ = highlight::visit(grammar, "program", source, 0, selectors, |elem, scope| {
+        if elem.span.start >= elem.span.end {
+            return;
+        }
+        if scope == "comment" {
+            // A trivia block may bundle leading whitespace with one or more `; ...` comments:
+            // emit clean spans for just each `; ...` comment segment!
+            let base = elem.span.start;
+            let mut off = 0usize;
+            for raw_line in elem.text.split_inclusive('\n') {
+                let line = raw_line.trim_end_matches(['\r', '\n']);
+                if let Some(semi) = line.find(';') {
+                    let s_byte = base + off + semi;
+                    let e_byte = base + off + line.len();
+                    spans.push(HighlightSpan {
+                        start: byte_to_u16[s_byte],
+                        end: byte_to_u16[e_byte],
+                        scope: "comment",
+                    });
+                }
+                off += raw_line.len();
+            }
+            return;
+        }
+        let refined = if scope == "identifier" {
+            classify_lisp_symbol(elem.text)
+        } else {
+            scope
+        };
+        spans.push(HighlightSpan {
+            start: byte_to_u16[elem.span.start],
+            end: byte_to_u16[elem.span.end],
+            scope: refined,
+        });
+    });
+    spans
 }
 
 fn highlight_basic(source: &str) -> Vec<HighlightSpan> {
     let grammar = tiny_basic::parser::compiled_grammar();
     let selectors = basic_selectors();
 
-    // Map byte offsets -> UTF-16 code unit offsets so JS `String.prototype.slice` is exact!
-    let mut byte_to_u16 = vec![0usize; source.len() + 1];
-    let mut u16_pos = 0usize;
-    for (byte_idx, ch) in source.char_indices() {
-        byte_to_u16[byte_idx] = u16_pos;
-        u16_pos += ch.len_utf16();
-    }
-    byte_to_u16[source.len()] = u16_pos;
+    let byte_to_u16 = byte_to_u16_table(source);
 
     let mut spans = Vec::new();
     let mut line_offset = 0usize;
@@ -178,5 +251,29 @@ mod tests {
 
         // Other languages return empty for now
         assert!(highlight_spans("forth", "1 2 +").is_empty());
+    }
+
+    #[test]
+    fn highlights_lisp_1960_comments_special_forms_builtins_and_atoms() {
+        let src = "; McCarthy 1960\n(DEFUN FF (X)\n  (COND ((ATOM X) X)\n        (T (FF (CAR '(A . 42))))))\n";
+        let spans = highlight_spans("lisp", src);
+        let tagged: Vec<(&str, &str)> = spans
+            .iter()
+            .map(|s| (&src[s.start..s.end], s.scope))
+            .collect();
+        assert!(tagged.contains(&("; McCarthy 1960", "comment")));
+        assert!(tagged.contains(&("DEFUN", "keyword.control")));
+        assert!(tagged.contains(&("FF", "variable")));
+        assert!(tagged.contains(&("COND", "keyword.control")));
+        assert!(tagged.contains(&("ATOM", "function.builtin")));
+        assert!(tagged.contains(&("T", "boolean")));
+        assert!(tagged.contains(&("CAR", "function.builtin")));
+        assert!(tagged.contains(&("'", "operator")));
+        assert!(tagged.contains(&(".", "operator")));
+        assert!(tagged.contains(&("42", "number")));
+
+        // Full classic_1960.lisp example highlights cleanly
+        let classic = crate::example_source("lisp", "classic_1960");
+        assert!(highlight_spans("lisp", &classic).len() > 80);
     }
 }

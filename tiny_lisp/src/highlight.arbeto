@@ -1,0 +1,4 @@
+// Syntax highlighting selectors for McCarthy LISP 1.5 (1960 / 1962).
+int-lit @number
+dot-tok @operator
+symbol @identifier
