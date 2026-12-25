@@ -11,6 +11,7 @@ use std::io;
 use wasm_bindgen::prelude::*;
 
 pub mod debug;
+pub mod highlight;
 
 const REPL_FUEL: u64 = 10_000_000;
 

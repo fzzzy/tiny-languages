@@ -1,0 +1,28 @@
+// Syntax highlighting selectors for Tiny BASIC (Allison 1975 / PATB).
+rem-stmt @comment
+line-number @label
+number @number
+string-literal @string
+var @variable
+relop @operator
+
+// Built-in functions
+kw-rnd @function.builtin
+kw-abs @function.builtin
+kw-size @function.builtin
+
+// Statements & control-flow keywords
+kw-print @keyword
+kw-if @keyword.control
+kw-then @keyword.control
+kw-for @keyword.control
+kw-to @keyword.control
+kw-step @keyword.control
+kw-next @keyword.control
+kw-goto @keyword.control
+kw-gosub @keyword.control
+kw-return @keyword.control
+kw-input @keyword
+kw-let @keyword
+kw-end @keyword.control
+kw-stop @keyword.control

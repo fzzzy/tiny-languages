@@ -133,6 +133,7 @@ dependencies = [
 name = "tiny_wasm"
 version = "0.1.0"
 dependencies = [
+ "arbeto",
  "execution_tape",
  "tiny_basic",
  "tiny_forth",

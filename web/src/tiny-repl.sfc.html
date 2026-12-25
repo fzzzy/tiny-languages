@@ -572,6 +572,41 @@
       color: var(--blue);
     }
 
+
+    /* Solarized syntax scopes (powered by arbeto::Selectors) */
+    .hl-comment {
+      color: var(--fg-muted);
+      font-style: italic;
+    }
+    .hl-keyword,
+    .hl-keyword-control {
+      color: var(--green);
+      font-weight: 600;
+    }
+    .hl-number {
+      color: var(--cyan);
+    }
+    .hl-string {
+      color: var(--cyan);
+    }
+    .hl-label {
+      color: var(--orange);
+      font-weight: 600;
+    }
+    .hl-variable {
+      color: var(--blue);
+    }
+    .hl-function-builtin {
+      color: var(--yellow);
+      font-weight: 600;
+    }
+    .hl-operator {
+      color: var(--magenta);
+    }
+    .bc-current [class^='hl-'] {
+      color: inherit;
+    }
+
     .bc-hits {
       color: var(--cyan);
       font-weight: 600;
@@ -828,7 +863,8 @@
 
 <script>
   import { Mumu } from 'mumulib'
-  import type { DebugViewState, ExampleOption, TinyReplState } from './types'
+  import type { DebugViewState, ExampleOption, HighlightSpan, TinyReplState } from './types'
+  import { highlight_source } from './pkg/tiny_wasm.js'
 
   const EMPTY_DEBUG: DebugViewState = {
     active: false,
@@ -839,6 +875,7 @@
     lineBreakpoints: [],
     title: '',
     source: '',
+    sourceSpans: [],
     sourceLine: 0,
     funcId: -1,
     pc: -1,
@@ -1032,6 +1069,7 @@
         this.#lastSourceKey = srcKey
         this.#renderSource(
           d.source,
+          d.sourceSpans,
           d.active && !d.done ? d.sourceLine : 0,
           new Set(d.lineBreakpoints),
         )
@@ -1039,6 +1077,7 @@
 
       if (this.state.entries !== this.#lastEntries) {
         this.#lastEntries = this.state.entries
+        this.#highlightTranscriptCommands()
         const transcript = this.refs.transcript as HTMLElement
         transcript.scrollTop = transcript.scrollHeight
       }
@@ -1134,13 +1173,68 @@
     }
 
 
-    #renderSource(source: string, activeLine: number, lineBps: Set<number>): void {
+    #appendHighlighted(
+      parent: HTMLElement,
+      text: string,
+      baseOffset: number,
+      spans: readonly HighlightSpan[],
+    ): void {
+      const endOffset = baseOffset + text.length
+      let cursor = baseOffset
+      for (const [s, e, scope] of spans) {
+        if (e <= baseOffset) continue
+        if (s >= endOffset) break
+        const clampedStart = Math.max(s, baseOffset)
+        const clampedEnd = Math.min(e, endOffset)
+        if (clampedStart > cursor) {
+          parent.appendChild(
+            document.createTextNode(text.slice(cursor - baseOffset, clampedStart - baseOffset)),
+          )
+        }
+        const tok = document.createElement('span')
+        tok.className = `hl-${scope.replaceAll('.', '-')}`
+        tok.textContent = text.slice(clampedStart - baseOffset, clampedEnd - baseOffset)
+        parent.appendChild(tok)
+        cursor = clampedEnd
+      }
+      if (cursor < endOffset) {
+        parent.appendChild(document.createTextNode(text.slice(cursor - baseOffset)))
+      }
+    }
+
+
+    #highlightTranscriptCommands(): void {
+      const lang = this.state.language
+      if (lang !== 'basic') return
+      const transcript = this.refs.transcript as HTMLElement
+      for (const el of transcript.querySelectorAll<HTMLElement>('.cmd-text')) {
+        const raw = el.textContent ?? ''
+        if (!raw || raw.startsWith('[')) continue
+        let spans: HighlightSpan[] = []
+        try {
+          spans = JSON.parse(highlight_source(lang, raw)) as HighlightSpan[]
+        } catch {
+          continue
+        }
+        if (spans.length === 0) continue
+        el.replaceChildren()
+        this.#appendHighlighted(el, raw, 0, spans)
+      }
+    }
+
+    #renderSource(
+      source: string,
+      spans: readonly HighlightSpan[],
+      activeLine: number,
+      lineBps: Set<number>,
+    ): void {
       const pre = this.refs.sourceBody as HTMLElement
       pre.replaceChildren()
       if (!source) return
       const frag = document.createDocumentFragment()
       let currentEl: HTMLElement | null = null
       const lines = source.split('\n')
+      let offset = 0
       for (let idx = 0; idx < lines.length; idx++) {
         const lineNo = idx + 1
         const text = lines[idx] ?? ''
@@ -1159,11 +1253,13 @@
         lno.className = 'src-lno'
         lno.textContent = String(lineNo)
 
-        span.append(gutter, lno, document.createTextNode(text))
+        span.append(gutter, lno)
+        this.#appendHighlighted(span, text, offset, spans)
         if (isCurrent) {
           currentEl = span
         }
         frag.appendChild(span)
+        offset += text.length + 1
       }
       pre.appendChild(frag)
       if (currentEl) {

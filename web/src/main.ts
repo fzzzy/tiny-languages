@@ -1,7 +1,7 @@
 import { App, mountApp, mumuElement } from 'mumulib'
 import TinyRepl from './tiny-repl.sfc.html'
-import type { DebugViewState, ExampleOption, ThemeId, TranscriptEntry } from './types'
-import init, { DebugSession, DebugSnapshot, Repl, example_source } from './pkg/tiny_wasm.js'
+import type { DebugViewState, ExampleOption, HighlightSpan, ThemeId, TranscriptEntry } from './types'
+import init, { DebugSession, DebugSnapshot, Repl, example_source, highlight_source } from './pkg/tiny_wasm.js'
 import './style.css'
 
 customElements.define('tiny-repl', mumuElement(TinyRepl))
@@ -20,6 +20,7 @@ const EMPTY_DEBUG: DebugViewState = {
   lineBreakpoints: [],
   title: '',
   source: '',
+  sourceSpans: [],
   sourceLine: 0,
   funcId: -1,
   pc: -1,
@@ -134,6 +135,7 @@ class ReplApp extends App<AppState> {
   #debugSession: DebugSession | null = null
   #debugTitle = ''
   #debugSource = ''
+  #debugSourceSpans: HighlightSpan[] = []
   #debugEntryKey: string | null = null
   #breakpoints: Set<string> = new Set()
   #lineBreakpoints: Set<number> = new Set()
@@ -179,6 +181,7 @@ class ReplApp extends App<AppState> {
     }
     this.#debugTitle = ''
     this.#debugSource = ''
+    this.#debugSourceSpans = []
     this.#debugEntryKey = null
     this.#breakpoints.clear()
     this.#lineBreakpoints.clear()
@@ -204,6 +207,7 @@ class ReplApp extends App<AppState> {
       lineBreakpoints: [...this.#lineBreakpoints],
       title: this.#debugTitle,
       source: this.#debugSource,
+      sourceSpans: this.#debugSourceSpans,
       sourceLine: snap.source_line,
       funcId: snap.func_id,
       pc: snap.pc,
@@ -339,6 +343,7 @@ class ReplApp extends App<AppState> {
       this.#debugSession = session
       this.#debugTitle = title
       this.#debugSource = src
+      this.#debugSourceSpans = JSON.parse(highlight_source(lang, src)) as HighlightSpan[]
       this.#debugEntryKey = String(this.#nextKey++)
       this.#applyDebugSnapshot(session.snapshot())
     } catch (err) {

@@ -1,3 +1,5 @@
+export type HighlightSpan = readonly [number, number, string]
+
 export type ThemeId = 'solarized-light' | 'solarized-dark'
 
 export interface ExampleOption {
@@ -25,6 +27,7 @@ export interface DebugViewState {
   lineBreakpoints: readonly number[]
   title: string
   source: string
+  sourceSpans: readonly HighlightSpan[]
   sourceLine: number
   funcId: number
   pc: number

@@ -33,6 +33,9 @@ html[data-theme='solarized-light'] {
   --yellow: #b58900;
   --blue: #268bd2;
   --red: #dc322f;
+  --orange: #cb4b16;
+  --magenta: #d33682;
+  --violet: #6c71c4;
   --hot-bg: rgba(42, 161, 152, 0.14);
   --shadow: 0 6px 20px rgba(0, 43, 54, 0.16);
 }
@@ -57,6 +60,9 @@ html[data-theme='solarized-dark'] {
   --yellow: #b58900;
   --blue: #268bd2;
   --red: #dc322f;
+  --orange: #cb4b16;
+  --magenta: #d33682;
+  --violet: #6c71c4;
   --hot-bg: rgba(42, 161, 152, 0.16);
   --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }

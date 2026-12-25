@@ -8,6 +8,7 @@ description = "WebAssembly bindings exposing interactive REPLs for all five tiny
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+arbeto.workspace = true
 execution_tape.workspace = true
 tiny_basic = { path = "../tiny_basic" }
 tiny_forth = { path = "../tiny_forth" }
