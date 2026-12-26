@@ -414,7 +414,14 @@
       transform: rotate(180deg);
     }
 
+    .repl-pane.is-collapsed .pane-toggle {
+      flex-direction: column;
+      justify-content: flex-start;
+      padding: 0;
+    }
+
     .repl-pane.is-collapsed .pane-subtitle,
+    .repl-pane.is-collapsed .pane-zoom-btn,
     .repl-pane.is-collapsed .transcript,
     .repl-pane.is-collapsed .input-row {
       display: none;
@@ -500,11 +507,11 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      width: 100%;
-      padding: 6px 10px;
+      flex: 1;
+      min-width: 0;
+      padding: 6px 8px 6px 10px;
       border: none;
-      border-bottom: 1px solid var(--border);
-      background: var(--bg-alt);
+      background: transparent;
       color: var(--fg-emph);
       font: inherit;
       font-size: 12px;
@@ -515,6 +522,31 @@
 
     .pane-toggle:hover {
       background: var(--bg-hover);
+    }
+
+    .pane-zoom-btn {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      margin-right: 5px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--fg-muted);
+      font: inherit;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .pane-zoom-btn:hover {
+      background: var(--bg-hover);
+      border-color: var(--border);
+      color: var(--fg-emph);
     }
 
     .pane-title-wrap {
@@ -542,6 +574,39 @@
       transform: rotate(-90deg);
     }
 
+    .zoom-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 20, 26, 0.55);
+      z-index: 40;
+    }
+
+    .zoom-backdrop[hidden] {
+      display: none;
+    }
+
+    .is-zoomed {
+      position: fixed !important;
+      inset: 1em !important;
+      width: auto !important;
+      height: auto !important;
+      max-width: none !important;
+      max-height: none !important;
+      margin: 0 !important;
+      z-index: 50;
+      box-shadow: var(--shadow);
+    }
+
+    .is-zoomed .canvas-body svg {
+      max-height: none;
+    }
+
+    .is-zoomed .pane-zoom-btn {
+      color: var(--fg-emph);
+      font-size: 14px;
+      font-weight: 600;
+    }
+
     .src-lno {
       display: inline-block;
       width: 28px;
@@ -565,7 +630,7 @@
     }
 
     .pane-header {
-      padding: 6px 10px;
+      padding: 0;
       background: var(--bg-alt);
       border-bottom: 1px solid var(--border);
       font-size: 12px;
@@ -574,7 +639,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 4px;
     }
 
     .pane-subtitle {
@@ -907,21 +972,32 @@
     </div>
   </div>
 
+  <div class="zoom-backdrop" data-ref="zoomBackdrop" hidden></div>
+
   <div class="workspace" data-ref="workspace">
     <section class="repl-pane" data-ref="replPane" aria-label="Interactive REPL">
-      <button
-        type="button"
-        class="pane-header pane-toggle"
-        data-toggle-section="repl"
-        aria-expanded="true"
-        title="Collapse or expand REPL"
-      >
-        <span class="pane-title-wrap">
-          <span class="pane-chevron" aria-hidden="true">▾</span>
-          <span>REPL</span>
-        </span>
-        <span class="pane-subtitle" data-slot="prompt"></span>
-      </button>
+      <div class="pane-header">
+        <button
+          type="button"
+          class="pane-toggle"
+          data-toggle-section="repl"
+          aria-expanded="true"
+          title="Collapse or expand REPL"
+        >
+          <span class="pane-title-wrap">
+            <span class="pane-chevron" aria-hidden="true">▾</span>
+            <span>REPL</span>
+          </span>
+          <span class="pane-subtitle" data-slot="prompt"></span>
+        </button>
+        <button
+          type="button"
+          class="pane-zoom-btn"
+          data-zoom-section="repl"
+          aria-label="Zoom REPL"
+          title="Zoom panel"
+        >⤢</button>
+      </div>
       <div class="transcript" data-ref="transcript">
         <div class="banner" data-slot="banner"></div>
         <div class="entries" data-ref="entriesBox"></div>
@@ -944,19 +1020,28 @@
 
     <div class="side-column" data-attr="hidden=hideSideColumn">
       <aside class="debug-state-pane" data-ref="debugStatePane" data-attr="hidden=hideDebug">
-        <button
-          type="button"
-          class="pane-header pane-toggle"
-          data-toggle-section="debugState"
-          aria-expanded="true"
-          title="Collapse or expand Debugger State"
-        >
-          <span class="pane-title-wrap">
-            <span class="pane-chevron" aria-hidden="true">▾</span>
-            <span>Debugger State</span>
-          </span>
-          <span class="pane-subtitle" data-slot="debugSourceLineText"></span>
-        </button>
+        <div class="pane-header">
+          <button
+            type="button"
+            class="pane-toggle"
+            data-toggle-section="debugState"
+            aria-expanded="true"
+            title="Collapse or expand Debugger State"
+          >
+            <span class="pane-title-wrap">
+              <span class="pane-chevron" aria-hidden="true">▾</span>
+              <span>Debugger State</span>
+            </span>
+            <span class="pane-subtitle" data-slot="debugSourceLineText"></span>
+          </button>
+          <button
+            type="button"
+            class="pane-zoom-btn"
+            data-zoom-section="debugState"
+            aria-label="Zoom Debugger State"
+            title="Zoom panel"
+          >⤢</button>
+        </div>
         <div class="debug-grid">
           <div>
             <div class="debug-section-title">Call Stack</div>
@@ -974,52 +1059,79 @@
       </aside>
 
       <aside class="canvas-pane" data-ref="canvasPane" data-attr="hidden=hideCanvas">
-        <button
-          type="button"
-          class="pane-header pane-toggle"
-          data-toggle-section="canvas"
-          aria-expanded="true"
-          title="Collapse or expand Logo Turtle Canvas"
-        >
-          <span class="pane-title-wrap">
-            <span class="pane-chevron" aria-hidden="true">▾</span>
-            <span>Logo Turtle Canvas</span>
-          </span>
-        </button>
+        <div class="pane-header">
+          <button
+            type="button"
+            class="pane-toggle"
+            data-toggle-section="canvas"
+            aria-expanded="true"
+            title="Collapse or expand Logo Turtle Canvas"
+          >
+            <span class="pane-title-wrap">
+              <span class="pane-chevron" aria-hidden="true">▾</span>
+              <span>Logo Turtle Canvas</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="pane-zoom-btn"
+            data-zoom-section="canvas"
+            aria-label="Zoom Logo Turtle Canvas"
+            title="Zoom panel"
+          >⤢</button>
+        </div>
         <div class="canvas-body" data-ref="canvasBody"></div>
       </aside>
 
       <aside class="source-pane" data-ref="sourcePane" data-attr="hidden=hideDebug">
-        <button
-          type="button"
-          class="pane-header pane-toggle"
-          data-toggle-section="source"
-          aria-expanded="true"
-          title="Collapse or expand Source Code"
-        >
-          <span class="pane-title-wrap">
-            <span class="pane-chevron" aria-hidden="true">▾</span>
-            <span>Source Code</span>
-          </span>
-          <span class="pane-subtitle">click any line for breakpoint</span>
-        </button>
+        <div class="pane-header">
+          <button
+            type="button"
+            class="pane-toggle"
+            data-toggle-section="source"
+            aria-expanded="true"
+            title="Collapse or expand Source Code"
+          >
+            <span class="pane-title-wrap">
+              <span class="pane-chevron" aria-hidden="true">▾</span>
+              <span>Source Code</span>
+            </span>
+            <span class="pane-subtitle">click any line for breakpoint</span>
+          </button>
+          <button
+            type="button"
+            class="pane-zoom-btn"
+            data-zoom-section="source"
+            aria-label="Zoom Source Code"
+            title="Zoom panel"
+          >⤢</button>
+        </div>
         <pre class="bytecode-body" data-ref="sourceBody"></pre>
       </aside>
 
       <aside class="bytecode-pane" data-ref="bytecodePane" data-attr="hidden=hideBytecode">
-        <button
-          type="button"
-          class="pane-header pane-toggle"
-          data-toggle-section="bytecode"
-          aria-expanded="true"
-          title="Collapse or expand Bytecode"
-        >
-          <span class="pane-title-wrap">
-            <span class="pane-chevron" aria-hidden="true">▾</span>
-            <span>execution_tape Bytecode</span>
-          </span>
-          <span class="pane-subtitle" data-slot="disasmTitle"></span>
-        </button>
+        <div class="pane-header">
+          <button
+            type="button"
+            class="pane-toggle"
+            data-toggle-section="bytecode"
+            aria-expanded="true"
+            title="Collapse or expand Bytecode"
+          >
+            <span class="pane-title-wrap">
+              <span class="pane-chevron" aria-hidden="true">▾</span>
+              <span>execution_tape Bytecode</span>
+            </span>
+            <span class="pane-subtitle" data-slot="disasmTitle"></span>
+          </button>
+          <button
+            type="button"
+            class="pane-zoom-btn"
+            data-zoom-section="bytecode"
+            aria-label="Zoom Bytecode"
+            title="Zoom panel"
+          >⤢</button>
+        </div>
         <pre class="bytecode-body" data-ref="bytecodeBody"></pre>
       </aside>
     </div>
@@ -1088,6 +1200,7 @@
       source: false,
       bytecode: false,
     }
+    #zoomed: SectionId | null = null
 
     get hideCanvas(): boolean {
       return !this.state.showCanvas
@@ -1181,7 +1294,21 @@
       return !this.state.debug.langState
     }
 
+    #windowBound = false
+
+    #onWindowKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && this.#zoomed !== null) {
+        event.preventDefault()
+        this.#zoomed = null
+        this.#syncCollapsed()
+      }
+    }
+
     onMount(): void {
+      if (!this.#windowBound) {
+        this.#windowBound = true
+        window.addEventListener('keydown', this.#onWindowKeyDown)
+      }
       this.#syncDom()
     }
 
@@ -1264,6 +1391,15 @@
       if (sideHidden && this.#collapsed.repl) {
         this.#collapsed.repl = false
       }
+      // Clear zoom if the zoomed panel is currently hidden
+      if (
+        (this.#zoomed === 'debugState' && this.hideDebug) ||
+        (this.#zoomed === 'source' && this.hideDebug) ||
+        (this.#zoomed === 'canvas' && this.hideCanvas) ||
+        (this.#zoomed === 'bytecode' && this.hideBytecode)
+      ) {
+        this.#zoomed = null
+      }
       const sections: Array<[SectionId, HTMLElement | undefined]> = [
         ['repl', this.refs.replPane as HTMLElement | undefined],
         ['debugState', this.refs.debugStatePane as HTMLElement | undefined],
@@ -1273,12 +1409,25 @@
       ]
       for (const [id, el] of sections) {
         if (!el) continue
-        const collapsed = this.#collapsed[id]
+        const isZoomed = this.#zoomed === id
+        const collapsed = !isZoomed && this.#collapsed[id]
         el.classList.toggle('is-collapsed', collapsed)
-        const btn = el.querySelector<HTMLButtonElement>(`button[data-toggle-section="${id}"]`)
-        if (btn) {
-          btn.setAttribute('aria-expanded', String(!collapsed))
+        el.classList.toggle('is-zoomed', isZoomed)
+        const toggleBtn = el.querySelector<HTMLButtonElement>(`button[data-toggle-section="${id}"]`)
+        if (toggleBtn) {
+          toggleBtn.setAttribute('aria-expanded', String(!collapsed))
         }
+        const zoomBtn = el.querySelector<HTMLButtonElement>(`button[data-zoom-section="${id}"]`)
+        if (zoomBtn) {
+          zoomBtn.textContent = isZoomed ? '✕' : '⤢'
+          zoomBtn.title = isZoomed ? 'Close zoom (Esc)' : 'Zoom panel'
+          zoomBtn.setAttribute('aria-label', isZoomed ? 'Close zoomed panel' : 'Zoom panel')
+          zoomBtn.setAttribute('aria-pressed', String(isZoomed))
+        }
+      }
+      const backdrop = this.refs.zoomBackdrop as HTMLElement | undefined
+      if (backdrop) {
+        backdrop.hidden = this.#zoomed === null
       }
       const workspace = this.refs.workspace as HTMLElement | undefined
       if (workspace) {
@@ -1516,9 +1665,31 @@
     onClick(event: MouseEvent): void {
       const target = event.target as HTMLElement | null
       if (!target) return
+      if (target === this.refs.zoomBackdrop && this.#zoomed !== null) {
+        this.#zoomed = null
+        this.#syncCollapsed()
+        return
+      }
+      const zoomBtn = target.closest('button[data-zoom-section]') as HTMLButtonElement | null
+      const zoomSection = zoomBtn?.dataset.zoomSection as SectionId | undefined
+      if (zoomSection && zoomSection in this.#collapsed) {
+        if (this.#zoomed === zoomSection) {
+          this.#zoomed = null
+        } else {
+          this.#collapsed[zoomSection] = false
+          this.#zoomed = zoomSection
+        }
+        this.#syncCollapsed()
+        return
+      }
       const toggleBtn = target.closest('button[data-toggle-section]') as HTMLButtonElement | null
       const section = toggleBtn?.dataset.toggleSection as SectionId | undefined
       if (section && section in this.#collapsed) {
+        if (this.#zoomed === section) {
+          this.#zoomed = null
+          this.#syncCollapsed()
+          return
+        }
         if (section === 'repl' && this.hideSideColumn) {
           return
         }
@@ -1622,6 +1793,12 @@
     }
 
     onKeyDown(event: KeyboardEvent): void {
+      if (event.key === 'Escape' && this.#zoomed !== null) {
+        event.preventDefault()
+        this.#zoomed = null
+        this.#syncCollapsed()
+        return
+      }
       if (event.key === 'Escape' && this.state.themeMenuOpen) {
         this.emit('togglethememenu', {})
         return
