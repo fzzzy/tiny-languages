@@ -395,6 +395,31 @@
       filter: brightness(1.08);
     }
 
+    .repl-pane.is-collapsed {
+      flex: 0 0 auto;
+      min-width: 40px;
+    }
+
+    .repl-pane.is-collapsed .pane-header {
+      border-bottom: none;
+      height: 100%;
+      flex-direction: column;
+      justify-content: flex-start;
+      padding: 10px 6px;
+      gap: 10px;
+    }
+
+    .repl-pane.is-collapsed .pane-title-wrap {
+      writing-mode: vertical-rl;
+      transform: rotate(180deg);
+    }
+
+    .repl-pane.is-collapsed .pane-subtitle,
+    .repl-pane.is-collapsed .transcript,
+    .repl-pane.is-collapsed .input-row {
+      display: none;
+    }
+
     .side-column {
       width: 480px;
       flex: none;
@@ -402,6 +427,12 @@
       flex-direction: column;
       gap: 12px;
       min-height: 0;
+    }
+
+    .workspace.repl-collapsed .side-column {
+      flex: 1 1 auto;
+      width: auto;
+      min-width: 0;
     }
 
     .side-column[hidden],
@@ -426,21 +457,89 @@
     .canvas-pane,
     .source-pane,
     .bytecode-pane {
-      flex: 1;
+      flex: 1 1 0;
       min-height: 0;
     }
 
     .source-pane {
       background: var(--bg-pane);
       color: var(--fg);
-      max-height: 36%;
+      flex: 1.4 1 0;
     }
 
     .debug-state-pane {
-      flex: none;
+      flex: 0 1 auto;
       max-height: 170px;
       background: var(--bg-pane);
       color: var(--fg);
+    }
+
+    .canvas-pane.is-collapsed,
+    .source-pane.is-collapsed,
+    .bytecode-pane.is-collapsed,
+    .debug-state-pane.is-collapsed {
+      flex: 0 0 auto;
+      max-height: none;
+    }
+
+    .canvas-pane.is-collapsed .pane-header,
+    .source-pane.is-collapsed .pane-header,
+    .bytecode-pane.is-collapsed .pane-header,
+    .debug-state-pane.is-collapsed .pane-header {
+      border-bottom: none;
+    }
+
+    .is-collapsed > .debug-grid,
+    .is-collapsed > .canvas-body,
+    .is-collapsed > .bytecode-body {
+      display: none;
+    }
+
+    .pane-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      padding: 6px 10px;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-alt);
+      color: var(--fg-emph);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .pane-toggle:hover {
+      background: var(--bg-hover);
+    }
+
+    .pane-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .pane-chevron {
+      display: inline-block;
+      width: 12px;
+      text-align: center;
+      color: var(--fg-muted);
+      font-size: 10px;
+      flex: none;
+      transition: transform 120ms ease;
+    }
+
+    .is-collapsed .pane-chevron {
+      transform: rotate(-90deg);
+    }
+
+    .repl-pane.is-collapsed .pane-chevron {
+      transform: rotate(-90deg);
     }
 
     .src-lno {
@@ -657,6 +756,21 @@
         width: 100%;
         height: 420px;
       }
+      .workspace.repl-collapsed .side-column {
+        height: auto;
+      }
+      .repl-pane.is-collapsed {
+        min-width: 0;
+      }
+      .repl-pane.is-collapsed .pane-header {
+        height: auto;
+        flex-direction: row;
+        padding: 6px 10px;
+      }
+      .repl-pane.is-collapsed .pane-title-wrap {
+        writing-mode: horizontal-tb;
+        transform: none;
+      }
     }
   </style>
 
@@ -793,8 +907,21 @@
     </div>
   </div>
 
-  <div class="workspace">
-    <section class="repl-pane" aria-label="Interactive REPL">
+  <div class="workspace" data-ref="workspace">
+    <section class="repl-pane" data-ref="replPane" aria-label="Interactive REPL">
+      <button
+        type="button"
+        class="pane-header pane-toggle"
+        data-toggle-section="repl"
+        aria-expanded="true"
+        title="Collapse or expand REPL"
+      >
+        <span class="pane-title-wrap">
+          <span class="pane-chevron" aria-hidden="true">▾</span>
+          <span>REPL</span>
+        </span>
+        <span class="pane-subtitle" data-slot="prompt"></span>
+      </button>
       <div class="transcript" data-ref="transcript">
         <div class="banner" data-slot="banner"></div>
         <div class="entries" data-ref="entriesBox"></div>
@@ -816,11 +943,20 @@
     </section>
 
     <div class="side-column" data-attr="hidden=hideSideColumn">
-      <aside class="debug-state-pane" data-attr="hidden=hideDebug">
-        <div class="pane-header">
-          <span>Debugger State</span>
+      <aside class="debug-state-pane" data-ref="debugStatePane" data-attr="hidden=hideDebug">
+        <button
+          type="button"
+          class="pane-header pane-toggle"
+          data-toggle-section="debugState"
+          aria-expanded="true"
+          title="Collapse or expand Debugger State"
+        >
+          <span class="pane-title-wrap">
+            <span class="pane-chevron" aria-hidden="true">▾</span>
+            <span>Debugger State</span>
+          </span>
           <span class="pane-subtitle" data-slot="debugSourceLineText"></span>
-        </div>
+        </button>
         <div class="debug-grid">
           <div>
             <div class="debug-section-title">Call Stack</div>
@@ -838,23 +974,52 @@
       </aside>
 
       <aside class="canvas-pane" data-ref="canvasPane" data-attr="hidden=hideCanvas">
-        <div class="pane-header">Logo Turtle Canvas</div>
+        <button
+          type="button"
+          class="pane-header pane-toggle"
+          data-toggle-section="canvas"
+          aria-expanded="true"
+          title="Collapse or expand Logo Turtle Canvas"
+        >
+          <span class="pane-title-wrap">
+            <span class="pane-chevron" aria-hidden="true">▾</span>
+            <span>Logo Turtle Canvas</span>
+          </span>
+        </button>
         <div class="canvas-body" data-ref="canvasBody"></div>
       </aside>
 
       <aside class="source-pane" data-ref="sourcePane" data-attr="hidden=hideDebug">
-        <div class="pane-header">
-          <span>Source Code</span>
+        <button
+          type="button"
+          class="pane-header pane-toggle"
+          data-toggle-section="source"
+          aria-expanded="true"
+          title="Collapse or expand Source Code"
+        >
+          <span class="pane-title-wrap">
+            <span class="pane-chevron" aria-hidden="true">▾</span>
+            <span>Source Code</span>
+          </span>
           <span class="pane-subtitle">click any line for breakpoint</span>
-        </div>
+        </button>
         <pre class="bytecode-body" data-ref="sourceBody"></pre>
       </aside>
 
       <aside class="bytecode-pane" data-ref="bytecodePane" data-attr="hidden=hideBytecode">
-        <div class="pane-header">
-          <span>execution_tape Bytecode</span>
+        <button
+          type="button"
+          class="pane-header pane-toggle"
+          data-toggle-section="bytecode"
+          aria-expanded="true"
+          title="Collapse or expand Bytecode"
+        >
+          <span class="pane-title-wrap">
+            <span class="pane-chevron" aria-hidden="true">▾</span>
+            <span>execution_tape Bytecode</span>
+          </span>
           <span class="pane-subtitle" data-slot="disasmTitle"></span>
-        </div>
+        </button>
         <pre class="bytecode-body" data-ref="bytecodeBody"></pre>
       </aside>
     </div>
@@ -864,6 +1029,8 @@
 <script>
   import { Mumu } from 'mumulib'
   import type { DebugViewState, ExampleOption, HighlightSpan, TinyReplState } from './types'
+
+  type SectionId = 'repl' | 'debugState' | 'canvas' | 'source' | 'bytecode'
 
   const EMPTY_DEBUG: DebugViewState = {
     active: false,
@@ -914,6 +1081,13 @@
     #lastEntries: readonly unknown[] | null = null
     #histories: Record<string, string[]> = {}
     #histIdx = 0
+    #collapsed: Record<SectionId, boolean> = {
+      repl: false,
+      debugState: false,
+      canvas: false,
+      source: false,
+      bytecode: false,
+    }
 
     get hideCanvas(): boolean {
       return !this.state.showCanvas
@@ -1079,6 +1253,36 @@
         this.#renderEntries()
         const transcript = this.refs.transcript as HTMLElement
         transcript.scrollTop = transcript.scrollHeight
+      }
+
+      this.#syncCollapsed()
+    }
+
+    #syncCollapsed(): void {
+      const sideHidden = this.hideSideColumn
+      // Don't leave the REPL collapsed if there's no side column visible
+      if (sideHidden && this.#collapsed.repl) {
+        this.#collapsed.repl = false
+      }
+      const sections: Array<[SectionId, HTMLElement | undefined]> = [
+        ['repl', this.refs.replPane as HTMLElement | undefined],
+        ['debugState', this.refs.debugStatePane as HTMLElement | undefined],
+        ['canvas', this.refs.canvasPane as HTMLElement | undefined],
+        ['source', this.refs.sourcePane as HTMLElement | undefined],
+        ['bytecode', this.refs.bytecodePane as HTMLElement | undefined],
+      ]
+      for (const [id, el] of sections) {
+        if (!el) continue
+        const collapsed = this.#collapsed[id]
+        el.classList.toggle('is-collapsed', collapsed)
+        const btn = el.querySelector<HTMLButtonElement>(`button[data-toggle-section="${id}"]`)
+        if (btn) {
+          btn.setAttribute('aria-expanded', String(!collapsed))
+        }
+      }
+      const workspace = this.refs.workspace as HTMLElement | undefined
+      if (workspace) {
+        workspace.classList.toggle('repl-collapsed', this.#collapsed.repl && !sideHidden)
       }
     }
 
@@ -1312,6 +1516,16 @@
     onClick(event: MouseEvent): void {
       const target = event.target as HTMLElement | null
       if (!target) return
+      const toggleBtn = target.closest('button[data-toggle-section]') as HTMLButtonElement | null
+      const section = toggleBtn?.dataset.toggleSection as SectionId | undefined
+      if (section && section in this.#collapsed) {
+        if (section === 'repl' && this.hideSideColumn) {
+          return
+        }
+        this.#collapsed[section] = !this.#collapsed[section]
+        this.#syncCollapsed()
+        return
+      }
       const themePick = target.closest('button[data-theme-pick]') as HTMLButtonElement | null
       if (themePick?.dataset.themePick) {
         this.emit('settheme', { theme: themePick.dataset.themePick })
