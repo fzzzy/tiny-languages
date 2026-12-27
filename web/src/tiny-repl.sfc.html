@@ -674,6 +674,7 @@
     .screen-canvas {
       display: block;
       flex: none;
+      box-sizing: content-box;
       image-rendering: pixelated;
       image-rendering: crisp-edges;
       background: #fff;
@@ -1493,9 +1494,13 @@
     #emitScreenMouse = (event: PointerEvent, down: boolean): void => {
       const canvas = this.refs.screenCanvas as HTMLCanvasElement
       const rect = canvas.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0 || canvas.width <= 0 || canvas.height <= 0) return
-      const x = Math.max(0, Math.min(canvas.width - 1, Math.round(((event.clientX - rect.left) / rect.width) * canvas.width)))
-      const y = Math.max(0, Math.min(canvas.height - 1, Math.round(((event.clientY - rect.top) / rect.height) * canvas.height)))
+      const innerW = canvas.clientWidth
+      const innerH = canvas.clientHeight
+      if (innerW <= 0 || innerH <= 0 || canvas.width <= 0 || canvas.height <= 0) return
+      const borderX = (rect.width - innerW) / 2
+      const borderY = (rect.height - innerH) / 2
+      const x = Math.max(0, Math.min(canvas.width - 1, Math.floor(((event.clientX - rect.left - borderX) / innerW) * canvas.width)))
+      const y = Math.max(0, Math.min(canvas.height - 1, Math.floor(((event.clientY - rect.top - borderY) / innerH) * canvas.height)))
       this.emit('screenmouse', { x, y, down })
     }
 
