@@ -78,6 +78,9 @@ pub struct DebugSnapshot {
     frames: String,
     registers: String,
     lang_state: String,
+    fb_width: u32,
+    fb_height: u32,
+    fb_rgba: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -151,6 +154,21 @@ impl DebugSnapshot {
     pub fn lang_state(&self) -> String {
         self.lang_state.clone()
     }
+
+    #[wasm_bindgen(getter)]
+    pub fn fb_width(&self) -> u32 {
+        self.fb_width
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fb_height(&self) -> u32 {
+        self.fb_height
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fb_rgba(&self) -> Vec<u8> {
+        self.fb_rgba.clone()
+    }
 }
 
 /// Interactive single-step debugger wrapping a live paused `execution_tape::Vm`.
@@ -219,6 +237,16 @@ impl DebugSession {
             true
         } else {
             false
+        }
+    }
+
+    /// Update live mouse coordinates & button state for a C tape debug session.
+    pub fn set_mouse(&mut self, x: i32, y: i32, down: bool) {
+        if let DebugVm::C(vm) = &mut self.vm {
+            let st = vm.host_mut().state_mut();
+            st.mouse_x = x;
+            st.mouse_y = y;
+            st.mouse_down = down;
         }
     }
 
@@ -407,7 +435,9 @@ impl DebugSession {
             max_saved_computations: 4,
             ..Limits::default()
         };
-        let state = tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg);
+        let global_addrs = tiny_c::runtime::extract_global_addrs(&program_out);
+        let state = tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg)
+            .with_global_addrs(global_addrs);
         let host = crate::host_bundle::make_dynamic_host(state, js_init, js_dispatch)?;
         let mut vm = Vm::new(host, limits);
         let unit = vm
@@ -712,6 +742,17 @@ impl DebugSession {
         };
 
         let (output, svg, lang_state) = inspect_host_state(&self.vm);
+        let (fb_width, fb_height, fb_rgba) = match &self.vm {
+            DebugVm::C(vm) => {
+                let st = vm.host().state();
+                let (w, h) = st
+                    .framebuffer
+                    .map(|f| (f.width, f.height))
+                    .unwrap_or((0, 0));
+                (w, h, st.blit_framebuffer_rgba().unwrap_or_default())
+            }
+            _ => (0, 0, Vec::new()),
+        };
         let disasm = annotate_disasm(&self.raw_disasm, &self.trace.hits);
 
         DebugSnapshot {
@@ -729,6 +770,9 @@ impl DebugSession {
             frames,
             registers,
             lang_state,
+            fb_width,
+            fb_height,
+            fb_rgba,
         }
     }
 }

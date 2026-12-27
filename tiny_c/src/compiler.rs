@@ -607,6 +607,22 @@ pub fn compile_program(
     data_blob.extend_from_slice(&static_data.bytes);
     let _ = builder.const_bytes(&data_blob);
 
+    // Embed deterministic global symbol table (`name -> addr`) so pluggable host
+    // bundles can look up globals like `LM_ScrnBase` without hardcoding addresses.
+    let mut sym_blob = Vec::new();
+    sym_blob.extend_from_slice(b"TINYCSYM");
+    let mut sorted_globals: Vec<(&String, i64)> =
+        globals.iter().map(|(k, v)| (k, v.addr)).collect();
+    sorted_globals.sort_by(|a, b| a.0.cmp(b.0));
+    sym_blob.extend_from_slice(&(sorted_globals.len() as u32).to_le_bytes());
+    for (gname, addr) in sorted_globals {
+        let nb = gname.as_bytes();
+        sym_blob.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        sym_blob.extend_from_slice(nb);
+        sym_blob.extend_from_slice(&addr.to_le_bytes());
+    }
+    let _ = builder.const_bytes(&sym_blob);
+
     let main_fid = funcs["main"].fid;
     let verified = builder.build_verified().map_err(|e| CompileError {
         message: format!("execution_tape verification failed: {e}"),

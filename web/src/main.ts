@@ -1,7 +1,7 @@
 import { App, mountApp, mumuElement } from 'mumulib'
 import TinyRepl from './tiny-repl.sfc.html'
-import type { DebugViewState, ExampleOption, HighlightSpan, ThemeId, TranscriptEntry } from './types'
-import init, { DebugSession, DebugSnapshot, Repl, TapeHostContext, example_source, highlight_source, inspect_tape_summary, run_tape_with_host } from './pkg/tiny_wasm.js'
+import type { DebugViewState, ExampleOption, FramebufferViewState, HighlightSpan, ThemeId, TranscriptEntry } from './types'
+import init, { DebugSession, DebugSnapshot, Repl, TapeHostContext, TapeSession, example_source, highlight_source, inspect_tape_summary, run_tape_with_host } from './pkg/tiny_wasm.js'
 import './style.css'
 
 customElements.define('tiny-repl', mumuElement(TinyRepl))
@@ -10,6 +10,15 @@ type LangId = 'basic' | 'forth' | 'lisp' | 'scheme' | 'logo' | 'c'
 
 const THEME_STORAGE_KEY = 'tiny-languages-theme'
 const SLOW_MO_INTERVAL_MS = 1000 / 16
+
+const EMPTY_SCREEN: FramebufferViewState = {
+  width: 0,
+  height: 0,
+  title: '',
+  running: false,
+  frameSeq: 0,
+  rgba: null,
+}
 
 const EMPTY_DEBUG: DebugViewState = {
   active: false,
@@ -102,9 +111,18 @@ const BANNERS: Record<LangId, string> = {
 }
 
 
+interface HostDisplaySpec {
+  width: number
+  height: number
+  stride?: number
+  format?: 'mono1' | 'rgba32'
+  title?: string
+}
+
 interface HostBundle {
   name?: string
   description?: string
+  display?: HostDisplaySpec
   init?: (ctx: TapeHostContext) => void
   functions?: Record<string, (ctx: TapeHostContext, ...args: number[]) => number | void>
   fallback?: (ctx: TapeHostContext, symbol: string, args: number[]) => number | undefined
@@ -113,6 +131,7 @@ interface HostBundle {
 interface ActiveHost {
   name: string
   fnCount: number
+  display?: HostDisplaySpec
   init?: (ctx: TapeHostContext) => void
   dispatch: (ctx: TapeHostContext, symbol: string, args: number[]) => number | undefined
 }
@@ -123,6 +142,7 @@ interface AppState {
   status: string
   transcripts: Record<LangId, TranscriptEntry[]>
   svg: string
+  screen: FramebufferViewState
   showBytecode: boolean
   disasm: string
   disasmTitle: string
@@ -148,6 +168,7 @@ class ReplApp extends App<AppState> {
       c: [],
     },
     svg: '',
+    screen: EMPTY_SCREEN,
     showBytecode: false,
     disasm: '',
     disasmTitle: '',
@@ -170,6 +191,11 @@ class ReplApp extends App<AppState> {
   #breakpoints: Set<string> = new Set()
   #loadedTapeStore: Map<string, { name: string; bytes: Uint8Array }> = new Map()
   #activeHost: ActiveHost | null = null
+  #liveTape: TapeSession | null = null
+  #liveTapeName = ''
+  #liveTapeEntryKey: string | null = null
+  #liveRaf: number | null = null
+  #frameSeq = 0
   #lineBreakpoints: Set<number> = new Set()
   #slowMoTimer: number | null = null
 
@@ -186,7 +212,7 @@ class ReplApp extends App<AppState> {
   }
 
   get showCanvas(): boolean {
-    return this.state.language === 'logo'
+    return this.state.language === 'logo' || (this.state.screen.width > 0 && this.state.screen.rgba !== null)
   }
 
   #highlight(lang: LangId, text: string): HighlightSpan[] {
@@ -236,6 +262,9 @@ class ReplApp extends App<AppState> {
     const outText = snap.output
     const valText = snap.value
     const errText = snap.error
+    const fbW = snap.fb_width
+    const fbH = snap.fb_height
+    const fbBytes = fbW > 0 && fbH > 0 ? snap.fb_rgba : null
     if (snap.done) {
       this.#stopSlowMoTimer()
     }
@@ -290,12 +319,24 @@ class ReplApp extends App<AppState> {
       nextTranscripts = { ...this.state.transcripts, [lang]: nextList }
     }
 
+    const nextScreen: FramebufferViewState =
+      fbBytes && fbW > 0 && fbH > 0
+        ? {
+            width: fbW,
+            height: fbH,
+            title: this.#activeHost?.display?.title || `Screen (${fbW}×${fbH})`,
+            running: false,
+            frameSeq: ++this.#frameSeq,
+            rgba: new Uint8ClampedArray(fbBytes),
+          }
+        : this.state.screen
     this.update({
       transcripts: nextTranscripts,
       showBytecode: true,
       disasm,
       disasmTitle: this.#debugTitle,
       svg: svg || this.state.svg,
+      screen: nextScreen,
       debug,
       status: debug.done
         ? `debug finished (${stepCount.toLocaleString()} steps)`
@@ -484,7 +525,7 @@ class ReplApp extends App<AppState> {
         }
         return undefined
       }
-      this.#activeHost = { name, fnCount: fnNames.length, init: initFn, dispatch }
+      this.#activeHost = { name, fnCount: fnNames.length, display: bundle.display, init: initFn, dispatch }
       this.update({
         hostName: name,
         status: `Loaded host "${name}" (${fnNames.length} functions${fallback ? ' + fallback' : ''})`,
@@ -515,16 +556,149 @@ class ReplApp extends App<AppState> {
     }
   }
 
+  #clearLiveTape(): void {
+    if (this.#liveRaf !== null) {
+      cancelAnimationFrame(this.#liveRaf)
+      this.#liveRaf = null
+    }
+    if (this.#liveTape) {
+      this.#liveTape.free()
+      this.#liveTape = null
+    }
+    this.#liveTapeEntryKey = null
+  }
+
+  stopLiveTape(): void {
+    this.#clearLiveTape()
+    this.update({
+      screen: { ...this.state.screen, running: false },
+      status: 'live tape stopped',
+    })
+  }
+
+  screenMouse(event: CustomEvent<{ x: number; y: number; down: boolean }>): void {
+    const { x, y, down } = event.detail
+    if (this.#liveTape) {
+      this.#liveTape.set_mouse(x, y, down)
+    }
+    if (this.#debugSession) {
+      this.#debugSession.set_mouse(x, y, down)
+    }
+  }
+
+  #tickLiveTape = (): void => {
+    this.#liveRaf = null
+    const session = this.#liveTape
+    if (!session) return
+
+    // Run up to 150,000 instructions per animation frame (or stop early when host yields!)
+    const stillRunning = session.step_frame(150_000)
+    const fbW = session.fb_width
+    const fbH = session.fb_height
+    const fbBytes = fbW > 0 && fbH > 0 ? session.blit_rgba() : null
+    const instrs = Number(session.instrs)
+    const outText = session.output.replace(/\n$/, '')
+    const valText = session.value
+    const errText = session.error
+    const lang = this.state.language
+    const host = this.#activeHost
+
+    const nextScreen: FramebufferViewState =
+      fbBytes && fbW > 0 && fbH > 0
+        ? {
+            width: fbW,
+            height: fbH,
+            title: host?.display?.title || `Screen (${fbW}×${fbH})`,
+            running: stillRunning,
+            frameSeq: ++this.#frameSeq,
+            rgba: new Uint8ClampedArray(fbBytes),
+          }
+        : { ...this.state.screen, running: stillRunning }
+
+    let nextTranscripts = this.state.transcripts
+    if (this.#liveTapeEntryKey) {
+      const key = this.#liveTapeEntryKey
+      const updated: TranscriptEntry = {
+        key,
+        prompt: 'tape> ',
+        display: host
+          ? `[live tape: ${this.#liveTapeName} · host: ${host.name}]`
+          : `[live tape: ${this.#liveTapeName}]`,
+        output: outText,
+        value: valText ? `=> ${valText}` : '',
+        error: errText ? `error: ${errText}` : '',
+        meta: `${instrs.toLocaleString()} VM instrs${stillRunning ? ' (running)' : ''}`,
+        disasm: '',
+        displaySpans: [],
+        outputSpans: [],
+      }
+      const existing = this.state.transcripts[lang]
+      const idx = existing.findIndex((e) => e.key === key)
+      const nextList =
+        idx >= 0
+          ? [...existing.slice(0, idx), updated, ...existing.slice(idx + 1)]
+          : [...existing, updated]
+      nextTranscripts = { ...this.state.transcripts, [lang]: nextList }
+    }
+
+    const nextStatus = errText
+      ? `trapped after ${instrs.toLocaleString()} instrs`
+      : stillRunning
+        ? `running ${this.#liveTapeName} · ${instrs.toLocaleString()} instrs`
+        : `${this.#liveTapeName} finished (${instrs.toLocaleString()} instrs)`
+
+    if (!stillRunning) {
+      const disasm = session.disasm
+      this.#clearLiveTape()
+      this.update({
+        transcripts: nextTranscripts,
+        screen: nextScreen,
+        disasm: disasm || this.state.disasm,
+        disasmTitle: `[tape: ${this.#liveTapeName}]`,
+        status: nextStatus,
+      })
+      return
+    }
+
+    this.update({
+      transcripts: nextTranscripts,
+      screen: nextScreen,
+      status: nextStatus,
+    })
+    this.#liveRaf = requestAnimationFrame(this.#tickLiveTape)
+  }
+
   #runTapeBytes(name: string, bytes: Uint8Array): void {
     this.#clearDebug()
+    this.#clearLiveTape()
     const lang = this.state.language
-    const t0 = performance.now()
     const host = this.#activeHost
+
+    // If the active host bundle declares a display framebuffer, launch an interactive
+    // requestAnimationFrame TapeSession so the canvas paints & accepts live mouse input!
+    if (host?.display) {
+      try {
+        const session = new TapeSession(bytes, host.init, host.dispatch)
+        this.#liveTape = session
+        this.#liveTapeName = name
+        this.#liveTapeEntryKey = String(this.#nextKey++)
+        this.#tickLiveTape()
+      } catch (err) {
+        this.update({ status: `live tape error: ${String(err)}` })
+      }
+      return
+    }
+
+    // Otherwise run synchronously to completion/trap (and still blit any framebuffer declared in init!).
+    const t0 = performance.now()
     const outcome = run_tape_with_host(bytes, host?.init, host?.dispatch)
     const elapsedMs = performance.now() - t0
     const instrs = Number(outcome.instrs)
     const disasm = outcome.disasm
     const cleanOutput = outcome.output.replace(/\n$/, '')
+    const fbW = outcome.fb_width
+    const fbH = outcome.fb_height
+    const fbBytes = fbW > 0 && fbH > 0 ? outcome.fb_rgba : null
     const entry: TranscriptEntry = {
       key: String(this.#nextKey++),
       prompt: 'tape> ',
@@ -545,9 +719,21 @@ class ReplApp extends App<AppState> {
       ? `trapped after ${instrs.toLocaleString()} instrs (${elapsedMs.toFixed(1)} ms)`
       : `${instrs.toLocaleString()} instrs (${elapsedMs.toFixed(1)} ms)`
     outcome.free()
+    const nextScreen: FramebufferViewState =
+      fbBytes && fbW > 0 && fbH > 0
+        ? {
+            width: fbW,
+            height: fbH,
+            title: `Screen (${fbW}×${fbH})`,
+            running: false,
+            frameSeq: ++this.#frameSeq,
+            rgba: new Uint8ClampedArray(fbBytes),
+          }
+        : this.state.screen
     this.update({
       transcripts: { ...this.state.transcripts, [lang]: nextList },
       showBytecode: true,
+      screen: nextScreen,
       disasm: disasm || this.state.disasm,
       disasmTitle: `[tape: ${name}]`,
       status: nextStatus,
@@ -556,6 +742,7 @@ class ReplApp extends App<AppState> {
 
   #debugTapeBytes(name: string, bytes: Uint8Array): void {
     this.#clearDebug()
+    this.#clearLiveTape()
     try {
       const host = this.#activeHost
       const session = DebugSession.from_tape_with_host(bytes, host?.init, host?.dispatch)
@@ -698,6 +885,7 @@ class ReplApp extends App<AppState> {
     this.update({
       transcripts: { ...this.state.transcripts, [lang]: [] },
       svg: lang === 'logo' ? '' : this.state.svg,
+      screen: EMPTY_SCREEN,
       disasm: '',
       disasmTitle: '',
       debug: EMPTY_DEBUG,

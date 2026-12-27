@@ -428,7 +428,8 @@
     }
 
     .side-column {
-      width: 480px;
+      width: var(--side-col-width, 480px);
+      max-width: 100%;
       flex: none;
       display: flex;
       flex-direction: column;
@@ -658,6 +659,34 @@
       justify-content: center;
       padding: 8px;
       background: #ffffff;
+      min-height: 0;
+      overflow: auto;
+    }
+
+    .canvas-pane.has-screen {
+      flex: 0 0 auto;
+    }
+
+    .canvas-pane.has-screen.is-zoomed {
+      flex: 1 1 auto;
+    }
+
+    .screen-canvas {
+      display: block;
+      flex: none;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      cursor: crosshair;
+      user-select: none;
+    }
+
+    .screen-stop-btn {
+      margin-left: 8px;
+      padding: 1px 8px;
+      font-size: 11px;
     }
 
     .canvas-body svg {
@@ -1041,7 +1070,7 @@
       </form>
     </section>
 
-    <div class="side-column" data-attr="hidden=hideSideColumn">
+    <div class="side-column" data-ref="sideColumn" data-attr="hidden=hideSideColumn">
       <aside class="debug-state-pane" data-ref="debugStatePane" data-attr="hidden=hideDebug">
         <div class="pane-header">
           <button
@@ -1088,22 +1117,35 @@
             class="pane-toggle"
             data-toggle-section="canvas"
             aria-expanded="true"
-            title="Collapse or expand Logo Turtle Canvas"
+            title="Collapse or expand Display Canvas"
           >
             <span class="pane-title-wrap">
               <span class="pane-chevron" aria-hidden="true">▾</span>
-              <span>Logo Turtle Canvas</span>
+              <span data-slot="canvasTitle">Logo Turtle Canvas</span>
             </span>
           </button>
-          <button
-            type="button"
-            class="pane-zoom-btn"
-            data-zoom-section="canvas"
-            aria-label="Zoom Logo Turtle Canvas"
-            title="Zoom panel"
-          >⤢</button>
+          <div style="display:flex;align-items:center;gap:4px">
+            <button
+              type="button"
+              class="action-btn screen-stop-btn"
+              data-ref="stopScreenBtn"
+              data-attr="hidden=hideScreenStop"
+            >
+              Stop
+            </button>
+            <button
+              type="button"
+              class="pane-zoom-btn"
+              data-zoom-section="canvas"
+              aria-label="Zoom Display Canvas"
+              title="Zoom panel"
+            >⤢</button>
+          </div>
         </div>
-        <div class="canvas-body" data-ref="canvasBody"></div>
+        <div class="canvas-body" data-ref="canvasBody">
+          <div data-ref="svgHost"></div>
+          <canvas class="screen-canvas" data-ref="screenCanvas" hidden></canvas>
+        </div>
       </aside>
 
       <aside class="source-pane" data-ref="sourcePane" data-attr="hidden=hideDebugSource">
@@ -1163,9 +1205,18 @@
 
 <script>
   import { Mumu } from 'mumulib'
-  import type { DebugViewState, ExampleOption, HighlightSpan, TinyReplState } from './types'
+  import type { DebugViewState, ExampleOption, FramebufferViewState, HighlightSpan, TinyReplState } from './types'
 
   type SectionId = 'repl' | 'debugState' | 'canvas' | 'source' | 'bytecode'
+
+  const EMPTY_SCREEN: FramebufferViewState = {
+    width: 0,
+    height: 0,
+    title: '',
+    running: false,
+    frameSeq: 0,
+    rgba: null,
+  }
 
   const EMPTY_DEBUG: DebugViewState = {
     active: false,
@@ -1199,6 +1250,7 @@
       examples: [],
       entries: [],
       svg: '',
+      screen: EMPTY_SCREEN,
       showCanvas: false,
       showBytecode: false,
       disasm: '',
@@ -1223,6 +1275,18 @@
 
     get hideCanvas(): boolean {
       return !this.state.showCanvas
+    }
+
+    get canvasTitle(): string {
+      const sc = this.state.screen
+      if (sc.width > 0 && sc.height > 0) {
+        return sc.title || `Screen (${sc.width}×${sc.height})`
+      }
+      return 'Logo Turtle Canvas'
+    }
+
+    get hideScreenStop(): boolean {
+      return !this.state.screen.running
     }
 
     get hideBytecode(): boolean {
@@ -1325,6 +1389,79 @@
       return !this.state.debug.langState
     }
 
+    #onWindowResize = (): void => {
+      this.#layoutPixelPerfectCanvas()
+    }
+
+    /**
+     * Size the side column and `<canvas>` CSS box to an exact integer pixel
+     * multiple (`1x`, `2x`, …) of the framebuffer's native resolution whenever
+     * the viewport allows it, avoiding fractional scaling artifacts on 1-bit art.
+     */
+    #layoutPixelPerfectCanvas(): void {
+      const sc = this.state.screen
+      const hasScreen = sc.width > 0 && sc.height > 0 && sc.rgba !== null
+      const sideCol = this.refs.sideColumn as HTMLElement | undefined
+      const canvasPane = this.refs.canvasPane as HTMLElement | undefined
+      const canvasBody = this.refs.canvasBody as HTMLElement | undefined
+      const screenCanvas = this.refs.screenCanvas as HTMLCanvasElement | undefined
+      const workspace = this.refs.workspace as HTMLElement | undefined
+      if (!sideCol || !canvasPane || !canvasBody || !screenCanvas) return
+
+      canvasPane.classList.toggle('has-screen', hasScreen)
+      if (!hasScreen) {
+        sideCol.style.removeProperty('--side-col-width')
+        screenCanvas.style.width = ''
+        screenCanvas.style.height = ''
+        return
+      }
+
+      // Chrome around canvas inside canvas-pane: 2px pane border + 16px body padding + 2px canvas border = 20px
+      const CHROME_X = 20
+      const isZoomed = this.#zoomed === 'canvas'
+
+      if (isZoomed) {
+        const availW = Math.max(0, canvasBody.clientWidth - 18)
+        const availH = Math.max(0, canvasBody.clientHeight - 18)
+        const intScale = Math.floor(Math.min(availW / sc.width, availH / sc.height))
+        if (intScale >= 1) {
+          screenCanvas.style.width = `${sc.width * intScale}px`
+          screenCanvas.style.height = `${sc.height * intScale}px`
+        } else {
+          const fit = Math.min(availW / sc.width, availH / sc.height)
+          screenCanvas.style.width = `${Math.max(1, Math.floor(sc.width * fit))}px`
+          screenCanvas.style.height = `${Math.max(1, Math.floor(sc.height * fit))}px`
+        }
+        return
+      }
+
+      // Request exact 1x width for the side column (`512 + 20 = 532px`),
+      // clamping only if the viewport is too narrow to keep a usable REPL pane.
+      const wsWidth = workspace?.clientWidth ?? window.innerWidth
+      const isStacked = window.innerWidth <= 900
+      const replCollapsed = this.#collapsed.repl
+      const minReplWidth = replCollapsed ? 48 : 300
+      const maxSideW = isStacked ? wsWidth : Math.max(320, wsWidth - minReplWidth - 12)
+      const desiredSideW = Math.max(480, sc.width + CHROME_X)
+
+      if (desiredSideW <= maxSideW) {
+        const availW = replCollapsed ? maxSideW - CHROME_X : sc.width
+        const availH = Math.max(sc.height, (workspace?.clientHeight ?? 600) - 60)
+        const intScale = replCollapsed
+          ? Math.max(1, Math.floor(Math.min(availW / sc.width, availH / sc.height)))
+          : 1
+        sideCol.style.setProperty('--side-col-width', `${sc.width * intScale + CHROME_X}px`)
+        screenCanvas.style.width = `${sc.width * intScale}px`
+        screenCanvas.style.height = `${sc.height * intScale}px`
+      } else {
+        sideCol.style.setProperty('--side-col-width', `${maxSideW}px`)
+        const fitW = Math.max(1, maxSideW - CHROME_X)
+        const fitH = Math.max(1, Math.round((fitW * sc.height) / sc.width))
+        screenCanvas.style.width = `${fitW}px`
+        screenCanvas.style.height = `${fitH}px`
+      }
+    }
+
     #onWindowKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && this.#zoomed !== null) {
         event.preventDefault()
@@ -1351,17 +1488,55 @@
       input.value = ''
     }
 
+    #screenMouseDown = false
+
+    #emitScreenMouse = (event: PointerEvent, down: boolean): void => {
+      const canvas = this.refs.screenCanvas as HTMLCanvasElement
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0 || canvas.width <= 0 || canvas.height <= 0) return
+      const x = Math.max(0, Math.min(canvas.width - 1, Math.round(((event.clientX - rect.left) / rect.width) * canvas.width)))
+      const y = Math.max(0, Math.min(canvas.height - 1, Math.round(((event.clientY - rect.top) / rect.height) * canvas.height)))
+      this.emit('screenmouse', { x, y, down })
+    }
+
+    #onScreenPointerDown = (event: PointerEvent): void => {
+      this.#screenMouseDown = true
+      const canvas = this.refs.screenCanvas as HTMLCanvasElement
+      try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+      this.#emitScreenMouse(event, true)
+    }
+
+    #onScreenPointerMove = (event: PointerEvent): void => {
+      this.#emitScreenMouse(event, this.#screenMouseDown)
+    }
+
+    #onScreenPointerUp = (event: PointerEvent): void => {
+      this.#screenMouseDown = false
+      this.#emitScreenMouse(event, false)
+    }
+
     onMount(): () => void {
       window.addEventListener('keydown', this.#onWindowKeyDown)
+      window.addEventListener('resize', this.#onWindowResize)
       const tapeInput = this.refs.tapeFileInput as HTMLInputElement
       const hostInput = this.refs.hostFileInput as HTMLInputElement
+      const screenCanvas = this.refs.screenCanvas as HTMLCanvasElement
       tapeInput.addEventListener('change', this.#onTapeFileChange)
       hostInput.addEventListener('change', this.#onHostFileChange)
+      screenCanvas.addEventListener('pointerdown', this.#onScreenPointerDown)
+      screenCanvas.addEventListener('pointermove', this.#onScreenPointerMove)
+      screenCanvas.addEventListener('pointerup', this.#onScreenPointerUp)
+      screenCanvas.addEventListener('pointercancel', this.#onScreenPointerUp)
       this.#syncDom(null)
       return () => {
         window.removeEventListener('keydown', this.#onWindowKeyDown)
+        window.removeEventListener('resize', this.#onWindowResize)
         tapeInput.removeEventListener('change', this.#onTapeFileChange)
         hostInput.removeEventListener('change', this.#onHostFileChange)
+        screenCanvas.removeEventListener('pointerdown', this.#onScreenPointerDown)
+        screenCanvas.removeEventListener('pointermove', this.#onScreenPointerMove)
+        screenCanvas.removeEventListener('pointerup', this.#onScreenPointerUp)
+        screenCanvas.removeEventListener('pointercancel', this.#onScreenPointerUp)
       }
     }
 
@@ -1415,8 +1590,27 @@
         }
       }
 
-      if (!prev || this.state.svg !== prev.svg) {
-        ;(this.refs.canvasBody as HTMLElement).innerHTML = this.state.svg
+      const sc = this.state.screen
+      const hasScreen = sc.width > 0 && sc.height > 0 && sc.rgba !== null
+      const svgHost = this.refs.svgHost as HTMLElement
+      const screenCanvas = this.refs.screenCanvas as HTMLCanvasElement
+      if (!prev || this.state.svg !== prev.svg || hasScreen !== (prev.screen.width > 0 && prev.screen.rgba !== null)) {
+        svgHost.hidden = hasScreen
+        screenCanvas.hidden = !hasScreen
+        if (!hasScreen) {
+          svgHost.innerHTML = this.state.svg
+        }
+      }
+      if (hasScreen && (!prev || sc.frameSeq !== prev.screen.frameSeq)) {
+        if (screenCanvas.width !== sc.width || screenCanvas.height !== sc.height) {
+          screenCanvas.width = sc.width
+          screenCanvas.height = sc.height
+        }
+        const ctx2d = screenCanvas.getContext('2d')
+        if (ctx2d && sc.rgba && sc.rgba.length === sc.width * sc.height * 4) {
+          const img = new ImageData(new Uint8ClampedArray(sc.rgba), sc.width, sc.height)
+          ctx2d.putImageData(img, 0, 0)
+        }
       }
 
       const d = this.state.debug
@@ -1496,6 +1690,7 @@
       if (workspace) {
         workspace.classList.toggle('repl-collapsed', this.#collapsed.repl && !sideHidden)
       }
+      this.#layoutPixelPerfectCanvas()
     }
 
     #renderDisasm(
@@ -1804,6 +1999,10 @@
       if (target === this.refs.loadHostBtn) {
         const hostInput = this.refs.hostFileInput as HTMLInputElement
         hostInput.click()
+        return
+      }
+      if (target === this.refs.stopScreenBtn) {
+        this.emit('screenstop', {})
         return
       }
 

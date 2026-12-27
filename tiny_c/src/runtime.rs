@@ -19,12 +19,31 @@ use execution_tape::program::{ConstId, Program, ValueType};
 use execution_tape::trace::TraceMask;
 use execution_tape::value::{FuncId, FuncRef, Value};
 use execution_tape::vm::{Limits, Trap, TrapInfo, Vm};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
 /// Type alias for a `Vm` bound to [`CHostState`].
 pub type CVm<R, W> = Vm<DynamicCHost<R, W>>;
+
+/// Pixel encoding of a guest-memory framebuffer declared by a host bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    /// Classic Macintosh 1-bit monochrome, MSB-first (`1` = black, `0` = white).
+    Mono1,
+    /// Packed 32-bit RGBA (`[R, G, B, A]` per pixel).
+    Rgba32,
+}
+
+/// Describes a framebuffer living inside [`CHostState::memory`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FramebufferDesc {
+    pub addr: i64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: PixelFormat,
+}
 
 /// Default linear C memory size (1 MiB).
 const DEFAULT_MEM_BYTES: usize = 1024 * 1024;
@@ -40,6 +59,18 @@ pub struct CHostState<R, W> {
     pub stack_ptr: usize,
     pub printf_args: Vec<i64>,
     pub exit_code: Option<i64>,
+    /// Global symbol addresses (`name -> linear memory address`) extracted from the tape.
+    pub global_addrs: HashMap<String, i64>,
+    /// Optional framebuffer living inside `memory`, declared by a host bundle.
+    pub framebuffer: Option<FramebufferDesc>,
+    /// Live mouse input state fed by interactive hosts (e.g. browser `<canvas>`).
+    pub mouse_x: i32,
+    pub mouse_y: i32,
+    pub mouse_down: bool,
+    /// Set by a host handler (`ctx.yield_frame()`) to end the current rAF slice early.
+    pub yield_requested: bool,
+    /// Most recent string formatted by `printf` (readable by host bundles via `ctx.last_stdout()`).
+    pub last_stdout: String,
 }
 
 impl<R, W> CHostState<R, W> {
@@ -57,6 +88,13 @@ impl<R, W> CHostState<R, W> {
             stack_ptr: mem_size,
             printf_args: Vec::new(),
             exit_code: None,
+            global_addrs: HashMap::new(),
+            framebuffer: None,
+            mouse_x: 0,
+            mouse_y: 0,
+            mouse_down: false,
+            yield_requested: false,
+            last_stdout: String::new(),
         }
     }
 
@@ -177,6 +215,62 @@ impl<R, W> CHostState<R, W> {
         self.memory[p..p + bytes.len()].copy_from_slice(bytes);
         self.memory[p + bytes.len()] = 0;
         true
+    }
+
+    pub fn with_global_addrs(mut self, map: HashMap<String, i64>) -> Self {
+        self.global_addrs = map;
+        self
+    }
+
+    pub fn global_addr(&self, name: &str) -> Option<i64> {
+        self.global_addrs.get(name).copied()
+    }
+
+    pub fn set_framebuffer(&mut self, desc: FramebufferDesc) {
+        self.framebuffer = Some(desc);
+    }
+
+    /// Unpack the guest framebuffer into tightly packed `width * height * 4` RGBA bytes.
+    pub fn blit_framebuffer_rgba(&self) -> Option<Vec<u8>> {
+        let fb = self.framebuffer?;
+        let w = fb.width as usize;
+        let h = fb.height as usize;
+        let stride = fb.stride as usize;
+        let base = usize::try_from(fb.addr).ok()?;
+        let need = h.checked_mul(stride)?;
+        if base.checked_add(need)? > self.memory.len() {
+            return None;
+        }
+        let mut rgba = vec![255u8; w * h * 4];
+        match fb.format {
+            PixelFormat::Mono1 => {
+                for y in 0..h {
+                    let row_off = base + y * stride;
+                    let dst_row = y * w * 4;
+                    for x in 0..w {
+                        let byte = self.memory[row_off + (x >> 3)];
+                        let bit = (byte >> (7 - (x & 7))) & 1;
+                        // Classic Mac 1-bit: 1 = black, 0 = white
+                        let v = if bit != 0 { 0u8 } else { 255u8 };
+                        let p = dst_row + x * 4;
+                        rgba[p] = v;
+                        rgba[p + 1] = v;
+                        rgba[p + 2] = v;
+                        rgba[p + 3] = 255;
+                    }
+                }
+            }
+            PixelFormat::Rgba32 => {
+                for y in 0..h {
+                    let row_off = base + y * stride;
+                    let dst_row = y * w * 4;
+                    let row_bytes = (w * 4).min(stride);
+                    rgba[dst_row..dst_row + row_bytes]
+                        .copy_from_slice(&self.memory[row_off..row_off + row_bytes]);
+                }
+            }
+        }
+        Some(rgba)
     }
 }
 
@@ -513,7 +607,8 @@ fn h_printf_flush<R, W: Write>(
     s.writer
         .write_all(out.as_bytes())
         .map_err(|_| HostError::Failed)?;
-    rets[0] = Value::I64(out.len() as i64);
+    s.last_stdout = out;
+    rets[0] = Value::I64(s.last_stdout.len() as i64);
     Ok(1)
 }
 
@@ -785,6 +880,45 @@ pub fn extract_data_segment(program: &Program) -> DataSegment {
     }
 }
 
+/// Extract the embedded `TINYCSYM` global symbol table (`name -> addr`) from a
+/// decoded `execution_tape::program::Program`.
+pub fn extract_global_addrs(program: &Program) -> HashMap<String, i64> {
+    let mut map = HashMap::new();
+    for idx in 0..program.const_pool.len() {
+        if let Ok(bytes) = program.const_bytes(ConstId(idx as u32))
+            && let Some(rest) = bytes.strip_prefix(b"TINYCSYM")
+        {
+            if rest.len() < 4 {
+                break;
+            }
+            let count = u32::from_le_bytes(rest[0..4].try_into().expect("4 bytes")) as usize;
+            let mut pos = 4usize;
+            for _ in 0..count {
+                if pos + 2 > rest.len() {
+                    break;
+                }
+                let nlen =
+                    u16::from_le_bytes(rest[pos..pos + 2].try_into().expect("2 bytes")) as usize;
+                pos += 2;
+                if pos + nlen + 8 > rest.len() {
+                    break;
+                }
+                if let Ok(name) = std::str::from_utf8(&rest[pos..pos + nlen]) {
+                    let addr = i64::from_le_bytes(
+                        rest[pos + nlen..pos + nlen + 8]
+                            .try_into()
+                            .expect("8 bytes"),
+                    );
+                    map.insert(name.to_string(), addr);
+                }
+                pos += nlen + 8;
+            }
+            break;
+        }
+    }
+    map
+}
+
 /// Find the entry `FuncId` for a decoded C89 tape (`main` if named, else `FuncId(0)`).
 pub fn find_entry_func(program: &Program) -> FuncId {
     for idx in 0..program.functions.len() {
@@ -867,7 +1001,13 @@ impl<R: Read + 'static, W: Write + 'static> Host for DynamicCHost<R, W> {
             SYM_GETCHAR => h_getchar(&mut self.state, args, rets, ctx),
             SYM_PUTS => h_puts(&mut self.state, args, rets, ctx),
             SYM_PRINTF_ARG => h_printf_arg(&mut self.state, args, rets, ctx),
-            SYM_PRINTF_FLUSH => h_printf_flush(&mut self.state, args, rets, ctx),
+            SYM_PRINTF_FLUSH => {
+                let cost = h_printf_flush(&mut self.state, args, rets, ctx)?;
+                if let Some(handler) = self.external.as_mut() {
+                    let _ = handler(&mut self.state, "__stdout", &[]);
+                }
+                Ok(cost)
+            }
             SYM_MALLOC => h_malloc(&mut self.state, args, rets, ctx),
             SYM_CALLOC => h_calloc(&mut self.state, args, rets, ctx),
             SYM_FREE => h_free(&mut self.state, args, rets, ctx),

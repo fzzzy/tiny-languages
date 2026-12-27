@@ -1,16 +1,21 @@
-//! Pluggable JavaScript host bundle bridge for C89 tapes running in WASM.
-//!
-//! A loaded JS host bundle receives a [`TapeHostContext`] (`ctx`) exposing linear
-//! C memory reads/writes, heap allocation, and stdout printing, plus the
-//! external symbol name and regular JS `number` arguments. Returning a JS
-//! `number` answers the `host_call`; returning `undefined` / `null` tells the
-//! VM the symbol is unbound (`HostError::UnknownSymbol`).
+//! Pluggable JavaScript host bundle bridge for C89 tapes running in WASM, plus
+//! an interactive [`TapeSession`] that drives a `.tape` across browser
+//! `requestAnimationFrame` slices with a live shared framebuffer & mouse input.
 
+use execution_tape::disasm::disassemble;
 use execution_tape::host::HostError;
+use execution_tape::program::Program;
+use execution_tape::trace::TraceMask;
+use execution_tape::value::{FuncRef, Value};
+use execution_tape::vm::{ComputationId, Limits, RunStatus, Trap, TurnOptions, TurnOutcome, Vm};
 use std::cell::Cell;
 use std::io::{self, Write};
 use std::rc::Rc;
-use tiny_c::runtime::{CHostState, DynamicCHost, ExternalHostFn};
+use std::sync::Arc;
+use tiny_c::runtime::{
+    CHostState, DynamicCHost, ExternalHostFn, FramebufferDesc, PixelFormat, extract_data_segment,
+    extract_global_addrs, find_entry_func,
+};
 use wasm_bindgen::prelude::*;
 
 type WasmCState = CHostState<io::Empty, Vec<u8>>;
@@ -45,6 +50,69 @@ impl TapeHostContext {
     /// Allocate `bytes` from the tape's C heap (returns address or `0` on OOM).
     pub fn alloc(&mut self, bytes: u32) -> Result<f64, JsValue> {
         Ok(self.state_mut()?.alloc(bytes as usize) as f64)
+    }
+
+    /// Look up the linear memory address of a C global variable by name
+    /// (returns `0` if not present in the tape's `TINYCSYM` table).
+    pub fn global_addr(&self, name: &str) -> Result<f64, JsValue> {
+        Ok(self.state()?.global_addr(name).unwrap_or(0) as f64)
+    }
+
+    /// Declare a guest-memory framebuffer so the browser UI displays and
+    /// repaints it on every Run, Debug step, and `requestAnimationFrame` tick.
+    /// Supported `format`: `"mono1"` (Mac 1-bit MSB) or `"rgba32"`.
+    pub fn set_framebuffer(
+        &mut self,
+        addr: f64,
+        width: u32,
+        height: u32,
+        stride: u32,
+        format: &str,
+    ) -> Result<(), JsValue> {
+        let fmt = match format {
+            "mono1" => PixelFormat::Mono1,
+            "rgba32" => PixelFormat::Rgba32,
+            other => {
+                return Err(JsValue::from_str(&format!(
+                    "unsupported pixel format: {other}"
+                )));
+            }
+        };
+        self.state_mut()?.set_framebuffer(FramebufferDesc {
+            addr: addr as i64,
+            width,
+            height,
+            stride,
+            format: fmt,
+        });
+        Ok(())
+    }
+
+    /// Live `<canvas>` mouse X coordinate (in framebuffer pixels).
+    pub fn mouse_x(&self) -> Result<i32, JsValue> {
+        Ok(self.state()?.mouse_x)
+    }
+
+    /// Live `<canvas>` mouse Y coordinate (in framebuffer pixels).
+    pub fn mouse_y(&self) -> Result<i32, JsValue> {
+        Ok(self.state()?.mouse_y)
+    }
+
+    /// Whether the primary mouse button is currently pressed on the `<canvas>`.
+    pub fn mouse_down(&self) -> Result<bool, JsValue> {
+        Ok(self.state()?.mouse_down)
+    }
+
+    /// Ask an interactive `TapeSession` to end the current `requestAnimationFrame`
+    /// quantum cleanly so the browser can paint the framebuffer and poll input.
+    pub fn yield_frame(&mut self) -> Result<(), JsValue> {
+        self.state_mut()?.yield_requested = true;
+        Ok(())
+    }
+
+    /// Most recent string formatted by guest `printf` (used by `__stdout` host hooks).
+    pub fn last_stdout(&self) -> Result<String, JsValue> {
+        Ok(self.state()?.last_stdout.clone())
     }
 
     /// Append text to the tape's stdout output stream.
@@ -134,9 +202,6 @@ impl TapeHostContext {
 
 /// Build a [`DynamicCHost`] optionally backed by JS bundle `init` and `dispatch`
 /// callbacks.
-///
-/// - `js_init`: `(ctx: TapeHostContext) => void`
-/// - `js_dispatch`: `(ctx: TapeHostContext, symbol: string, args: number[]) => number | undefined`
 pub fn make_dynamic_host(
     mut state: WasmCState,
     js_init: Option<js_sys::Function>,
@@ -186,4 +251,221 @@ pub fn make_dynamic_host(
         host = host.with_external(handler);
     }
     Ok(host)
+}
+
+/// Interactive `requestAnimationFrame`-driven tape session!
+///
+/// Resumes a paused `execution_tape::Vm` computation for a bounded instruction
+/// quantum per animation frame (stopping early whenever a host function calls
+/// `ctx.yield_frame()`), exposing live stdout, mouse input, and zero-copy RGBA
+/// framebuffer blitting to a browser `<canvas>`.
+#[wasm_bindgen]
+pub struct TapeSession {
+    vm: Vm<DynamicCHost<io::Empty, Vec<u8>>>,
+    program: Program,
+    saved: Option<ComputationId>,
+    total_instrs: u64,
+    value: String,
+    error: String,
+}
+
+#[wasm_bindgen]
+impl TapeSession {
+    /// Decode & verify a `.tape` binary with an optional JS host bundle, ready
+    /// to drive via [`TapeSession::step_frame`].
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        bytes: &[u8],
+        js_init: Option<js_sys::Function>,
+        js_dispatch: Option<js_sys::Function>,
+    ) -> Result<Self, JsValue> {
+        let program = Program::decode(bytes)
+            .map_err(|e| JsValue::from_str(&format!("tape decode error: {e:?}")))?;
+        let verified = execution_tape::verifier::verify_program_owned(
+            program,
+            &execution_tape::verifier::VerifyConfig::default(),
+        )
+        .map_err(|e| JsValue::from_str(&format!("tape verification failed: {e:?}")))?;
+        let program_out = verified.program().clone();
+        let entry = find_entry_func(&program_out);
+        let data_seg = extract_data_segment(&program_out);
+        let global_addrs = extract_global_addrs(&program_out);
+        let state = CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg)
+            .with_global_addrs(global_addrs);
+        let host =
+            make_dynamic_host(state, js_init, js_dispatch).map_err(|e| JsValue::from_str(&e))?;
+
+        // Generous per-turn limits so interactive games run smoothly across frames
+        let limits = Limits {
+            fuel: u64::MAX / 4,
+            max_host_calls: u64::MAX / 4,
+            max_saved_computations: 4,
+            ..Limits::default()
+        };
+        let mut vm = Vm::new(host, limits);
+        let unit = vm
+            .install(Arc::new(verified))
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+        let comp_id = vm
+            .spawn(FuncRef::new(unit, entry), Vec::new())
+            .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+
+        Ok(Self {
+            vm,
+            program: program_out,
+            saved: Some(comp_id),
+            total_instrs: 0,
+            value: String::new(),
+            error: String::new(),
+        })
+    }
+
+    /// Update live mouse pointer coordinates (in framebuffer pixels) and button state.
+    pub fn set_mouse(&mut self, x: i32, y: i32, down: bool) {
+        let st = self.vm.host_mut().state_mut();
+        st.mouse_x = x;
+        st.mouse_y = y;
+        st.mouse_down = down;
+    }
+
+    /// Drive the VM for up to `max_instrs` instructions (in small chunks so
+    /// `ctx.yield_frame()` stops the slice promptly without burning the whole budget).
+    /// Returns `true` if still running, `false` once finished or trapped.
+    pub fn step_frame(&mut self, max_instrs: u32) -> bool {
+        let Some(comp_id) = self.saved.take() else {
+            return false;
+        };
+        self.vm.host_mut().state_mut().yield_requested = false;
+
+        let mut remaining = u64::from(max_instrs.max(1));
+        let chunk = 512u64;
+        let opts = TurnOptions::default();
+        let mut turn = match self.vm.resume(comp_id, opts) {
+            Ok(t) => t,
+            Err(e) => {
+                self.error = format!("resume failed: {e:?}");
+                return false;
+            }
+        };
+
+        let mut trapped: Option<execution_tape::vm::TrapInfo> = None;
+        while remaining > 0 {
+            let step = remaining.min(chunk);
+            match turn.drive(step) {
+                Ok(RunStatus::Complete) => {
+                    self.total_instrs += step;
+                    break;
+                }
+                Ok(_) => {
+                    self.total_instrs += step;
+                    remaining = remaining.saturating_sub(step);
+                    if turn.host().state().yield_requested {
+                        break;
+                    }
+                }
+                Err(trap) => {
+                    trapped = Some(trap);
+                    break;
+                }
+            }
+        }
+
+        if let Some(trap) = trapped {
+            if matches!(trap.trap, Trap::TrapCode(tiny_c::compiler::TRAP_EXIT)) {
+                let code = turn.host().state().exit_code.unwrap_or(0);
+                self.value = format!("exit {code}");
+            } else {
+                self.error = format!("runtime trap: {trap}");
+            }
+            let _ = turn.finish();
+            return false;
+        }
+
+        match turn.finish() {
+            Ok(TurnOutcome::Saved(next_id)) => {
+                self.saved = Some(next_id);
+                true
+            }
+            Ok(TurnOutcome::Returned(vals)) => {
+                if let Some(Value::I64(n)) = vals.first() {
+                    self.value = format!("exit {n}");
+                }
+                false
+            }
+            Ok(TurnOutcome::Trapped(trap)) => {
+                self.error = format!("runtime trap: {trap}");
+                false
+            }
+            Ok(_) => false,
+            Err(_) => {
+                self.error = "failed to save paused tape session".into();
+                false
+            }
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn done(&self) -> bool {
+        self.saved.is_none()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn instrs(&self) -> u64 {
+        self.total_instrs
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn output(&self) -> String {
+        String::from_utf8_lossy(&self.vm.host().state().writer).into_owned()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn value(&self) -> String {
+        self.value.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn error(&self) -> String {
+        self.error.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn disasm(&self) -> String {
+        format!("{}", disassemble(&self.program))
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fb_width(&self) -> u32 {
+        self.vm
+            .host()
+            .state()
+            .framebuffer
+            .map(|f| f.width)
+            .unwrap_or(0)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fb_height(&self) -> u32 {
+        self.vm
+            .host()
+            .state()
+            .framebuffer
+            .map(|f| f.height)
+            .unwrap_or(0)
+    }
+
+    /// Return tightly packed `fb_width * fb_height * 4` RGBA pixels (empty if no framebuffer).
+    pub fn blit_rgba(&self) -> Vec<u8> {
+        self.vm
+            .host()
+            .state()
+            .blit_framebuffer_rgba()
+            .unwrap_or_default()
+    }
+
+    /// Keep `TraceMask` referenced cleanly if needed later; returns `true` if a framebuffer is declared.
+    pub fn has_framebuffer(&self) -> bool {
+        let _ = TraceMask::NONE;
+        self.vm.host().state().framebuffer.is_some()
+    }
 }

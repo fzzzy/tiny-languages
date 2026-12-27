@@ -128,6 +128,9 @@ pub struct EvalOutcome {
     svg: String,
     disasm: String,
     instrs: u64,
+    fb_width: u32,
+    fb_height: u32,
+    fb_rgba: Vec<u8>,
 }
 
 #[wasm_bindgen]
@@ -165,6 +168,21 @@ impl EvalOutcome {
     #[wasm_bindgen(getter)]
     pub fn ok(&self) -> bool {
         self.error.is_empty()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fb_width(&self) -> u32 {
+        self.fb_width
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fb_height(&self) -> u32 {
+        self.fb_height
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn fb_rgba(&self) -> Vec<u8> {
+        self.fb_rgba.clone()
     }
 }
 
@@ -347,7 +365,9 @@ pub fn run_tape_with_host(
     let program_out = verified.program().clone();
     let entry = tiny_c::runtime::find_entry_func(&program_out);
     let data_seg = tiny_c::runtime::extract_data_segment(&program_out);
-    let state = tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg);
+    let global_addrs = tiny_c::runtime::extract_global_addrs(&program_out);
+    let state = tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg)
+        .with_global_addrs(global_addrs);
     let host = match host_bundle::make_dynamic_host(state, js_init, js_dispatch) {
         Ok(h) => h,
         Err(e) => return EvalOutcome::err(e),
@@ -358,14 +378,23 @@ pub fn run_tape_with_host(
         Err(e) => return EvalOutcome::err(format!("tape install failed: {e:?}")),
     };
     let mut counter = InstrCounter::default();
-    match vm.run(
+    let run_res = vm.run(
         execution_tape::value::FuncRef::new(unit, entry),
         &[],
         TraceMask::INSTR,
         Some(&mut counter),
-    ) {
+    );
+    let st = vm.host().state();
+    let output = String::from_utf8_lossy(&st.writer).into_owned();
+    let (fb_width, fb_height) = st
+        .framebuffer
+        .map(|f| (f.width, f.height))
+        .unwrap_or((0, 0));
+    let fb_rgba = st.blit_framebuffer_rgba().unwrap_or_default();
+    let disasm = counter.annotate_disasm(&program_out);
+    let instrs = counter.count;
+    match run_res {
         Ok(rets) => {
-            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
             let value = match rets.first() {
                 Some(execution_tape::value::Value::I64(n)) => format!("exit {n}"),
                 _ => String::new(),
@@ -373,8 +402,11 @@ pub fn run_tape_with_host(
             EvalOutcome {
                 output,
                 value,
-                disasm: counter.annotate_disasm(&program_out),
-                instrs: counter.count,
+                disasm,
+                instrs,
+                fb_width,
+                fb_height,
+                fb_rgba,
                 ..EvalOutcome::default()
             }
         }
@@ -384,26 +416,28 @@ pub fn run_tape_with_host(
                 execution_tape::vm::Trap::TrapCode(tiny_c::compiler::TRAP_EXIT)
             ) =>
         {
-            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
-            let code = vm.host().state().exit_code.unwrap_or(0);
+            let code = st.exit_code.unwrap_or(0);
             EvalOutcome {
                 output,
                 value: format!("exit {code}"),
-                disasm: counter.annotate_disasm(&program_out),
-                instrs: counter.count,
+                disasm,
+                instrs,
+                fb_width,
+                fb_height,
+                fb_rgba,
                 ..EvalOutcome::default()
             }
         }
-        Err(trap) => {
-            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
-            EvalOutcome {
-                output,
-                error: format!("runtime trap: {trap}"),
-                disasm: counter.annotate_disasm(&program_out),
-                instrs: counter.count,
-                ..EvalOutcome::default()
-            }
-        }
+        Err(trap) => EvalOutcome {
+            output,
+            error: format!("runtime trap: {trap}"),
+            disasm,
+            instrs,
+            fb_width,
+            fb_height,
+            fb_rgba,
+            ..EvalOutcome::default()
+        },
     }
 }
 

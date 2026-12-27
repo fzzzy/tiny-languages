@@ -42,6 +42,16 @@ export interface DebugViewState {
   error: string
 }
 
+
+export interface FramebufferViewState {
+  width: number
+  height: number
+  title: string
+  running: boolean
+  frameSeq: number
+  rgba: Uint8ClampedArray | null
+}
+
 export interface TinyReplState {
   language: string
   prompt: string
@@ -50,6 +60,7 @@ export interface TinyReplState {
   examples: ExampleOption[]
   entries: TranscriptEntry[]
   svg: string
+  screen: FramebufferViewState
   showCanvas: boolean
   showBytecode: boolean
   disasm: string
