@@ -12,6 +12,7 @@ use wasm_bindgen::prelude::*;
 
 pub mod debug;
 pub mod highlight;
+pub mod host_bundle;
 
 const REPL_FUEL: u64 = 10_000_000;
 
@@ -321,6 +322,17 @@ impl Repl {
 /// instruction count, and any runtime trap (such as `HostCallFailed` on an unbound external).
 #[wasm_bindgen]
 pub fn run_tape(bytes: &[u8]) -> EvalOutcome {
+    run_tape_with_host(bytes, None, None)
+}
+
+/// Decode, verify, and execute a standalone `.tape` binary with an optional
+/// pluggable JS host bundle (`init(ctx)` and `dispatch(ctx, symbol, args)`).
+#[wasm_bindgen]
+pub fn run_tape_with_host(
+    bytes: &[u8],
+    js_init: Option<js_sys::Function>,
+    js_dispatch: Option<js_sys::Function>,
+) -> EvalOutcome {
     let program = match Program::decode(bytes) {
         Ok(p) => p,
         Err(e) => return EvalOutcome::err(format!("tape decode error: {e:?}")),
@@ -336,7 +348,11 @@ pub fn run_tape(bytes: &[u8]) -> EvalOutcome {
     let entry = tiny_c::runtime::find_entry_func(&program_out);
     let data_seg = tiny_c::runtime::extract_data_segment(&program_out);
     let state = tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg);
-    let mut vm = execution_tape::vm::Vm::new(tiny_c::runtime::DynamicCHost::new(state), limits());
+    let host = match host_bundle::make_dynamic_host(state, js_init, js_dispatch) {
+        Ok(h) => h,
+        Err(e) => return EvalOutcome::err(e),
+    };
+    let mut vm = execution_tape::vm::Vm::new(host, limits());
     let unit = match vm.install(std::sync::Arc::new(verified)) {
         Ok(u) => u,
         Err(e) => return EvalOutcome::err(format!("tape install failed: {e:?}")),

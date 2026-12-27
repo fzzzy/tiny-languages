@@ -1,7 +1,7 @@
 import { App, mountApp, mumuElement } from 'mumulib'
 import TinyRepl from './tiny-repl.sfc.html'
 import type { DebugViewState, ExampleOption, HighlightSpan, ThemeId, TranscriptEntry } from './types'
-import init, { DebugSession, DebugSnapshot, Repl, example_source, highlight_source, inspect_tape_summary, run_tape } from './pkg/tiny_wasm.js'
+import init, { DebugSession, DebugSnapshot, Repl, TapeHostContext, example_source, highlight_source, inspect_tape_summary, run_tape_with_host } from './pkg/tiny_wasm.js'
 import './style.css'
 
 customElements.define('tiny-repl', mumuElement(TinyRepl))
@@ -101,6 +101,22 @@ const BANNERS: Record<LangId, string> = {
     'ANSI C89 (ISO C90) — define functions/structs (`int sq(int x) { return x*x; }`), evaluate expressions (`sq(7)`), or load a full example.',
 }
 
+
+interface HostBundle {
+  name?: string
+  description?: string
+  init?: (ctx: TapeHostContext) => void
+  functions?: Record<string, (ctx: TapeHostContext, ...args: number[]) => number | void>
+  fallback?: (ctx: TapeHostContext, symbol: string, args: number[]) => number | undefined
+}
+
+interface ActiveHost {
+  name: string
+  fnCount: number
+  init?: (ctx: TapeHostContext) => void
+  dispatch: (ctx: TapeHostContext, symbol: string, args: number[]) => number | undefined
+}
+
 interface AppState {
   language: LangId
   prompt: string
@@ -112,8 +128,9 @@ interface AppState {
   disasmTitle: string
   theme: ThemeId
   themeMenuOpen: boolean
-  loadedTapeName: string
-  loadedTapeInfo: string
+  loadedTapes: ExampleOption[]
+  selectedExampleId: string
+  hostName: string
   debug: DebugViewState
 }
 
@@ -136,8 +153,9 @@ class ReplApp extends App<AppState> {
     disasmTitle: '',
     theme: initialTheme,
     themeMenuOpen: false,
-    loadedTapeName: '',
-    loadedTapeInfo: '',
+    loadedTapes: [],
+    selectedExampleId: '',
+    hostName: '',
     debug: EMPTY_DEBUG,
   }
 
@@ -150,7 +168,8 @@ class ReplApp extends App<AppState> {
   #debugSourceSpans: HighlightSpan[] = []
   #debugEntryKey: string | null = null
   #breakpoints: Set<string> = new Set()
-  #loadedTapeBytes: Uint8Array | null = null
+  #loadedTapeStore: Map<string, { name: string; bytes: Uint8Array }> = new Map()
+  #activeHost: ActiveHost | null = null
   #lineBreakpoints: Set<number> = new Set()
   #slowMoTimer: number | null = null
 
@@ -159,7 +178,7 @@ class ReplApp extends App<AppState> {
   }
 
   get examples(): ExampleOption[] {
-    return EXAMPLES[this.state.language]
+    return [...EXAMPLES[this.state.language], ...this.state.loadedTapes]
   }
 
   get entries(): TranscriptEntry[] {
@@ -346,13 +365,19 @@ class ReplApp extends App<AppState> {
 
   runExample(event: CustomEvent<{ id: string }>): void {
     if (!this.#ready) return
-    if (event.detail.id === 'wave15_tape') {
-      void this.#fetchAndActivateTape('./tapes/wave15.tape', 'wave15.tape', 'run')
+    const exId = event.detail.id
+    this.update({ selectedExampleId: exId })
+    const loaded = this.#loadedTapeStore.get(exId)
+    if (loaded) {
+      this.#runTapeBytes(loaded.name, loaded.bytes)
+      return
+    }
+    if (exId === 'wave15_tape') {
+      void this.#fetchAndRunTape('./tapes/wave15.tape', 'wave15.tape', 'run')
       return
     }
     this.#clearDebug()
     const lang = this.state.language
-    const exId = event.detail.id
     const spec = EXAMPLES[lang].find((e) => e.id === exId)
     const src = example_source(lang, exId)
     if (!src) return
@@ -381,62 +406,121 @@ class ReplApp extends App<AppState> {
 
   debugExample(event: CustomEvent<{ id: string }>): void {
     if (!this.#ready) return
-    if (event.detail.id === 'wave15_tape') {
-      void this.#fetchAndActivateTape('./tapes/wave15.tape', 'wave15.tape', 'debug')
+    const exId = event.detail.id
+    this.update({ selectedExampleId: exId })
+    const loaded = this.#loadedTapeStore.get(exId)
+    if (loaded) {
+      this.#debugTapeBytes(loaded.name, loaded.bytes)
+      return
+    }
+    if (exId === 'wave15_tape') {
+      void this.#fetchAndRunTape('./tapes/wave15.tape', 'wave15.tape', 'debug')
       return
     }
     const lang = this.state.language
-    const exId = event.detail.id
     const src = example_source(lang, exId)
     if (!src) return
     this.#startDebugSession(lang, src, `debug: ${exId}`)
   }
 
-  async #fetchAndActivateTape(url: string, name: string, mode: 'run' | 'debug'): Promise<void> {
+  async #fetchAndRunTape(url: string, name: string, mode: 'run' | 'debug'): Promise<void> {
     try {
       this.update({ status: `Fetching ${name}…` })
       const resp = await fetch(url)
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
       const bytes = new Uint8Array(await resp.arrayBuffer())
-      if (!this.#setLoadedTape(name, bytes)) return
+      inspect_tape_summary(bytes)
       if (mode === 'run') {
-        this.runLoadedTape()
+        this.#runTapeBytes(name, bytes)
       } else {
-        this.debugLoadedTape()
+        this.#debugTapeBytes(name, bytes)
       }
     } catch (err) {
       this.update({ status: `tape load error: ${String(err)}` })
     }
   }
 
-  #setLoadedTape(name: string, bytes: Uint8Array): boolean {
+
+  loadHostFile(event: CustomEvent<{ name: string; source: string }>): void {
+    if (!this.#ready) return
+    void this.#activateHostSource(event.detail.name, event.detail.source)
+  }
+
+  async #activateHostSource(filename: string, source: string): Promise<void> {
+    const blob = new Blob([source], { type: 'text/javascript' })
+    const url = URL.createObjectURL(blob)
     try {
-      const info = inspect_tape_summary(bytes)
-      this.#loadedTapeBytes = bytes
+      const mod = (await import(/* @vite-ignore */ url)) as { default?: HostBundle } & HostBundle
+      const bundle: HostBundle = mod.default ?? mod
+      const fns = bundle.functions ?? {}
+      const fallback = typeof bundle.fallback === 'function' ? bundle.fallback : undefined
+      const initFn = typeof bundle.init === 'function' ? bundle.init : undefined
+      const fnNames = Object.keys(fns).filter((k) => typeof fns[k] === 'function')
+      if (fnNames.length === 0 && !fallback) {
+        throw new Error('host module must export `functions: { ... }` or `fallback(ctx, symbol, args)`')
+      }
+      const name = bundle.name?.trim() || filename.replace(/\.(m?js)$/, '')
+      const dispatch = (
+        ctx: TapeHostContext,
+        symbol: string,
+        args: number[],
+      ): number | undefined => {
+        const direct = fns[symbol]
+        if (typeof direct === 'function') {
+          const r = direct(ctx, ...args)
+          return typeof r === 'number' ? r : 0
+        }
+        // Also match stripped arity suffix (e.g. `softworks_mul16#2` -> `softworks_mul16`)
+        const hashIdx = symbol.indexOf('#')
+        if (hashIdx > 0) {
+          const base = fns[symbol.slice(0, hashIdx)]
+          if (typeof base === 'function') {
+            const r = base(ctx, ...args)
+            return typeof r === 'number' ? r : 0
+          }
+        }
+        if (fallback) {
+          return fallback(ctx, symbol, args)
+        }
+        return undefined
+      }
+      this.#activeHost = { name, fnCount: fnNames.length, init: initFn, dispatch }
       this.update({
-        loadedTapeName: name,
-        loadedTapeInfo: info,
-        status: `Loaded ${name} (${info})`,
+        hostName: name,
+        status: `Loaded host "${name}" (${fnNames.length} functions${fallback ? ' + fallback' : ''})`,
       })
-      return true
     } catch (err) {
-      this.update({ status: `invalid tape: ${String(err)}` })
-      return false
+      this.update({ status: `host load error: ${String(err)}` })
+    } finally {
+      URL.revokeObjectURL(url)
     }
   }
 
   loadTapeFile(event: CustomEvent<{ name: string; bytes: Uint8Array }>): void {
     if (!this.#ready) return
-    this.#setLoadedTape(event.detail.name, event.detail.bytes)
+    const { name, bytes } = event.detail
+    try {
+      const info = inspect_tape_summary(bytes)
+      const id = `tape:${name}`
+      this.#loadedTapeStore.set(id, { name, bytes })
+      const existing = this.state.loadedTapes.filter((t) => t.id !== id)
+      const nextTapes: ExampleOption[] = [...existing, { id, label: `Tape: ${name}` }]
+      this.update({
+        loadedTapes: nextTapes,
+        selectedExampleId: id,
+        status: `Loaded ${name} (${info}) — press Run or Debug`,
+      })
+    } catch (err) {
+      this.update({ status: `invalid tape: ${String(err)}` })
+    }
   }
 
-  runLoadedTape(): void {
-    if (!this.#ready || !this.#loadedTapeBytes) return
+  #runTapeBytes(name: string, bytes: Uint8Array): void {
     this.#clearDebug()
     const lang = this.state.language
-    const name = this.state.loadedTapeName || 'loaded.tape'
     const t0 = performance.now()
-    const outcome = run_tape(this.#loadedTapeBytes)
+    const host = this.#activeHost
+    const outcome = run_tape_with_host(bytes, host?.init, host?.dispatch)
     const elapsedMs = performance.now() - t0
     const instrs = Number(outcome.instrs)
     const disasm = outcome.disasm
@@ -444,7 +528,7 @@ class ReplApp extends App<AppState> {
     const entry: TranscriptEntry = {
       key: String(this.#nextKey++),
       prompt: 'tape> ',
-      display: `[run tape: ${name}]`,
+      display: host ? `[run tape: ${name} · host: ${host.name}]` : `[run tape: ${name}]`,
       output: cleanOutput,
       value: outcome.value ? `=> ${outcome.value}` : '',
       error: outcome.error ? `error: ${outcome.error}` : '',
@@ -470,14 +554,13 @@ class ReplApp extends App<AppState> {
     })
   }
 
-  debugLoadedTape(): void {
-    if (!this.#ready || !this.#loadedTapeBytes) return
+  #debugTapeBytes(name: string, bytes: Uint8Array): void {
     this.#clearDebug()
-    const name = this.state.loadedTapeName || 'loaded.tape'
     try {
-      const session = DebugSession.from_tape(this.#loadedTapeBytes)
+      const host = this.#activeHost
+      const session = DebugSession.from_tape_with_host(bytes, host?.init, host?.dispatch)
       this.#debugSession = session
-      this.#debugTitle = `debug tape: ${name}`
+      this.#debugTitle = host ? `debug tape: ${name} · host: ${host.name}` : `debug tape: ${name}`
       this.#debugSource = ''
       this.#debugSourceSpans = []
       this.#debugEntryKey = String(this.#nextKey++)

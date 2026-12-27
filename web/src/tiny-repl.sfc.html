@@ -898,10 +898,32 @@
 
   <div class="toolbar">
     <div class="controls">
-      <label for="example-select">Example:</label>
-      <select id="example-select" data-ref="exampleSelect" aria-label="Load example"></select>
-      <button type="button" class="action-btn" data-ref="loadBtn">Run example</button>
-      <button type="button" class="action-btn" data-ref="debugExampleBtn">Debug example</button>
+      <label for="example-select">Program:</label>
+      <select id="example-select" data-ref="exampleSelect" aria-label="Select program"></select>
+      <button type="button" class="action-btn" data-ref="loadBtn">Run</button>
+      <button type="button" class="action-btn" data-ref="debugExampleBtn">Debug</button>
+      <input
+        type="file"
+        accept=".tape,application/octet-stream"
+        data-ref="tapeFileInput"
+        hidden
+      />
+      <button type="button" class="action-btn" data-ref="loadTapeBtn">Load tape…</button>
+      <input
+        type="file"
+        accept=".js,.mjs,text/javascript,application/javascript"
+        data-ref="hostFileInput"
+        hidden
+      />
+      <button
+        type="button"
+        class="action-btn"
+        data-ref="loadHostBtn"
+        data-attr="aria-pressed=hasHost"
+        data-slot="hostBtnLabel"
+      >
+        Load host…
+      </button>
       <button type="button" class="action-btn" data-ref="resetBtn">Reset session</button>
       <button
         type="button"
@@ -910,29 +932,6 @@
         data-attr="aria-pressed=bytecodePressed"
       >
         Bytecode
-      </button>
-      <input
-        type="file"
-        accept=".tape,application/octet-stream"
-        data-ref="tapeFileInput"
-        hidden
-      />
-      <button type="button" class="action-btn" data-ref="loadTapeBtn">Load tape…</button>
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="runTapeBtn"
-        data-attr="disabled=noTapeLoaded"
-      >
-        Run tape
-      </button>
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="debugTapeBtn"
-        data-attr="disabled=noTapeLoaded"
-      >
-        Debug tape
       </button>
     </div>
     <span class="status" data-slot="status">Loading WebAssembly…</span>
@@ -1206,8 +1205,8 @@
       disasmTitle: '',
       theme: 'solarized-light',
       themeMenuOpen: false,
-      loadedTapeName: '',
-      loadedTapeInfo: '',
+      selectedExampleId: '',
+      hostName: '',
       debug: EMPTY_DEBUG,
     }
 
@@ -1246,8 +1245,12 @@
       return !this.state.showCanvas && !this.state.showBytecode && !this.state.debug.active
     }
 
-    get noTapeLoaded(): boolean {
-      return !this.state.loadedTapeName
+    get hasHost(): string {
+      return String(Boolean(this.state.hostName))
+    }
+
+    get hostBtnLabel(): string {
+      return this.state.hostName ? `Host: ${this.state.hostName}` : 'Load host…'
     }
 
     get bytecodePressed(): string {
@@ -1339,14 +1342,26 @@
       input.value = ''
     }
 
+    #onHostFileChange = async (): Promise<void> => {
+      const input = this.refs.hostFileInput as HTMLInputElement
+      const file = input.files?.[0]
+      if (!file) return
+      const source = await file.text()
+      this.emit('loadhost', { name: file.name, source })
+      input.value = ''
+    }
+
     onMount(): () => void {
       window.addEventListener('keydown', this.#onWindowKeyDown)
       const tapeInput = this.refs.tapeFileInput as HTMLInputElement
+      const hostInput = this.refs.hostFileInput as HTMLInputElement
       tapeInput.addEventListener('change', this.#onTapeFileChange)
+      hostInput.addEventListener('change', this.#onHostFileChange)
       this.#syncDom(null)
       return () => {
         window.removeEventListener('keydown', this.#onWindowKeyDown)
         tapeInput.removeEventListener('change', this.#onTapeFileChange)
+        hostInput.removeEventListener('change', this.#onHostFileChange)
       }
     }
 
@@ -1380,14 +1395,23 @@
         ;(this.refs.input as HTMLTextAreaElement).focus()
       }
 
-      if (!prev || this.state.examples !== prev.examples) {
+      if (
+        !prev ||
+        this.state.examples !== prev.examples ||
+        this.state.selectedExampleId !== prev.selectedExampleId
+      ) {
         const select = this.refs.exampleSelect as HTMLSelectElement
+        const prevVal = select.value
         select.replaceChildren()
         for (const ex of this.state.examples as ExampleOption[]) {
           const opt = document.createElement('option')
           opt.value = ex.id
           opt.textContent = ex.label
           select.appendChild(opt)
+        }
+        const targetVal = this.state.selectedExampleId || prevVal
+        if (targetVal && (this.state.examples as ExampleOption[]).some((e) => e.id === targetVal)) {
+          select.value = targetVal
         }
       }
 
@@ -1777,14 +1801,12 @@
         tapeInput.click()
         return
       }
-      if (target === this.refs.runTapeBtn) {
-        this.emit('runtape', {})
+      if (target === this.refs.loadHostBtn) {
+        const hostInput = this.refs.hostFileInput as HTMLInputElement
+        hostInput.click()
         return
       }
-      if (target === this.refs.debugTapeBtn) {
-        this.emit('debugtape', {})
-        return
-      }
+
       const srcLine = target.closest('[data-src-line]') as HTMLElement | null
       if (srcLine?.dataset.srcLine !== undefined) {
         this.emit('togglelinebp', { line: Number(srcLine.dataset.srcLine) })

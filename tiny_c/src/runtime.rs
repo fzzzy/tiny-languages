@@ -106,6 +106,78 @@ impl<R, W> CHostState<R, W> {
         self.heap_ptr = (end + 7) & !7;
         aligned as i64
     }
+
+    /// Allocate `bytes` from the C heap (returns 0 on OOM).
+    pub fn alloc(&mut self, bytes: usize) -> i64 {
+        self.alloc_heap(bytes)
+    }
+
+    pub fn read_u8(&self, addr: i64) -> Option<u8> {
+        let p = self.check_range(addr, 1).ok()?;
+        Some(self.memory[p])
+    }
+
+    pub fn read_i16(&self, addr: i64) -> Option<i16> {
+        let p = self.check_range(addr, 2).ok()?;
+        Some(i16::from_le_bytes(self.memory[p..p + 2].try_into().ok()?))
+    }
+
+    pub fn read_i32(&self, addr: i64) -> Option<i32> {
+        let p = self.check_range(addr, 4).ok()?;
+        Some(i32::from_le_bytes(self.memory[p..p + 4].try_into().ok()?))
+    }
+
+    pub fn read_i64(&self, addr: i64) -> Option<i64> {
+        let p = self.check_range(addr, 8).ok()?;
+        Some(i64::from_le_bytes(self.memory[p..p + 8].try_into().ok()?))
+    }
+
+    pub fn write_u8(&mut self, addr: i64, val: u8) -> bool {
+        let Ok(p) = self.check_range(addr, 1) else {
+            return false;
+        };
+        self.memory[p] = val;
+        true
+    }
+
+    pub fn write_i16(&mut self, addr: i64, val: i16) -> bool {
+        let Ok(p) = self.check_range(addr, 2) else {
+            return false;
+        };
+        self.memory[p..p + 2].copy_from_slice(&val.to_le_bytes());
+        true
+    }
+
+    pub fn write_i32(&mut self, addr: i64, val: i32) -> bool {
+        let Ok(p) = self.check_range(addr, 4) else {
+            return false;
+        };
+        self.memory[p..p + 4].copy_from_slice(&val.to_le_bytes());
+        true
+    }
+
+    pub fn write_i64(&mut self, addr: i64, val: i64) -> bool {
+        let Ok(p) = self.check_range(addr, 8) else {
+            return false;
+        };
+        self.memory[p..p + 8].copy_from_slice(&val.to_le_bytes());
+        true
+    }
+
+    pub fn read_cstring(&self, addr: i64) -> Option<String> {
+        let bytes = self.read_cstr(addr).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn write_cstring(&mut self, addr: i64, text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let Ok(p) = self.check_range(addr, bytes.len() + 1) else {
+            return false;
+        };
+        self.memory[p..p + bytes.len()].copy_from_slice(bytes);
+        self.memory[p + bytes.len()] = 0;
+        true
+    }
 }
 
 fn as_i64(v: ValueRef<'_>) -> Result<i64, HostError> {
@@ -731,13 +803,32 @@ pub fn find_entry_func(program: &Program) -> FuncId {
 /// `Mac_TickCount`) returns `Err(HostError::UnknownSymbol)` at call time so the
 /// VM executes right up to the missing external call and raises a clean
 /// `Trap::HostCallFailed { symbol, sig_hash, error: HostError::UnknownSymbol }`!
+/// Pluggable external FFI callback for [`DynamicCHost`].
+///
+/// Called whenever the VM executes a `host_call` whose symbol is not one of the
+/// built-in `c.*` runtime functions. Return:
+/// - `Ok(Some(ret_val))` to answer the call with `ret_val`
+/// - `Ok(None)` if the bundle does not define `symbol` (VM traps with `UnknownSymbol`)
+/// - `Err(err)` to raise a host error / trap directly
+pub type ExternalHostFn<R, W> =
+    Box<dyn FnMut(&mut CHostState<R, W>, &str, &[i64]) -> Result<Option<i64>, HostError>>;
+
 pub struct DynamicCHost<R, W> {
     state: CHostState<R, W>,
+    external: Option<ExternalHostFn<R, W>>,
 }
 
 impl<R, W> DynamicCHost<R, W> {
     pub fn new(state: CHostState<R, W>) -> Self {
-        Self { state }
+        Self {
+            state,
+            external: None,
+        }
+    }
+
+    pub fn with_external(mut self, handler: ExternalHostFn<R, W>) -> Self {
+        self.external = Some(handler);
+        self
     }
 
     pub fn state(&self) -> &CHostState<R, W> {
@@ -786,7 +877,25 @@ impl<R: Read + 'static, W: Write + 'static> Host for DynamicCHost<R, W> {
             SYM_STRCMP => h_strcmp(&mut self.state, args, rets, ctx),
             SYM_STRCPY => h_strcpy(&mut self.state, args, rets, ctx),
             SYM_EXIT => h_exit(&mut self.state, args, rets, ctx),
-            _ => Err(HostError::UnknownSymbol),
+            _ => {
+                if let Some(handler) = self.external.as_mut() {
+                    let mut i64_args = Vec::with_capacity(args.len());
+                    for a in args {
+                        i64_args.push(as_i64(*a)?);
+                    }
+                    match handler(&mut self.state, symbol, &i64_args)? {
+                        Some(v) => {
+                            if !rets.is_empty() {
+                                rets[0] = Value::I64(v);
+                            }
+                            Ok(1)
+                        }
+                        None => Err(HostError::UnknownSymbol),
+                    }
+                } else {
+                    Err(HostError::UnknownSymbol)
+                }
+            }
         }
     }
 }

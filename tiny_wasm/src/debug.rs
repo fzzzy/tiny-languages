@@ -182,7 +182,18 @@ impl DebugSession {
     /// Decode and verify a raw `execution_tape` binary (`.tape`) and pause
     /// before its entry function's very first instruction!
     pub fn from_tape(bytes: &[u8]) -> Result<Self, JsValue> {
-        Self::create_from_tape(bytes).map_err(|e| JsValue::from_str(&e))
+        Self::create_from_tape_with_host(bytes, None, None).map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Decode and verify a `.tape` binary with a pluggable JS host bundle
+    /// (`init(ctx)` and `dispatch(ctx, symbol, args)`), paused at entry!
+    pub fn from_tape_with_host(
+        bytes: &[u8],
+        js_init: Option<js_sys::Function>,
+        js_dispatch: Option<js_sys::Function>,
+    ) -> Result<Self, JsValue> {
+        Self::create_from_tape_with_host(bytes, js_init, js_dispatch)
+            .map_err(|e| JsValue::from_str(&e))
     }
 
     /// Return the current paused (or finished) state without executing any instruction.
@@ -373,6 +384,14 @@ impl DebugSession {
 
 impl DebugSession {
     pub fn create_from_tape(bytes: &[u8]) -> Result<Self, String> {
+        Self::create_from_tape_with_host(bytes, None, None)
+    }
+
+    pub fn create_from_tape_with_host(
+        bytes: &[u8],
+        js_init: Option<js_sys::Function>,
+        js_dispatch: Option<js_sys::Function>,
+    ) -> Result<Self, String> {
         let program = Program::decode(bytes).map_err(|e| format!("tape decode error: {e:?}"))?;
         let verified = execution_tape::verifier::verify_program_owned(
             program,
@@ -389,7 +408,8 @@ impl DebugSession {
             ..Limits::default()
         };
         let state = tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg);
-        let mut vm = Vm::new(tiny_c::runtime::DynamicCHost::new(state), limits);
+        let host = crate::host_bundle::make_dynamic_host(state, js_init, js_dispatch)?;
+        let mut vm = Vm::new(host, limits);
         let unit = vm
             .install(Arc::new(verified))
             .map_err(|e| format!("{e:?}"))?;

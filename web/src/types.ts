@@ -56,7 +56,7 @@ export interface TinyReplState {
   disasmTitle: string
   theme: ThemeId
   themeMenuOpen: boolean
-  loadedTapeName: string
-  loadedTapeInfo: string
+  selectedExampleId: string
+  hostName: string
   debug: DebugViewState
 }
