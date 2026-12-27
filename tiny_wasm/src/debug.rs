@@ -49,6 +49,7 @@ type ForthDebugVm = Vm<BoundHost<tiny_forth::runtime::ForthHostState<io::Empty, 
 type LispDebugVm = Vm<BoundHost<tiny_lisp::runtime::LispHostState<Vec<u8>>>>;
 type SchemeDebugVm = Vm<BoundHost<tiny_scheme::runtime::SchemeHostState<Vec<u8>>>>;
 type LogoDebugVm = Vm<BoundHost<tiny_logo::runtime::LogoHostState<Vec<u8>>>>;
+type CDebugVm = Vm<BoundHost<tiny_c::runtime::CHostState<io::Empty, Vec<u8>>>>;
 
 enum DebugVm {
     Basic(BasicDebugVm),
@@ -56,6 +57,7 @@ enum DebugVm {
     Lisp(LispDebugVm),
     Scheme(SchemeDebugVm),
     Logo(LogoDebugVm),
+    C(CDebugVm),
 }
 
 /// Snapshot of a paused (or finished) single-step debug session returned to JS.
@@ -221,6 +223,7 @@ impl DebugSession {
             DebugVm::Lisp(vm) => drive_one(vm, comp_id, &mut self.trace),
             DebugVm::Scheme(vm) => drive_one(vm, comp_id, &mut self.trace),
             DebugVm::Logo(vm) => drive_one(vm, comp_id, &mut self.trace),
+            DebugVm::C(vm) => drive_one(vm, comp_id, &mut self.trace),
         };
         self.apply_outcome(outcome);
         self.build_snapshot()
@@ -267,6 +270,14 @@ impl DebugSession {
                 &mut self.trace,
             ),
             DebugVm::Logo(vm) => drive_step_line(
+                vm,
+                comp_id,
+                &self.source_lines,
+                &self.breakpoints,
+                &self.line_breakpoints,
+                &mut self.trace,
+            ),
+            DebugVm::C(vm) => drive_step_line(
                 vm,
                 comp_id,
                 &self.source_lines,
@@ -332,6 +343,14 @@ impl DebugSession {
                 &mut self.trace,
             ),
             DebugVm::Logo(vm) => drive_until_bp(
+                vm,
+                comp_id,
+                &self.source_lines,
+                &self.breakpoints,
+                &self.line_breakpoints,
+                &mut self.trace,
+            ),
+            DebugVm::C(vm) => drive_until_bp(
                 vm,
                 comp_id,
                 &self.source_lines,
@@ -461,6 +480,27 @@ impl DebugSession {
                         .map_err(|e| format!("{e:?}"))?;
                     (DebugVm::Logo(vm), compiled.program, compiled.source_map, id)
                 }
+                Language::C => {
+                    let parsed =
+                        tiny_c::parser::parse_program(source).map_err(|e| e.to_string())?;
+                    let (compiled, entry) =
+                        tiny_c::compiler::compile_program("debug.c", source, &parsed)
+                            .map_err(|e| e.to_string())?;
+                    let verified = Arc::new(compiled.verified.clone());
+                    let funcs = tiny_c::runtime::build_host_functions::<io::Empty, Vec<u8>>();
+                    let bindings = funcs.bind(&verified).expect("C host sigs match");
+                    let state = tiny_c::runtime::CHostState::new(
+                        io::empty(),
+                        Vec::<u8>::new(),
+                        &compiled.data_segment,
+                    );
+                    let mut vm = Vm::new(bindings.with_state(state), limits);
+                    let unit = vm.install(verified).map_err(|e| format!("{e:?}"))?;
+                    let id = vm
+                        .spawn(FuncRef::new(unit, entry), Vec::new())
+                        .map_err(|e| format!("{e:?}"))?;
+                    (DebugVm::C(vm), compiled.program, compiled.source_map, id)
+                }
             };
 
         let mut source_lines = HashMap::new();
@@ -550,6 +590,15 @@ impl DebugSession {
                 &self.line_breakpoints,
                 &mut self.trace,
             ),
+            DebugVm::C(vm) => drive_step_mode(
+                vm,
+                comp_id,
+                mode,
+                &self.source_lines,
+                &self.breakpoints,
+                &self.line_breakpoints,
+                &mut self.trace,
+            ),
         };
         self.hit_breakpoint = hit_bp;
         self.apply_outcome(outcome);
@@ -582,6 +631,7 @@ impl DebugSession {
                 DebugVm::Lisp(vm) => inspect_vm(vm, id, &self.program),
                 DebugVm::Scheme(vm) => inspect_vm(vm, id, &self.program),
                 DebugVm::Logo(vm) => inspect_vm(vm, id, &self.program),
+                DebugVm::C(vm) => inspect_vm(vm, id, &self.program),
             }
         } else {
             (-1, -1, String::new(), String::new())
@@ -918,6 +968,7 @@ fn format_returned_value(vm: &DebugVm, vals: &[Value]) -> String {
                 v.host().state().format_val(*h, true)
             }
         }
+        (DebugVm::C(_), [Value::I64(code)]) => format!("exit {code}"),
         (DebugVm::Forth(v), _) => {
             let stack = &v.host().state().data_stack;
             let items: Vec<String> = stack.iter().map(i64::to_string).collect();
@@ -973,6 +1024,16 @@ fn inspect_host_state(vm: &DebugVm) -> (String, String, String) {
                 st.segments.len()
             );
             (out, svg, lang_state)
+        }
+        DebugVm::C(v) => {
+            let st = v.host().state();
+            let out = String::from_utf8_lossy(&st.writer).into_owned();
+            let stack_used = st.memory.len().saturating_sub(st.stack_ptr);
+            let lang_state = format!(
+                "sp=0x{:x} ({stack_used} B stack) · heap=0x{:x}",
+                st.stack_ptr, st.heap_ptr
+            );
+            (out, String::new(), lang_state)
         }
     }
 }
@@ -1196,5 +1257,19 @@ mod tests {
         let res = sdbg.continue_run();
         assert!(res.done());
         assert_eq!(res.value(), "42");
+    }
+
+    #[test]
+    fn single_step_c89_fibonacci() {
+        let fib = example_source("c", "fibonacci");
+        let mut dbg = DebugSession::create(Language::C, &fib).unwrap();
+        let s0 = dbg.snapshot();
+        assert!(!s0.done());
+        let s1 = dbg.step_line();
+        assert!(!s1.done());
+        assert!(s1.lang_state().contains("sp=0x"));
+        let fin = dbg.continue_run();
+        assert!(fin.done());
+        assert!(fin.output().contains("fib(10) = 55"));
     }
 }

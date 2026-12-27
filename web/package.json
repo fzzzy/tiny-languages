@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit && mumulib-sfc-check --project tsconfig.json src"
   },
   "dependencies": {
-    "mumulib": "^2.0.0"
+    "mumulib": "^2.1.0"
   },
   "devDependencies": {
     "typescript": "^6.0.3",

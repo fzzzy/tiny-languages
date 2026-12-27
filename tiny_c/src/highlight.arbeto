@@ -1,0 +1,40 @@
+// Syntax highlighting selectors for ANSI C89 (tiny_c).
+block-comment @comment
+line-comment @comment
+preproc-line @keyword
+hex-number @number
+int-number @number
+char-literal @string
+string-literal @string
+ident @variable
+
+// Control-flow keywords
+kw-if @keyword.control
+kw-else @keyword.control
+kw-while @keyword.control
+kw-do @keyword.control
+kw-for @keyword.control
+kw-switch @keyword.control
+kw-case @keyword.control
+kw-default @keyword.control
+kw-break @keyword.control
+kw-continue @keyword.control
+kw-return @keyword.control
+kw-goto @keyword.control
+
+// Type & storage keywords
+kw-void @keyword
+kw-char @keyword
+kw-short @keyword
+kw-int @keyword
+kw-long @keyword
+kw-signed @keyword
+kw-unsigned @keyword
+kw-struct @keyword
+kw-enum @keyword
+kw-typedef @keyword
+kw-sizeof @keyword
+kw-extern @keyword
+kw-static @keyword
+kw-const @keyword
+kw-volatile @keyword

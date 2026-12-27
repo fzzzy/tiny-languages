@@ -1,0 +1,220 @@
+grammar tiny_c
+
+// ANSI C89 trivia: whitespace, /* ... */ block comments, and # preprocessor directives
+// (e.g. `#include <stdio.h>` ignored cleanly so real C89 files parse out of the box).
+rule ws raw = [ \t\r\n]+
+rule block-comment raw = `/*` (!`*/` [\s\S])* `*/`
+rule line-comment raw = `//` [^\r\n]*
+rule preproc-line raw = `#` [^\r\n]*
+rule trivia raw = ws | block-comment | line-comment | preproc-line
+
+// Translation unit (ANSI C89 §3.7)
+rule program = items:external-decl* end-of-file
+rule end-of-file inline = ![\s\S]
+
+rule external-decl = func-def #func_def | func-proto #func_proto | enum-decl #enum_decl | struct-decl #struct_decl | typedef-decl #typedef_decl | global-var-decl #global_var
+
+// Type specifiers & pointers (ANSI C89 §3.5.2)
+rule type-spec = storage:storage-class* base:base-type ptrs:`*`*
+rule storage-class = kw-extern | kw-static | kw-const | kw-volatile | kw-register | kw-auto
+
+rule base-type = struct-type-ref #struct_ref | enum-type-ref #enum_ref | signed-int-type #signed_type | kw-void #void | ident #typedef_name
+
+rule struct-type-ref = kw-struct name:ident
+rule enum-type-ref = kw-enum name:ident
+
+rule signed-int-type = sign:sign-kw? kind:int-kind | sign-only:sign-kw
+rule sign-kw = kw-unsigned #unsigned | kw-signed #signed
+rule int-kind = kw-char #char | kw-short kw-int? #short | kw-long kw-int? #long | kw-int #int
+
+// Struct definition: `struct Point { int x; int y; };`
+rule struct-decl = kw-struct name:ident `{` fields:struct-field* `}` `;`
+rule struct-field = ty:type-spec name:ident arr:array-dim? `;`
+
+// Enum definition: `enum Color { RED, GREEN = 5, BLUE };`
+rule enum-decl = kw-enum name:ident? `{` first:enum-item rest:enum-tail* `,`? `}` `;`
+rule enum-tail = `,` item:enum-item
+rule enum-item = name:ident val:enum-val?
+rule enum-val = `=` expr:assign-expr
+
+// Typedef: `typedef unsigned char uchar;` or `typedef struct Foo Foo;`
+rule typedef-decl = kw-typedef ty:type-spec alias:ident arr:array-dim? `;`
+
+// Function definition & prototype (ANSI C89 §3.7.1)
+rule func-def = ret:type-spec name:ident `(` params:param-list? `)` body:compound-stmt
+rule func-proto = ret:type-spec name:ident `(` params:param-list? `)` `;`
+
+rule param-list = kw-void !param-more #void_params | first:param-decl rest:param-tail*
+rule param-more = `,` | `*` | ident
+rule param-tail = `,` param:param-decl
+rule param-decl = ty:type-spec name:ident? arr:empty-or-sized-dim?
+rule empty-or-sized-dim = `[` size:expr? `]`
+
+// Variable declarations (global & local)
+rule global-var-decl = ty:type-spec first:var-declarator rest:var-decl-tail* `;`
+rule local-var-decl = ty:type-spec first:var-declarator rest:var-decl-tail* `;`
+rule var-decl-tail = `,` ptrs:`*`* decl:var-declarator
+rule var-declarator = name:ident arr:array-dim? init:var-init?
+rule array-dim = `[` size:assign-expr? `]`
+rule var-init = `=` value:initializer
+rule initializer = `{` first:assign-expr rest:init-tail* `,`? `}` #array_init | expr:assign-expr #expr_init
+rule init-tail = `,` item:assign-expr
+
+// Statements (ANSI C89 §3.6)
+rule compound-stmt = `{` items:block-item* `}`
+rule block-item = local-var-decl #decl | stmt #stmt
+
+rule stmt = compound-stmt #compound | if-stmt #if | while-stmt #while | do-while-stmt #do_while | for-stmt #for | switch-stmt #switch | return-stmt #return | break-stmt #break | continue-stmt #continue | empty-stmt #empty | expr-stmt #expr
+
+rule if-stmt = kw-if `(` cond:expr `)` then_branch:stmt else_branch:else-clause?
+rule else-clause = kw-else branch:stmt
+
+rule while-stmt = kw-while `(` cond:expr `)` body:stmt
+rule do-while-stmt = kw-do body:stmt kw-while `(` cond:expr `)` `;`
+rule for-stmt = kw-for `(` init:for-init? `;` cond:expr? `;` step:expr? `)` body:stmt
+rule for-init = expr
+
+rule switch-stmt = kw-switch `(` cond:expr `)` `{` cases:switch-clause* `}`
+rule switch-clause = kw-case val:assign-expr `:` body:stmt* #case | kw-default `:` body:stmt* #default
+
+rule return-stmt = kw-return val:expr? `;`
+rule break-stmt = kw-break `;`
+rule continue-stmt = kw-continue `;`
+rule empty-stmt = `;`
+rule expr-stmt = expr:expr `;`
+
+// Expressions (ANSI C89 §3.3 — full 15-level precedence hierarchy!)
+rule expr = first:assign-expr rest:comma-tail*
+rule comma-tail = `,` rhs:assign-expr
+
+rule assign-expr = lhs:unary-expr op:assign-op rhs:assign-expr #assign | cond-expr #cond
+rule assign-op = `<<=` #shl_eq | `>>=` #shr_eq | `+=` #add_eq | `-=` #sub_eq | `*=` #mul_eq | `/=` #div_eq | `%=` #mod_eq | `&=` #and_eq | `^=` #xor_eq | `|=` #or_eq | `=` !`=` #eq
+
+rule cond-expr = cond:log-or-expr `?` then_e:expr `:` else_e:cond-expr #ternary | log-or-expr #plain
+
+rule log-or-expr = lhs:log-or-expr ^`||` rhs:log-and-expr #or | log-and-expr #term
+rule log-and-expr = lhs:log-and-expr ^`&&` rhs:bit-or-expr #and | bit-or-expr #term
+rule bit-or-expr = lhs:bit-or-expr ^bit-or-op rhs:bit-xor-expr #bitor | bit-xor-expr #term
+rule bit-or-op = `|` !`|` !`=`
+rule bit-xor-expr = lhs:bit-xor-expr ^bit-xor-op rhs:bit-and-expr #bitxor | bit-and-expr #term
+rule bit-xor-op = `^` !`=`
+rule bit-and-expr = lhs:bit-and-expr ^bit-and-op rhs:eq-expr #bitand | eq-expr #term
+rule bit-and-op = `&` !`&` !`=`
+
+rule eq-expr = lhs:eq-expr op:^eq-op rhs:rel-expr #eq | rel-expr #term
+rule eq-op = `==` #eq | `!=` #ne
+
+rule rel-expr = lhs:rel-expr op:^rel-op rhs:shift-expr #rel | shift-expr #term
+rule rel-op = `<=` #le | `>=` #ge | `<` !`<` #lt | `>` !`>` #gt
+
+rule shift-expr = lhs:shift-expr op:^shift-op rhs:add-expr #shift | add-expr #term
+rule shift-op = `<<` !`=` #shl | `>>` !`=` #shr
+
+rule add-expr = lhs:add-expr op:^add-op rhs:mul-expr #add | mul-expr #term
+rule add-op = `+` !`+` !`=` #plus | `-` !`-` !`=` !`>` #minus
+
+rule mul-expr = lhs:mul-expr op:^mul-op rhs:cast-expr #mul | cast-expr #term
+rule mul-op = `*` !`=` #star | `/` !`=` #slash | `%` !`=` #percent
+
+rule cast-expr = `(` ty:cast-type `)` val:cast-expr #cast | unary-expr #unary
+rule cast-type = base:cast-base-type ptrs:`*`*
+rule cast-base-type = struct-type-ref #struct_ref | enum-type-ref #enum_ref | signed-int-type #signed_type | kw-void #void
+
+rule unary-expr = sizeof-expr #sizeof | `++` operand:unary-expr #pre_inc | `--` operand:unary-expr #pre_dec | op:unary-op operand:cast-expr #unary | postfix-expr #postfix
+rule unary-op = `&` !`&` #addr | `*` #deref | `+` !`+` #pos | `-` !`-` #neg | `~` #bitnot | `!` !`=` #lognot
+
+rule sizeof-expr = kw-sizeof `(` ty:cast-type `)` #sizeof_type | kw-sizeof `(` expr:expr `)` #sizeof_expr | kw-sizeof operand:unary-expr #sizeof_unary
+
+rule postfix-expr = base:primary ops:postfix-op*
+rule postfix-op = `(` args:arg-list? `)` #call | `[` idx:expr `]` #index | `->` field:ident #arrow | `.` field:ident #dot | `++` #post_inc | `--` #post_dec
+rule arg-list = first:assign-expr rest:arg-tail*
+rule arg-tail = `,` arg:assign-expr
+
+rule primary = `(` inner:expr `)` #paren | hex-number #hex | int-number #int | char-literal #char | string-literal #string | ident #ident
+
+// Lexical tokens
+rule hex-number = hex-number-raw
+rule hex-number-raw raw = (`0x` | `0X`) [0-9a-fA-F]+ ([uUlL])*
+
+rule int-number = int-number-raw
+rule int-number-raw raw = [0-9]+ ([uUlL])*
+
+rule char-literal = char-literal-raw
+rule char-literal-raw raw = `'` (`\` [^\r\n] | [^'\\\r\n]) `'`
+
+rule string-literal = string-part+
+rule string-part = string-part-raw
+rule string-part-raw raw = `"` (`\` [^\r\n] | [^"\\\r\n])* `"`
+
+rule ident = !keyword ident-raw
+rule ident-raw raw = [A-Za-z_] [A-Za-z0-9_]*
+
+// ANSI C89 Keywords (§3.1.1)
+rule keyword = kw-auto | kw-break | kw-case | kw-char | kw-const | kw-continue | kw-default | kw-do | kw-double | kw-else | kw-enum | kw-extern | kw-float | kw-for | kw-goto | kw-if | kw-int | kw-long | kw-register | kw-return | kw-short | kw-signed | kw-sizeof | kw-static | kw-struct | kw-switch | kw-typedef | kw-union | kw-unsigned | kw-void | kw-volatile | kw-while
+
+rule kw-auto = kw-auto-raw
+rule kw-auto-raw raw = `auto` ![A-Za-z0-9_]
+rule kw-break = kw-break-raw
+rule kw-break-raw raw = `break` ![A-Za-z0-9_]
+rule kw-case = kw-case-raw
+rule kw-case-raw raw = `case` ![A-Za-z0-9_]
+rule kw-char = kw-char-raw
+rule kw-char-raw raw = `char` ![A-Za-z0-9_]
+rule kw-const = kw-const-raw
+rule kw-const-raw raw = `const` ![A-Za-z0-9_]
+rule kw-continue = kw-continue-raw
+rule kw-continue-raw raw = `continue` ![A-Za-z0-9_]
+rule kw-default = kw-default-raw
+rule kw-default-raw raw = `default` ![A-Za-z0-9_]
+rule kw-do = kw-do-raw
+rule kw-do-raw raw = `do` ![A-Za-z0-9_]
+rule kw-double = kw-double-raw
+rule kw-double-raw raw = `double` ![A-Za-z0-9_]
+rule kw-else = kw-else-raw
+rule kw-else-raw raw = `else` ![A-Za-z0-9_]
+rule kw-enum = kw-enum-raw
+rule kw-enum-raw raw = `enum` ![A-Za-z0-9_]
+rule kw-extern = kw-extern-raw
+rule kw-extern-raw raw = `extern` ![A-Za-z0-9_]
+rule kw-float = kw-float-raw
+rule kw-float-raw raw = `float` ![A-Za-z0-9_]
+rule kw-for = kw-for-raw
+rule kw-for-raw raw = `for` ![A-Za-z0-9_]
+rule kw-goto = kw-goto-raw
+rule kw-goto-raw raw = `goto` ![A-Za-z0-9_]
+rule kw-if = kw-if-raw
+rule kw-if-raw raw = `if` ![A-Za-z0-9_]
+rule kw-int = kw-int-raw
+rule kw-int-raw raw = `int` ![A-Za-z0-9_]
+rule kw-long = kw-long-raw
+rule kw-long-raw raw = `long` ![A-Za-z0-9_]
+rule kw-register = kw-register-raw
+rule kw-register-raw raw = `register` ![A-Za-z0-9_]
+rule kw-return = kw-return-raw
+rule kw-return-raw raw = `return` ![A-Za-z0-9_]
+rule kw-short = kw-short-raw
+rule kw-short-raw raw = `short` ![A-Za-z0-9_]
+rule kw-signed = kw-signed-raw
+rule kw-signed-raw raw = `signed` ![A-Za-z0-9_]
+rule kw-sizeof = kw-sizeof-raw
+rule kw-sizeof-raw raw = `sizeof` ![A-Za-z0-9_]
+rule kw-static = kw-static-raw
+rule kw-static-raw raw = `static` ![A-Za-z0-9_]
+rule kw-struct = kw-struct-raw
+rule kw-struct-raw raw = `struct` ![A-Za-z0-9_]
+rule kw-switch = kw-switch-raw
+rule kw-switch-raw raw = `switch` ![A-Za-z0-9_]
+rule kw-typedef = kw-typedef-raw
+rule kw-typedef-raw raw = `typedef` ![A-Za-z0-9_]
+rule kw-union = kw-union-raw
+rule kw-union-raw raw = `union` ![A-Za-z0-9_]
+rule kw-unsigned = kw-unsigned-raw
+rule kw-unsigned-raw raw = `unsigned` ![A-Za-z0-9_]
+rule kw-void = kw-void-raw
+rule kw-void-raw raw = `void` ![A-Za-z0-9_]
+rule kw-volatile = kw-volatile-raw
+rule kw-volatile-raw raw = `volatile` ![A-Za-z0-9_]
+rule kw-while = kw-while-raw
+rule kw-while-raw raw = `while` ![A-Za-z0-9_]
+
+end

@@ -5,6 +5,7 @@ members = [
     "tiny_lisp",
     "tiny_scheme",
     "tiny_logo",
+    "tiny_c",
     "guest_cov",
     "tiny_wasm",
 ]

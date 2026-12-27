@@ -851,6 +851,7 @@
         <button type="button" class="tab" role="tab" data-lang="lisp" aria-selected="false">Lisp</button>
         <button type="button" class="tab" role="tab" data-lang="scheme" aria-selected="true">Scheme</button>
         <button type="button" class="tab" role="tab" data-lang="logo" aria-selected="false">Logo</button>
+        <button type="button" class="tab" role="tab" data-lang="c" aria-selected="false">C89</button>
       </div>
       <div class="theme-wrap" data-ref="themeWrap">
         <button
@@ -1185,12 +1186,6 @@
       debug: EMPTY_DEBUG,
     }
 
-    #lastLang = ''
-    #lastExamples: readonly ExampleOption[] | null = null
-    #lastSvg = ''
-    #lastDisasmKey = ''
-    #lastSourceKey = ''
-    #lastEntries: readonly unknown[] | null = null
     #histories: Record<string, string[]> = {}
     #histIdx = 0
     #collapsed: Record<SectionId, boolean> = {
@@ -1294,8 +1289,6 @@
       return !this.state.debug.langState
     }
 
-    #windowBound = false
-
     #onWindowKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && this.#zoomed !== null) {
         event.preventDefault()
@@ -1304,22 +1297,33 @@
       }
     }
 
-    onMount(): void {
-      if (!this.#windowBound) {
-        this.#windowBound = true
-        window.addEventListener('keydown', this.#onWindowKeyDown)
+    onMount(): () => void {
+      window.addEventListener('keydown', this.#onWindowKeyDown)
+      this.#syncDom(null)
+      return () => {
+        window.removeEventListener('keydown', this.#onWindowKeyDown)
       }
-      this.#syncDom()
     }
 
-    onRender(): void {
-      this.#syncDom()
+    onUpdate(prev: Readonly<TinyReplState>): void {
+      this.#syncDom(prev)
     }
 
-    #syncDom(): void {
+    #disasmKey(s: Readonly<TinyReplState>): string {
+      const d = s.debug
+      return `${s.disasm}|${d.active ? `${d.funcId}:${d.pc}:${d.breakpoints.join(',')}` : ''}`
+    }
+
+    #sourceKey(s: Readonly<TinyReplState>): string {
+      const d = s.debug
+      return d.active
+        ? `${d.source}|${d.done ? 0 : d.sourceLine}|${d.lineBreakpoints.join(',')}`
+        : ''
+    }
+
+    #syncDom(prev: Readonly<TinyReplState> | null): void {
       const lang = this.state.language
-      if (lang !== this.#lastLang) {
-        this.#lastLang = lang
+      if (!prev || lang !== prev.language) {
         const hist = this.#histories[lang] ?? []
         this.#histories[lang] = hist
         this.#histIdx = hist.length
@@ -1331,8 +1335,7 @@
         ;(this.refs.input as HTMLTextAreaElement).focus()
       }
 
-      if (this.state.examples !== this.#lastExamples) {
-        this.#lastExamples = this.state.examples
+      if (!prev || this.state.examples !== prev.examples) {
         const select = this.refs.exampleSelect as HTMLSelectElement
         select.replaceChildren()
         for (const ex of this.state.examples as ExampleOption[]) {
@@ -1343,16 +1346,12 @@
         }
       }
 
-      if (this.state.svg !== this.#lastSvg) {
-        this.#lastSvg = this.state.svg
+      if (!prev || this.state.svg !== prev.svg) {
         ;(this.refs.canvasBody as HTMLElement).innerHTML = this.state.svg
       }
 
       const d = this.state.debug
-      const bpKey = d.breakpoints.join(',')
-      const disasmKey = `${this.state.disasm}|${d.active ? `${d.funcId}:${d.pc}:${bpKey}` : ''}`
-      if (disasmKey !== this.#lastDisasmKey) {
-        this.#lastDisasmKey = disasmKey
+      if (!prev || this.#disasmKey(this.state) !== this.#disasmKey(prev)) {
         this.#renderDisasm(
           this.state.disasm,
           d.active && !d.done ? d.funcId : -1,
@@ -1362,11 +1361,7 @@
         )
       }
 
-      const srcKey = d.active
-        ? `${d.source}|${d.done ? 0 : d.sourceLine}|${d.lineBreakpoints.join(',')}`
-        : ''
-      if (srcKey !== this.#lastSourceKey) {
-        this.#lastSourceKey = srcKey
+      if (!prev || this.#sourceKey(this.state) !== this.#sourceKey(prev)) {
         this.#renderSource(
           d.source,
           d.sourceSpans,
@@ -1375,8 +1370,7 @@
         )
       }
 
-      if (this.state.entries !== this.#lastEntries) {
-        this.#lastEntries = this.state.entries
+      if (!prev || this.state.entries !== prev.entries) {
         this.#renderEntries()
         const transcript = this.refs.transcript as HTMLElement
         transcript.scrollTop = transcript.scrollHeight

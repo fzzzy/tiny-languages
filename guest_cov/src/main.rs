@@ -718,6 +718,35 @@ fn write_json(out_path: &Path, reports: &[GuestFileReport]) -> io::Result<()> {
     std::fs::write(out_path, json)
 }
 
+fn trace_c(root: &Path, rel: &str) -> Result<GuestFileReport, Box<dyn std::error::Error>> {
+    let source = std::fs::read_to_string(root.join(rel))?;
+    let parsed = tiny_c::parser::parse_program(&source)?;
+    let (compiled, entry) = tiny_c::compiler::compile_program(rel, &source, &parsed)?;
+    let mut sink = PcHitSink::default();
+    let state =
+        tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &compiled.data_segment);
+    let limits = Limits {
+        fuel: 5_000_000,
+        ..Limits::default()
+    };
+    tiny_c::runtime::run_compiled_traced(
+        &compiled,
+        entry,
+        state,
+        limits,
+        TraceMask::INSTR,
+        Some(&mut sink),
+    )?;
+    collect_line_coverage(
+        "tiny_c",
+        rel,
+        &source,
+        &compiled.verified,
+        &compiled.source_map,
+        &sink,
+    )
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out_path = std::env::args()
         .nth(1)
@@ -808,6 +837,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         trace_logo(root, "tiny_logo/examples/koch.logo")?,
         trace_logo(root, "tiny_logo/examples/tree.logo")?,
         trace_logo(root, "tiny_logo/examples/polyspi.logo")?,
+        // Tiny C (ANSI C89 examples!)
+        trace_c(root, "tiny_c/examples/fibonacci.c")?,
+        trace_c(root, "tiny_c/examples/quicksort.c")?,
     ];
 
     write_json(&out_path, &reports)?;

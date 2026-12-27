@@ -6,7 +6,7 @@ import './style.css'
 
 customElements.define('tiny-repl', mumuElement(TinyRepl))
 
-type LangId = 'basic' | 'forth' | 'lisp' | 'scheme' | 'logo'
+type LangId = 'basic' | 'forth' | 'lisp' | 'scheme' | 'logo' | 'c'
 
 const THEME_STORAGE_KEY = 'tiny-languages-theme'
 const SLOW_MO_INTERVAL_MS = 1000 / 16
@@ -79,6 +79,10 @@ const EXAMPLES: Record<LangId, ExampleSpec[]> = {
     { id: 'tree', label: 'Fractal Tree (tree.logo)' },
     { id: 'polyspi', label: 'Polyspi Spiral (polyspi.logo)' },
   ],
+  c: [
+    { id: 'fibonacci', label: 'Fibonacci (fibonacci.c)' },
+    { id: 'quicksort', label: 'Quicksort (quicksort.c)' },
+  ],
 }
 
 const BANNERS: Record<LangId, string> = {
@@ -92,6 +96,8 @@ const BANNERS: Record<LangId, string> = {
     'R7RS-small Scheme (bignums, rationals, complex, hygienic macros) — try (expt 2 100) or (define ...)',
   logo:
     'UCBLogo Turtle Graphics — try REPEAT 36 [REPEAT 4 [FD 80 RT 90] RT 10] or CS to clear.',
+  c:
+    'ANSI C89 (ISO C90) — define functions/structs (`int sq(int x) { return x*x; }`), evaluate expressions (`sq(7)`), or load a full example.',
 }
 
 interface AppState {
@@ -119,6 +125,7 @@ class ReplApp extends App<AppState> {
       lisp: [],
       scheme: [],
       logo: [],
+      c: [],
     },
     svg: '',
     showBytecode: false,

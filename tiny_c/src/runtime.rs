@@ -1,0 +1,756 @@
+//! Host ABI bindings and runner for executing compiled ANSI C89 tapes on
+//! `execution_tape::vm::Vm`.
+//!
+//! Linear memory layout (default 1 MiB):
+//! - `[0 .. static_len)`        : NULL guard (0..8) + string literals + globals
+//! - `[heap_start .. sp)`       : bump/malloc heap (grows upward)
+//! - `[sp .. memory.len())`     : call-frame local stack (grows downward)
+
+use crate::compiler::{
+    CompiledC, DataSegment, SYM_CALLOC, SYM_EXIT, SYM_FRAME_POP, SYM_FRAME_PUSH, SYM_FREE,
+    SYM_GETCHAR, SYM_LOAD8S, SYM_LOAD8U, SYM_LOAD16S, SYM_LOAD16U, SYM_LOAD32S, SYM_LOAD32U,
+    SYM_LOAD64, SYM_MALLOC, SYM_MEMCPY, SYM_MEMSET, SYM_PRINTF_ARG, SYM_PRINTF_FLUSH, SYM_PUTCHAR,
+    SYM_PUTS, SYM_STORE8, SYM_STORE16, SYM_STORE32, SYM_STORE64, SYM_STRCMP, SYM_STRCPY,
+    SYM_STRLEN, TRAP_EXIT,
+};
+use execution_tape::host::{HostContext, HostError, HostSig, ValueRef};
+use execution_tape::host_binding::HostFunctions;
+use execution_tape::program::ValueType;
+use execution_tape::trace::TraceMask;
+use execution_tape::value::{FuncId, FuncRef, Value};
+use execution_tape::vm::{Limits, Trap, TrapInfo, Vm};
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::sync::Arc;
+
+/// Type alias for a `Vm` bound to [`CHostState`].
+pub type CVm<R, W> = Vm<execution_tape::host_binding::BoundHost<CHostState<R, W>>>;
+
+/// Default linear C memory size (1 MiB).
+const DEFAULT_MEM_BYTES: usize = 1024 * 1024;
+
+/// Mutable C89 VM host state (linear byte memory, stack pointer, heap bump
+/// pointer, staged `printf` varargs, exit status, and I/O streams).
+pub struct CHostState<R, W> {
+    pub reader: R,
+    pub writer: W,
+    pub scripted_input: VecDeque<u8>,
+    pub memory: Vec<u8>,
+    pub heap_ptr: usize,
+    pub stack_ptr: usize,
+    pub printf_args: Vec<i64>,
+    pub exit_code: Option<i64>,
+}
+
+impl<R, W> CHostState<R, W> {
+    pub fn new(reader: R, writer: W, data: &DataSegment) -> Self {
+        let mem_size = DEFAULT_MEM_BYTES.max(data.bytes.len() + 65_536);
+        let mut memory = vec![0u8; mem_size];
+        memory[..data.bytes.len()].copy_from_slice(&data.bytes);
+        let heap_ptr = (data.bytes.len() + 15) & !15;
+        Self {
+            reader,
+            writer,
+            scripted_input: VecDeque::new(),
+            memory,
+            heap_ptr,
+            stack_ptr: mem_size,
+            printf_args: Vec::new(),
+            exit_code: None,
+        }
+    }
+
+    pub fn with_input(mut self, bytes: impl IntoIterator<Item = u8>) -> Self {
+        self.scripted_input.extend(bytes);
+        self
+    }
+
+    fn check_range(&self, addr: i64, len: usize) -> Result<usize, HostError> {
+        if addr <= 0 {
+            return Err(HostError::Failed);
+        }
+        let start = addr as usize;
+        let end = start.checked_add(len).ok_or(HostError::Failed)?;
+        if end > self.memory.len() {
+            return Err(HostError::Failed);
+        }
+        Ok(start)
+    }
+
+    fn read_cstr(&self, addr: i64) -> Result<Vec<u8>, HostError> {
+        if addr <= 0 {
+            return Err(HostError::Failed);
+        }
+        let mut pos = addr as usize;
+        let mut out = Vec::new();
+        while pos < self.memory.len() {
+            let b = self.memory[pos];
+            if b == 0 {
+                return Ok(out);
+            }
+            out.push(b);
+            pos += 1;
+        }
+        Err(HostError::Failed)
+    }
+
+    fn alloc_heap(&mut self, bytes: usize) -> i64 {
+        let size = bytes.max(1);
+        let aligned = (self.heap_ptr + 7) & !7;
+        let Some(end) = aligned.checked_add(size) else {
+            return 0;
+        };
+        if end > self.stack_ptr {
+            return 0;
+        }
+        self.heap_ptr = (end + 7) & !7;
+        aligned as i64
+    }
+}
+
+fn as_i64(v: ValueRef<'_>) -> Result<i64, HostError> {
+    match v {
+        ValueRef::I64(n) => Ok(n),
+        _ => Err(HostError::Failed),
+    }
+}
+
+fn h_load8s<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 1)?;
+    rets[0] = Value::I64(i64::from(s.memory[p] as i8));
+    Ok(1)
+}
+
+fn h_load8u<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 1)?;
+    rets[0] = Value::I64(i64::from(s.memory[p]));
+    Ok(1)
+}
+
+fn h_load16s<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 2)?;
+    let v = i16::from_le_bytes(s.memory[p..p + 2].try_into().expect("2 bytes"));
+    rets[0] = Value::I64(i64::from(v));
+    Ok(1)
+}
+
+fn h_load16u<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 2)?;
+    let v = u16::from_le_bytes(s.memory[p..p + 2].try_into().expect("2 bytes"));
+    rets[0] = Value::I64(i64::from(v));
+    Ok(1)
+}
+
+fn h_load32s<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 4)?;
+    let v = i32::from_le_bytes(s.memory[p..p + 4].try_into().expect("4 bytes"));
+    rets[0] = Value::I64(i64::from(v));
+    Ok(1)
+}
+
+fn h_load32u<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 4)?;
+    let v = u32::from_le_bytes(s.memory[p..p + 4].try_into().expect("4 bytes"));
+    rets[0] = Value::I64(i64::from(v));
+    Ok(1)
+}
+
+fn h_load64<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 8)?;
+    let v = i64::from_le_bytes(s.memory[p..p + 8].try_into().expect("8 bytes"));
+    rets[0] = Value::I64(v);
+    Ok(1)
+}
+
+fn h_store8<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 1)?;
+    s.memory[p] = as_i64(args[1])? as u8;
+    Ok(1)
+}
+
+fn h_store16<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 2)?;
+    let v = as_i64(args[1])? as i16;
+    s.memory[p..p + 2].copy_from_slice(&v.to_le_bytes());
+    Ok(1)
+}
+
+fn h_store32<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 4)?;
+    let v = as_i64(args[1])? as i32;
+    s.memory[p..p + 4].copy_from_slice(&v.to_le_bytes());
+    Ok(1)
+}
+
+fn h_store64<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let p = s.check_range(as_i64(args[0])?, 8)?;
+    let v = as_i64(args[1])?;
+    s.memory[p..p + 8].copy_from_slice(&v.to_le_bytes());
+    Ok(1)
+}
+
+fn h_frame_push<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let size = as_i64(args[0])?;
+    if size < 0 {
+        return Err(HostError::Failed);
+    }
+    let sz = size as usize;
+    let new_sp = s.stack_ptr.checked_sub(sz).ok_or(HostError::Failed)?;
+    if new_sp < s.heap_ptr {
+        return Err(HostError::Failed);
+    }
+    s.memory[new_sp..s.stack_ptr].fill(0);
+    s.stack_ptr = new_sp;
+    rets[0] = Value::I64(new_sp as i64);
+    Ok(1)
+}
+
+fn h_frame_pop<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let size = as_i64(args[0])?;
+    if size < 0 {
+        return Err(HostError::Failed);
+    }
+    let new_sp = s
+        .stack_ptr
+        .checked_add(size as usize)
+        .ok_or(HostError::Failed)?;
+    if new_sp > s.memory.len() {
+        return Err(HostError::Failed);
+    }
+    s.stack_ptr = new_sp;
+    Ok(1)
+}
+
+fn h_putchar<R, W: Write>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let ch = as_i64(args[0])? as u8;
+    s.writer.write_all(&[ch]).map_err(|_| HostError::Failed)?;
+    rets[0] = Value::I64(i64::from(ch));
+    Ok(1)
+}
+
+fn h_getchar<R: Read, W>(
+    s: &mut CHostState<R, W>,
+    _args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    if let Some(b) = s.scripted_input.pop_front() {
+        rets[0] = Value::I64(i64::from(b));
+        return Ok(1);
+    }
+    let mut buf = [0u8; 1];
+    match s.reader.read(&mut buf) {
+        Ok(0) => {
+            rets[0] = Value::I64(-1); // EOF
+            Ok(1)
+        }
+        Ok(_) => {
+            rets[0] = Value::I64(i64::from(buf[0]));
+            Ok(1)
+        }
+        Err(_) => Err(HostError::Failed),
+    }
+}
+
+fn h_puts<R, W: Write>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let bytes = s.read_cstr(as_i64(args[0])?)?;
+    s.writer.write_all(&bytes).map_err(|_| HostError::Failed)?;
+    s.writer.write_all(b"\n").map_err(|_| HostError::Failed)?;
+    rets[0] = Value::I64((bytes.len() + 1) as i64);
+    Ok(1)
+}
+
+fn h_printf_arg<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    s.printf_args.push(as_i64(args[0])?);
+    Ok(1)
+}
+
+fn h_printf_flush<R, W: Write>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let fmt_bytes = s.read_cstr(as_i64(args[0])?)?;
+    let fmt_str = String::from_utf8_lossy(&fmt_bytes).into_owned();
+    let staged = std::mem::take(&mut s.printf_args);
+    let mut arg_idx = 0usize;
+    let mut out = String::new();
+    let chars: Vec<char> = fmt_str.chars().collect();
+    let mut i = 0usize;
+
+    while i < chars.len() {
+        if chars[i] != '%' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= chars.len() {
+            break;
+        }
+        if chars[i] == '%' {
+            out.push('%');
+            i += 1;
+            continue;
+        }
+        let mut left_align = false;
+        let mut zero_pad = false;
+        while i < chars.len() && matches!(chars[i], '-' | '0' | '+' | ' ') {
+            if chars[i] == '-' {
+                left_align = true;
+            } else if chars[i] == '0' {
+                zero_pad = true;
+            }
+            i += 1;
+        }
+        let mut width = 0usize;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            width = width * 10 + (chars[i] as usize - '0' as usize);
+            i += 1;
+        }
+        while i < chars.len() && matches!(chars[i], 'l' | 'h') {
+            i += 1;
+        }
+        if i >= chars.len() {
+            break;
+        }
+        let spec = chars[i];
+        i += 1;
+        let val = staged.get(arg_idx).copied().unwrap_or(0);
+        arg_idx += 1;
+
+        let formatted = match spec {
+            'd' | 'i' => format!("{val}"),
+            'u' => format!("{}", val as u64),
+            'x' => format!("{:x}", val as u64),
+            'X' => format!("{:X}", val as u64),
+            'o' => format!("{:o}", val as u64),
+            'p' => format!("0x{:x}", val as u64),
+            'c' => ((val as u8) as char).to_string(),
+            's' => {
+                if val == 0 {
+                    "(null)".to_string()
+                } else {
+                    let bytes = s.read_cstr(val)?;
+                    String::from_utf8_lossy(&bytes).into_owned()
+                }
+            }
+            other => format!("%{other}"),
+        };
+
+        if width > formatted.len() {
+            let pad_len = width - formatted.len();
+            let pad_ch = if zero_pad && !left_align { '0' } else { ' ' };
+            if left_align {
+                out.push_str(&formatted);
+                for _ in 0..pad_len {
+                    out.push(' ');
+                }
+            } else {
+                for _ in 0..pad_len {
+                    out.push(pad_ch);
+                }
+                out.push_str(&formatted);
+            }
+        } else {
+            out.push_str(&formatted);
+        }
+    }
+
+    s.writer
+        .write_all(out.as_bytes())
+        .map_err(|_| HostError::Failed)?;
+    rets[0] = Value::I64(out.len() as i64);
+    Ok(1)
+}
+
+fn h_malloc<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let n = as_i64(args[0])?;
+    let ptr = if n < 0 { 0 } else { s.alloc_heap(n as usize) };
+    rets[0] = Value::I64(ptr);
+    Ok(1)
+}
+
+fn h_calloc<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let count = as_i64(args[0])?;
+    let size = as_i64(args[1])?;
+    let ptr = if count < 0 || size < 0 {
+        0
+    } else if let Some(total) = (count as usize).checked_mul(size as usize) {
+        let p = s.alloc_heap(total);
+        if p != 0 {
+            s.memory[p as usize..p as usize + total].fill(0);
+        }
+        p
+    } else {
+        0
+    };
+    rets[0] = Value::I64(ptr);
+    Ok(1)
+}
+
+fn h_free<R, W>(
+    _s: &mut CHostState<R, W>,
+    _args: &[ValueRef<'_>],
+    _rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    Ok(1)
+}
+
+fn h_memcpy<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let dst = as_i64(args[0])?;
+    let src = as_i64(args[1])?;
+    let n = as_i64(args[2])?;
+    if n < 0 {
+        return Err(HostError::Failed);
+    }
+    let len = n as usize;
+    if len > 0 {
+        let dp = s.check_range(dst, len)?;
+        let sp = s.check_range(src, len)?;
+        let tmp = s.memory[sp..sp + len].to_vec();
+        s.memory[dp..dp + len].copy_from_slice(&tmp);
+    }
+    rets[0] = Value::I64(dst);
+    Ok(1)
+}
+
+fn h_memset<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let dst = as_i64(args[0])?;
+    let val = as_i64(args[1])? as u8;
+    let n = as_i64(args[2])?;
+    if n < 0 {
+        return Err(HostError::Failed);
+    }
+    let len = n as usize;
+    if len > 0 {
+        let dp = s.check_range(dst, len)?;
+        s.memory[dp..dp + len].fill(val);
+    }
+    rets[0] = Value::I64(dst);
+    Ok(1)
+}
+
+fn h_strlen<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let bytes = s.read_cstr(as_i64(args[0])?)?;
+    rets[0] = Value::I64(bytes.len() as i64);
+    Ok(1)
+}
+
+fn h_strcmp<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let a = s.read_cstr(as_i64(args[0])?)?;
+    let b = s.read_cstr(as_i64(args[1])?)?;
+    let cmp = match a.cmp(&b) {
+        std::cmp::Ordering::Less => -1,
+        std::cmp::Ordering::Equal => 0,
+        std::cmp::Ordering::Greater => 1,
+    };
+    rets[0] = Value::I64(cmp);
+    Ok(1)
+}
+
+fn h_strcpy<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    let dst = as_i64(args[0])?;
+    let bytes = s.read_cstr(as_i64(args[1])?)?;
+    let dp = s.check_range(dst, bytes.len() + 1)?;
+    s.memory[dp..dp + bytes.len()].copy_from_slice(&bytes);
+    s.memory[dp + bytes.len()] = 0;
+    rets[0] = Value::I64(dst);
+    Ok(1)
+}
+
+fn h_exit<R, W>(
+    s: &mut CHostState<R, W>,
+    args: &[ValueRef<'_>],
+    _rets: &mut [Value],
+    _: HostContext<'_, '_>,
+) -> Result<u64, HostError> {
+    s.exit_code = Some(as_i64(args[0])?);
+    Ok(1)
+}
+
+pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
+-> HostFunctions<CHostState<R, W>> {
+    let mut f = HostFunctions::new();
+    let i1_to_i1 = || HostSig {
+        args: vec![ValueType::I64],
+        rets: vec![ValueType::I64],
+    };
+    let i2_to_0 = || HostSig {
+        args: vec![ValueType::I64, ValueType::I64],
+        rets: vec![],
+    };
+    let i2_to_i1 = || HostSig {
+        args: vec![ValueType::I64, ValueType::I64],
+        rets: vec![ValueType::I64],
+    };
+    let i3_to_i1 = || HostSig {
+        args: vec![ValueType::I64, ValueType::I64, ValueType::I64],
+        rets: vec![ValueType::I64],
+    };
+    f.register(SYM_LOAD8S, i1_to_i1(), h_load8s)
+        .expect("load8s");
+    f.register(SYM_LOAD8U, i1_to_i1(), h_load8u)
+        .expect("load8u");
+    f.register(SYM_LOAD16S, i1_to_i1(), h_load16s)
+        .expect("load16s");
+    f.register(SYM_LOAD16U, i1_to_i1(), h_load16u)
+        .expect("load16u");
+    f.register(SYM_LOAD32S, i1_to_i1(), h_load32s)
+        .expect("load32s");
+    f.register(SYM_LOAD32U, i1_to_i1(), h_load32u)
+        .expect("load32u");
+    f.register(SYM_LOAD64, i1_to_i1(), h_load64)
+        .expect("load64");
+    f.register(SYM_STORE8, i2_to_0(), h_store8).expect("store8");
+    f.register(SYM_STORE16, i2_to_0(), h_store16)
+        .expect("store16");
+    f.register(SYM_STORE32, i2_to_0(), h_store32)
+        .expect("store32");
+    f.register(SYM_STORE64, i2_to_0(), h_store64)
+        .expect("store64");
+    f.register(SYM_FRAME_PUSH, i1_to_i1(), h_frame_push)
+        .expect("frame_push");
+    f.register(
+        SYM_FRAME_POP,
+        HostSig {
+            args: vec![ValueType::I64],
+            rets: vec![],
+        },
+        h_frame_pop,
+    )
+    .expect("frame_pop");
+    f.register(SYM_PUTCHAR, i1_to_i1(), h_putchar)
+        .expect("putchar");
+    f.register(
+        SYM_GETCHAR,
+        HostSig {
+            args: vec![],
+            rets: vec![ValueType::I64],
+        },
+        h_getchar,
+    )
+    .expect("getchar");
+    f.register(SYM_PUTS, i1_to_i1(), h_puts).expect("puts");
+    f.register(
+        SYM_PRINTF_ARG,
+        HostSig {
+            args: vec![ValueType::I64],
+            rets: vec![],
+        },
+        h_printf_arg,
+    )
+    .expect("printf_arg");
+    f.register(SYM_PRINTF_FLUSH, i1_to_i1(), h_printf_flush)
+        .expect("printf_flush");
+    f.register(SYM_MALLOC, i1_to_i1(), h_malloc)
+        .expect("malloc");
+    f.register(SYM_CALLOC, i2_to_i1(), h_calloc)
+        .expect("calloc");
+    f.register(
+        SYM_FREE,
+        HostSig {
+            args: vec![ValueType::I64],
+            rets: vec![],
+        },
+        h_free,
+    )
+    .expect("free");
+    f.register(SYM_MEMCPY, i3_to_i1(), h_memcpy)
+        .expect("memcpy");
+    f.register(SYM_MEMSET, i3_to_i1(), h_memset)
+        .expect("memset");
+    f.register(SYM_STRLEN, i1_to_i1(), h_strlen)
+        .expect("strlen");
+    f.register(SYM_STRCMP, i2_to_i1(), h_strcmp)
+        .expect("strcmp");
+    f.register(SYM_STRCPY, i2_to_i1(), h_strcpy)
+        .expect("strcpy");
+    f.register(
+        SYM_EXIT,
+        HostSig {
+            args: vec![ValueType::I64],
+            rets: vec![],
+        },
+        h_exit,
+    )
+    .expect("exit");
+    f
+}
+
+/// Run a compiled ANSI C89 tape starting at `entry` (`main`), returning
+/// `(exit_code, vm)`.
+pub fn run_compiled<R: Read + 'static, W: Write + 'static>(
+    compiled: &CompiledC,
+    entry: FuncId,
+    state: CHostState<R, W>,
+    limits: Limits,
+) -> Result<(i64, CVm<R, W>), TrapInfo> {
+    run_compiled_traced(compiled, entry, state, limits, TraceMask::NONE, None)
+}
+
+/// Execute a compiled C89 program with an optional `execution_tape` `TraceSink`.
+pub fn run_compiled_traced<R: Read + 'static, W: Write + 'static>(
+    compiled: &CompiledC,
+    entry: FuncId,
+    state: CHostState<R, W>,
+    limits: Limits,
+    mask: TraceMask,
+    sink: Option<&mut dyn execution_tape::trace::TraceSink>,
+) -> Result<(i64, CVm<R, W>), TrapInfo> {
+    let funcs = build_host_functions::<R, W>();
+    let verified = Arc::new(compiled.verified.clone());
+    let bindings = funcs.bind(&verified).expect("C host signatures match");
+    let mut vm = Vm::new(bindings.with_state(state), limits);
+    let unit = vm.install(verified).expect("install verified C unit");
+    match vm.run(FuncRef::new(unit, entry), &[], mask, sink) {
+        Ok(rets) => {
+            let code = match rets.first() {
+                Some(Value::I64(n)) => *n,
+                _ => 0,
+            };
+            Ok((code, vm))
+        }
+        Err(trap) if matches!(trap.trap, Trap::TrapCode(TRAP_EXIT)) => {
+            let code = vm.host().state().exit_code.unwrap_or(0);
+            Ok((code, vm))
+        }
+        Err(trap) => Err(trap),
+    }
+}
+
+/// Convenience helper: parse, compile, and run C89 source in memory,
+/// returning `(exit_code, stdout)`.
+pub fn run_source_captured(
+    source: &str,
+    input: impl IntoIterator<Item = u8>,
+) -> Result<(i64, String), Box<dyn std::error::Error>> {
+    let parsed = crate::parser::parse_program(source)?;
+    let (compiled, entry) = crate::compiler::compile_program("inline.c", source, &parsed)?;
+    let state =
+        CHostState::new(io::empty(), Vec::<u8>::new(), &compiled.data_segment).with_input(input);
+    let limits = Limits {
+        fuel: 5_000_000,
+        ..Limits::default()
+    };
+    let (code, vm) = run_compiled(&compiled, entry, state, limits)?;
+    let out = String::from_utf8(vm.host().state().writer.clone())?;
+    Ok((code, out))
+}

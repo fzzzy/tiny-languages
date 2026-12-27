@@ -36,6 +36,7 @@ version = "0.1.0"
 dependencies = [
  "execution_tape",
  "tiny_basic",
+ "tiny_c",
  "tiny_forth",
  "tiny_lisp",
  "tiny_logo",
@@ -98,6 +99,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiny_c"
+version = "0.1.0"
+dependencies = [
+ "arbeto",
+ "execution_tape",
+]
+
+[[package]]
 name = "tiny_forth"
 version = "0.1.0"
 dependencies = [
@@ -136,6 +145,7 @@ dependencies = [
  "arbeto",
  "execution_tape",
  "tiny_basic",
+ "tiny_c",
  "tiny_forth",
  "tiny_lisp",
  "tiny_logo",

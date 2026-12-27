@@ -78,6 +78,7 @@ pub enum Language {
     Lisp,
     Scheme,
     Logo,
+    C,
 }
 
 impl Language {
@@ -88,6 +89,7 @@ impl Language {
             "lisp" | "tiny_lisp" => Some(Self::Lisp),
             "scheme" | "tiny_scheme" => Some(Self::Scheme),
             "logo" | "tiny_logo" => Some(Self::Logo),
+            "c" | "c89" | "tiny_c" => Some(Self::C),
             _ => None,
         }
     }
@@ -99,6 +101,7 @@ impl Language {
             Self::Lisp => "lisp",
             Self::Scheme => "scheme",
             Self::Logo => "logo",
+            Self::C => "c",
         }
     }
 
@@ -109,6 +112,7 @@ impl Language {
             Self::Lisp => "lisp> ",
             Self::Scheme => "scheme> ",
             Self::Logo => "logo? ",
+            Self::C => "c89> ",
         }
     }
 }
@@ -178,6 +182,7 @@ enum SessionState {
     Lisp { defs: String },
     Scheme { defs: String },
     Logo { defs: String, commands: String },
+    C { decls: String },
 }
 
 impl SessionState {
@@ -199,6 +204,9 @@ impl SessionState {
             Language::Logo => Self::Logo {
                 defs: String::new(),
                 commands: String::new(),
+            },
+            Language::C => Self::C {
+                decls: String::new(),
             },
         }
     }
@@ -282,6 +290,7 @@ impl Repl {
                 }
                 out
             }
+            SessionState::C { decls } => assemble_c_for_debug(decls, trimmed),
         }
     }
 
@@ -302,6 +311,7 @@ impl Repl {
             SessionState::Lisp { defs } => eval_lisp(defs, trimmed),
             SessionState::Scheme { defs } => eval_scheme(defs, trimmed),
             SessionState::Logo { defs, commands } => eval_logo(defs, commands, trimmed),
+            SessionState::C { decls } => eval_c(decls, trimmed, stdin_text),
         }
     }
 }
@@ -325,6 +335,8 @@ pub fn example_source(language: &str, name: &str) -> String {
         ("logo", "koch") => include_str!("../../tiny_logo/examples/koch.logo").into(),
         ("logo", "tree") => include_str!("../../tiny_logo/examples/tree.logo").into(),
         ("logo", "polyspi") => include_str!("../../tiny_logo/examples/polyspi.logo").into(),
+        ("c", "fibonacci") => include_str!("../../tiny_c/examples/fibonacci.c").into(),
+        ("c", "quicksort") => include_str!("../../tiny_c/examples/quicksort.c").into(),
         _ => String::new(),
     }
 }
@@ -731,6 +743,111 @@ fn eval_logo(defs: &mut String, commands: &mut String, input: &str) -> EvalOutco
     }
 }
 
+fn assemble_c_for_debug(decls: &str, trimmed: &str) -> String {
+    if trimmed.is_empty() {
+        return if decls.is_empty() {
+            "int main(void) { return 0; }\n".into()
+        } else {
+            format!("{decls}\nint main(void) {{ return 0; }}\n")
+        };
+    }
+    // If input already defines `main`, run it directly (with any prior decls).
+    let with_decls = if decls.is_empty() {
+        format!("{trimmed}\n")
+    } else {
+        format!("{decls}\n{trimmed}\n")
+    };
+    if let Ok(parsed) = tiny_c::parser::parse_program(&with_decls)
+        && parsed
+            .items
+            .iter()
+            .any(|it| matches!(it, tiny_c::ast::ExternalDecl::FuncDef(f) if f.name == "main"))
+    {
+        return with_decls;
+    }
+    let as_expr =
+        format!("{decls}\nint main(void) {{ printf(\"%d\\n\", (int)({trimmed})); return 0; }}\n");
+    if tiny_c::parser::parse_program(&as_expr).is_ok() {
+        return as_expr;
+    }
+    format!("{decls}\nint main(void) {{ {trimmed} return 0; }}\n")
+}
+
+fn eval_c(decls: &mut String, input: &str, stdin_text: &str) -> EvalOutcome {
+    // 1. If input is a full translation unit defining `main(...)`, run it directly!
+    if let Ok(parsed) = tiny_c::parser::parse_program(input)
+        && parsed
+            .items
+            .iter()
+            .any(|it| matches!(it, tiny_c::ast::ExternalDecl::FuncDef(f) if f.name == "main"))
+    {
+        return run_c_source(input, stdin_text, false);
+    }
+
+    // 2. If input is a top-level declaration (function, struct, enum, typedef, global), persist it.
+    let as_decl = format!("{decls}\n{input}\nint main(void) {{ return 0; }}\n");
+    if let Ok(parsed) = tiny_c::parser::parse_program(&as_decl)
+        && let Ok((compiled, _)) = tiny_c::compiler::compile_program("repl.c", &as_decl, &parsed)
+    {
+        decls.push_str(input);
+        decls.push('\n');
+        return EvalOutcome {
+            value: "defined".into(),
+            disasm: format!("{}", disassemble(&compiled.program)),
+            ..EvalOutcome::default()
+        };
+    }
+
+    // 3. Otherwise evaluate as an expression (returning its value) or statement inside `main()`.
+    let as_expr = format!("{decls}\nint main(void) {{ return (long)({input}); }}\n");
+    if tiny_c::parser::parse_program(&as_expr).is_ok() {
+        return run_c_source(&as_expr, stdin_text, true);
+    }
+    let as_stmt = format!("{decls}\nint main(void) {{ {input} return 0; }}\n");
+    run_c_source(&as_stmt, stdin_text, false)
+}
+
+fn run_c_source(src: &str, stdin_text: &str, show_ret_value: bool) -> EvalOutcome {
+    let parsed = match tiny_c::parser::parse_program(src) {
+        Ok(p) => p,
+        Err(e) => return EvalOutcome::err(e.to_string()),
+    };
+    let (compiled, entry) = match tiny_c::compiler::compile_program("repl.c", src, &parsed) {
+        Ok(c) => c,
+        Err(e) => return EvalOutcome::err(e.to_string()),
+    };
+    let reader = io::Cursor::new(stdin_text.as_bytes().to_vec());
+    let state = tiny_c::runtime::CHostState::new(reader, Vec::<u8>::new(), &compiled.data_segment);
+    let mut counter = InstrCounter::default();
+    match tiny_c::runtime::run_compiled_traced(
+        &compiled,
+        entry,
+        state,
+        limits(),
+        TraceMask::INSTR,
+        Some(&mut counter),
+    ) {
+        Ok((code, vm)) => {
+            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
+            let value = if show_ret_value {
+                code.to_string()
+            } else if code != 0 {
+                format!("exit {code}")
+            } else {
+                String::new()
+            };
+            EvalOutcome {
+                output,
+                value,
+                disasm: counter.annotate_disasm(&compiled.program),
+                instrs: counter.count,
+                ..EvalOutcome::default()
+            }
+        }
+        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap:?}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -743,6 +860,8 @@ mod tests {
             ("LISP", Language::Lisp),
             ("scheme", Language::Scheme),
             ("logo", Language::Logo),
+            ("c", Language::C),
+            ("c89", Language::C),
         ] {
             let lang = Language::parse(raw).unwrap();
             assert_eq!(lang, expected);
@@ -844,5 +963,24 @@ mod tests {
         assert!(ran.ok());
         assert!(ran.svg().contains("<line"));
         assert!(example_source("logo", "unknown").is_empty());
+    }
+
+    #[test]
+    fn c_repl_persists_decls_and_runs_examples() {
+        let mut r = Repl::new("c").unwrap();
+        assert_eq!(r.language(), "c");
+        assert_eq!(r.prompt(), "c89> ");
+        assert!(r.eval("int sq(int x) { return x * x; }").ok());
+        let res = r.eval("sq(7)");
+        assert!(res.ok());
+        assert_eq!(res.value(), "49");
+        let fib = example_source("c", "fibonacci");
+        let ran = r.eval(&fib);
+        assert!(ran.ok());
+        assert!(ran.output().contains("fib(10) = 55"));
+        let qs = example_source("c", "quicksort");
+        let qran = r.eval(&qs);
+        assert!(qran.ok());
+        assert!(qran.output().starts_with("1 3 7 15 19 28 42 99"));
     }
 }
