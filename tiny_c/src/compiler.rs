@@ -105,11 +105,22 @@ pub struct DataSegment {
 }
 
 /// A compiled and statically verified ANSI C89 tape + source map + static data.
+/// An external/undefined C symbol lowered to an `execution_tape` `host_call` import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalImport {
+    pub symbol: String,
+    pub arg_count: usize,
+    pub sig_id: HostSigId,
+}
+
+/// A compiled and statically verified ANSI C89 tape + source map + static data.
 pub struct CompiledC {
     pub program: Program,
     pub verified: VerifiedProgram,
     pub source_map: SourceMap,
     pub data_segment: DataSegment,
+    /// External/undefined C functions lowered to `host_call` imports.
+    pub external_imports: Vec<ExternalImport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,7 +450,13 @@ pub fn compile_program(
                 let mut fields = HashMap::new();
                 for f in &sd.fields {
                     let mut fty = types.resolve_type(&f.ty, &f.range)?;
-                    if let Some(len_expr) = &f.array_len {
+                    for dim in f.array_dims.iter().rev() {
+                        let Some(len_expr) = dim else {
+                            return Err(CompileError {
+                                message: "struct array field requires a constant size".into(),
+                                range: Some(f.range.clone()),
+                            });
+                        };
                         let len = types.eval_const_expr(len_expr)?;
                         if len < 0 {
                             return Err(CompileError {
@@ -478,7 +495,7 @@ pub fn compile_program(
             }
             ExternalDecl::Typedef(td) => {
                 let mut ty = types.resolve_type(&td.ty, &td.range)?;
-                if let Some(len_expr) = &td.array_len {
+                for len_expr in td.array_dims.iter().rev().flatten() {
                     let len = types.eval_const_expr(len_expr)?;
                     if len < 0 {
                         return Err(CompileError {
@@ -556,7 +573,9 @@ pub fn compile_program(
         funcs.insert(fd.name.clone(), FuncInfo { fid, ret, params });
     }
 
-    // Emit each function body.
+    // Emit each function body (undefined/external symbols are lowered to `host_call`!).
+    let mut external_map: HashMap<(String, usize), HostSigId> = HashMap::new();
+    let mut external_imports: Vec<ExternalImport> = Vec::new();
     let mut all_mappings: Vec<(FuncId, Pc, Range<usize>)> = Vec::new();
     for fd in &func_defs {
         let info = funcs[&fd.name].clone();
@@ -567,6 +586,9 @@ pub fn compile_program(
             &globals,
             &funcs,
             &mut static_data,
+            &mut builder,
+            &mut external_map,
+            &mut external_imports,
             imports,
         )?;
         builder
@@ -579,6 +601,11 @@ pub fn compile_program(
             all_mappings.push((info.fid, pc, range));
         }
     }
+
+    let mut data_blob = Vec::with_capacity(8 + static_data.bytes.len());
+    data_blob.extend_from_slice(b"TINYC\0\0\0");
+    data_blob.extend_from_slice(&static_data.bytes);
+    let _ = builder.const_bytes(&data_blob);
 
     let main_fid = funcs["main"].fid;
     let verified = builder.build_verified().map_err(|e| CompileError {
@@ -610,42 +637,47 @@ pub fn compile_program(
             data_segment: DataSegment {
                 bytes: static_data.bytes,
             },
+            external_imports,
         },
         main_fid,
     ))
 }
 
 fn resolve_var_type(types: &TypeEnv, vd: &VarDecl) -> Result<CType, CompileError> {
-    let base = types.resolve_type(&vd.ty, &vd.range)?;
-    match &vd.array_len {
-        None => Ok(base),
-        Some(Some(len_expr)) => {
-            let n = types.eval_const_expr(len_expr)?;
-            if n < 0 {
+    let mut ty = types.resolve_type(&vd.ty, &vd.range)?;
+    if vd.array_dims.is_empty() {
+        return Ok(ty);
+    }
+    for (idx, dim) in vd.array_dims.iter().enumerate().rev() {
+        let len = match dim {
+            Some(len_expr) => {
+                let n = types.eval_const_expr(len_expr)?;
+                if n < 0 {
+                    return Err(CompileError {
+                        message: "negative array size".into(),
+                        range: Some(vd.range.clone()),
+                    });
+                }
+                n as usize
+            }
+            None if idx == 0 => match &vd.init {
+                Some(Initializer::List(items)) => items.len(),
+                Some(Initializer::Expr(Expr {
+                    kind: ExprKind::StringLit(s),
+                    ..
+                })) if matches!(ty, CType::Char { .. }) => s.len() + 1,
+                _ => 1,
+            },
+            None => {
                 return Err(CompileError {
-                    message: "negative array size".into(),
+                    message: format!("inner array dimension on `{}` requires a size", vd.name),
                     range: Some(vd.range.clone()),
                 });
             }
-            Ok(CType::Array(Box::new(base), n as usize))
-        }
-        Some(None) => match &vd.init {
-            Some(Initializer::List(items)) => Ok(CType::Array(Box::new(base), items.len())),
-            Some(Initializer::Expr(Expr {
-                kind: ExprKind::StringLit(s),
-                ..
-            })) if matches!(base, CType::Char { .. }) => {
-                Ok(CType::Array(Box::new(base), s.len() + 1))
-            }
-            _ => Err(CompileError {
-                message: format!(
-                    "array `{}` requires an explicit size or initializer",
-                    vd.name
-                ),
-                range: Some(vd.range.clone()),
-            }),
-        },
+        };
+        ty = CType::Array(Box::new(ty), len);
     }
+    Ok(ty)
 }
 
 fn apply_static_initializer(
@@ -836,7 +868,8 @@ fn collect_stmt_size(stmt: &Stmt, types: &TypeEnv, size: &mut usize) -> Result<(
         }
         StmtKind::While { body, .. }
         | StmtKind::DoWhile { body, .. }
-        | StmtKind::For { body, .. } => collect_stmt_size(body, types, size)?,
+        | StmtKind::For { body, .. }
+        | StmtKind::Label { body, .. } => collect_stmt_size(body, types, size)?,
         StmtKind::Switch { clauses, .. } => {
             for cl in clauses {
                 let stmts = match cl {
@@ -858,6 +891,9 @@ struct FnEmitter<'a> {
     globals: &'a HashMap<String, GlobalInfo>,
     funcs: &'a HashMap<String, FuncInfo>,
     static_data: &'a mut StaticDataBuilder,
+    builder: &'a mut ProgramBuilder,
+    external_map: &'a mut HashMap<(String, usize), HostSigId>,
+    external_imports: &'a mut Vec<ExternalImport>,
     imports: HostImports,
     frame_base: Reg,
     frame_size: usize,
@@ -865,6 +901,7 @@ struct FnEmitter<'a> {
     scopes: Vec<HashMap<String, LocalInfo>>,
     continue_stack: Vec<Label>,
     break_stack: Vec<Label>,
+    goto_labels: HashMap<String, Label>,
     r_zero: Reg,
     r_one: Reg,
     ranges: SpanMappings,
@@ -894,6 +931,33 @@ impl<'a> FnEmitter<'a> {
         self.asm
             .host_call_sig_id(Reg::EFFECT, sig, Reg::EFFECT, args, &[dst]);
         dst
+    }
+
+    fn intern_external_call(&mut self, symbol: &str, arg_count: usize) -> HostSigId {
+        let key = (symbol.to_string(), arg_count);
+        if let Some(&id) = self.external_map.get(&key) {
+            return id;
+        }
+        // If the same symbol is called with different arities (e.g. variadic or K&R external),
+        // disambiguate the host symbol name only when a collision exists.
+        let already_used_name = self.external_imports.iter().any(|e| e.symbol == symbol);
+        let host_sym = if already_used_name {
+            format!("{symbol}#{arg_count}")
+        } else {
+            symbol.to_string()
+        };
+        let sig = HostSig {
+            args: vec![ValueType::I64; arg_count],
+            rets: vec![ValueType::I64],
+        };
+        let sig_id = self.builder.host_sig_for(&host_sym, sig);
+        self.external_map.insert(key, sig_id);
+        self.external_imports.push(ExternalImport {
+            symbol: host_sym,
+            arg_count,
+            sig_id,
+        });
+        sig_id
     }
 
     fn host_void(&mut self, sig: HostSigId, args: &[Reg]) {
@@ -1033,8 +1097,10 @@ impl<'a> FnEmitter<'a> {
     fn emit_block(&mut self, block: &Block) -> Result<(), CompileError> {
         self.scopes.push(HashMap::new());
         for item in &block.items {
-            if self.terminated {
-                break;
+            if self.terminated
+                && !matches!(item, BlockItem::Stmt(st) if matches!(st.kind, StmtKind::Label { .. }))
+            {
+                continue;
             }
             match item {
                 BlockItem::Decl(vds) => {
@@ -1102,8 +1168,18 @@ impl<'a> FnEmitter<'a> {
         Ok(())
     }
 
+    fn get_or_create_goto_label(&mut self, name: &str) -> Label {
+        if let Some(&lbl) = self.goto_labels.get(name) {
+            lbl
+        } else {
+            let lbl = self.asm.label();
+            self.goto_labels.insert(name.to_string(), lbl);
+            lbl
+        }
+    }
+
     fn emit_stmt(&mut self, stmt: &Stmt) -> Result<(), CompileError> {
-        if self.terminated {
+        if self.terminated && !matches!(stmt.kind, StmtKind::Label { .. }) {
             return Ok(());
         }
         self.note_span(&stmt.range);
@@ -1147,6 +1223,21 @@ impl<'a> FnEmitter<'a> {
                 self.asm.jmp(target);
                 self.terminated = true;
                 Ok(())
+            }
+            StmtKind::Goto(name) => {
+                let lbl = self.get_or_create_goto_label(name);
+                self.asm.jmp(lbl);
+                self.terminated = true;
+                Ok(())
+            }
+            StmtKind::Label { name, body } => {
+                let lbl = self.get_or_create_goto_label(name);
+                if !self.terminated {
+                    self.asm.jmp(lbl);
+                }
+                self.asm.place(lbl).expect("place goto label");
+                self.terminated = false;
+                self.emit_stmt(body)
             }
             StmtKind::If {
                 cond,
@@ -1557,6 +1648,12 @@ impl<'a> FnEmitter<'a> {
                 if let Some(&ev) = self.types.enums.get(name) {
                     return Ok((self.const_i64(ev), CType::Int { signed: true }));
                 }
+                if let Some(finfo) = self.funcs.get(name) {
+                    return Ok((
+                        self.const_i64(i64::from(finfo.fid.0)),
+                        CType::Ptr(Box::new(CType::Void)),
+                    ));
+                }
                 let (addr, ty) = self.emit_lvalue(expr)?;
                 match ty {
                     CType::Array(elem, _) => Ok((addr, CType::Ptr(elem))),
@@ -1772,6 +1869,27 @@ impl<'a> FnEmitter<'a> {
                 self.emit_binary_op(*op, lv, &lty, rv, &rty)
             }
             ExprKind::Call { callee, args } => self.emit_call(callee, args, &expr.range),
+            ExprKind::IndirectCall { callee, args } => {
+                let sym = match &callee.kind {
+                    ExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        operand,
+                    } => match &operand.kind {
+                        ExprKind::Ident(name) => name.clone(),
+                        _ => "c.indirect_call".to_string(),
+                    },
+                    ExprKind::Ident(name) => name.clone(),
+                    _ => "c.indirect_call".to_string(),
+                };
+                let mut arg_regs = Vec::with_capacity(args.len());
+                for a in args {
+                    let (r, _) = self.emit_expr(a)?;
+                    arg_regs.push(r);
+                }
+                let sig_id = self.intern_external_call(&sym, arg_regs.len());
+                let res = self.host_i64(sig_id, &arg_regs);
+                Ok((res, CType::Int { signed: true }))
+            }
         }
     }
 
@@ -1984,20 +2102,14 @@ impl<'a> FnEmitter<'a> {
         }
 
         // User-defined function takes precedence over standard library builtins.
+        // Always emits a direct bytecode `call fN`; if a K&R-style call passes fewer
+        // or more arguments than declared, pad with 0 or drop extras after evaluation.
         if let Some(info) = self.funcs.get(callee).cloned() {
-            if arg_regs.len() != info.params.len() {
-                return Err(CompileError {
-                    message: format!(
-                        "function `{callee}` expects {} argument(s), got {}",
-                        info.params.len(),
-                        arg_regs.len()
-                    ),
-                    range: Some(range.clone()),
-                });
-            }
+            let mut call_args = arg_regs;
+            call_args.resize(info.params.len(), self.r_zero);
             let dst = self.asm.alloc_register(ValueType::I64);
             self.asm
-                .call(Reg::EFFECT, info.fid, Reg::EFFECT, &arg_regs, &[dst]);
+                .call(Reg::EFFECT, info.fid, Reg::EFFECT, &call_args, &[dst]);
             return Ok((dst, info.ret));
         }
 
@@ -2005,10 +2117,9 @@ impl<'a> FnEmitter<'a> {
         match callee {
             "printf" => {
                 if arg_regs.is_empty() {
-                    return Err(CompileError {
-                        message: "`printf` requires at least a format string argument".into(),
-                        range: Some(range.clone()),
-                    });
+                    let sig_id = self.intern_external_call("printf", 0);
+                    let res = self.host_i64(sig_id, &[]);
+                    return Ok((res, CType::Int { signed: true }));
                 }
                 for &r in &arg_regs[1..] {
                     self.host_void(self.imports.printf_arg, &[r]);
@@ -2094,10 +2205,11 @@ impl<'a> FnEmitter<'a> {
                 self.terminated = true;
                 Ok((self.r_zero, CType::Void))
             }
-            _ => Err(CompileError {
-                message: format!("undefined function `{callee}`"),
-                range: Some(range.clone()),
-            }),
+            _ => {
+                let sig_id = self.intern_external_call(callee, arg_regs.len());
+                let res = self.host_i64(sig_id, &arg_regs);
+                Ok((res, CType::Int { signed: true }))
+            }
         }
     }
 }
@@ -2130,6 +2242,7 @@ fn common_int_type(a: &CType, b: &CType) -> CType {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_function(
     fd: &FuncDef,
     info: &FuncInfo,
@@ -2137,6 +2250,9 @@ fn emit_function(
     globals: &HashMap<String, GlobalInfo>,
     funcs: &HashMap<String, FuncInfo>,
     static_data: &mut StaticDataBuilder,
+    builder: &mut ProgramBuilder,
+    external_map: &mut HashMap<(String, usize), HostSigId>,
+    external_imports: &mut Vec<ExternalImport>,
     imports: HostImports,
 ) -> Result<(Asm, SpanMappings), CompileError> {
     let (frame_size, param_slots) = collect_frame_size(fd, types)?;
@@ -2207,6 +2323,9 @@ fn emit_function(
         globals,
         funcs,
         static_data,
+        builder,
+        external_map,
+        external_imports,
         imports,
         frame_base,
         frame_size,
@@ -2214,6 +2333,7 @@ fn emit_function(
         scopes: vec![param_scope],
         continue_stack: Vec::new(),
         break_stack: Vec::new(),
+        goto_labels: HashMap::new(),
         r_zero,
         r_one,
         ranges: Vec::new(),

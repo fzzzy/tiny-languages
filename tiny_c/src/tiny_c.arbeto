@@ -29,7 +29,7 @@ rule int-kind = kw-char #char | kw-short kw-int? #short | kw-long kw-int? #long 
 
 // Struct definition: `struct Point { int x; int y; };`
 rule struct-decl = kw-struct name:ident `{` fields:struct-field* `}` `;`
-rule struct-field = ty:type-spec name:ident arr:array-dim? `;`
+rule struct-field = ty:type-spec name:ident arr:array-dim* `;`
 
 // Enum definition: `enum Color { RED, GREEN = 5, BLUE };`
 rule enum-decl = kw-enum name:ident? `{` first:enum-item rest:enum-tail* `,`? `}` `;`
@@ -38,7 +38,7 @@ rule enum-item = name:ident val:enum-val?
 rule enum-val = `=` expr:assign-expr
 
 // Typedef: `typedef unsigned char uchar;` or `typedef struct Foo Foo;`
-rule typedef-decl = kw-typedef ty:type-spec alias:ident arr:array-dim? `;`
+rule typedef-decl = kw-typedef ty:type-spec alias:ident arr:array-dim* `;`
 
 // Function definition & prototype (ANSI C89 §3.7.1)
 rule func-def = ret:type-spec name:ident `(` params:param-list? `)` body:compound-stmt
@@ -54,7 +54,7 @@ rule empty-or-sized-dim = `[` size:expr? `]`
 rule global-var-decl = ty:type-spec first:var-declarator rest:var-decl-tail* `;`
 rule local-var-decl = ty:type-spec first:var-declarator rest:var-decl-tail* `;`
 rule var-decl-tail = `,` ptrs:`*`* decl:var-declarator
-rule var-declarator = name:ident arr:array-dim? init:var-init?
+rule var-declarator = name:ident arr:array-dim* init:var-init?
 rule array-dim = `[` size:assign-expr? `]`
 rule var-init = `=` value:initializer
 rule initializer = `{` first:assign-expr rest:init-tail* `,`? `}` #array_init | expr:assign-expr #expr_init
@@ -64,7 +64,7 @@ rule init-tail = `,` item:assign-expr
 rule compound-stmt = `{` items:block-item* `}`
 rule block-item = local-var-decl #decl | stmt #stmt
 
-rule stmt = compound-stmt #compound | if-stmt #if | while-stmt #while | do-while-stmt #do_while | for-stmt #for | switch-stmt #switch | return-stmt #return | break-stmt #break | continue-stmt #continue | empty-stmt #empty | expr-stmt #expr
+rule stmt = compound-stmt #compound | if-stmt #if | while-stmt #while | do-while-stmt #do_while | for-stmt #for | switch-stmt #switch | return-stmt #return | break-stmt #break | continue-stmt #continue | goto-stmt #goto | label-stmt #label | empty-stmt #empty | expr-stmt #expr
 
 rule if-stmt = kw-if `(` cond:expr `)` then_branch:stmt else_branch:else-clause?
 rule else-clause = kw-else branch:stmt
@@ -80,6 +80,8 @@ rule switch-clause = kw-case val:assign-expr `:` body:stmt* #case | kw-default `
 rule return-stmt = kw-return val:expr? `;`
 rule break-stmt = kw-break `;`
 rule continue-stmt = kw-continue `;`
+rule goto-stmt = kw-goto target:ident `;`
+rule label-stmt = name:ident `:` !`:` body:stmt
 rule empty-stmt = `;`
 rule expr-stmt = expr:expr `;`
 
@@ -140,7 +142,7 @@ rule int-number = int-number-raw
 rule int-number-raw raw = [0-9]+ ([uUlL])*
 
 rule char-literal = char-literal-raw
-rule char-literal-raw raw = `'` (`\` [^\r\n] | [^'\\\r\n]) `'`
+rule char-literal-raw raw = `'` (`\` (`x` [0-9a-fA-F]+ | [0-7]+ | [^\r\n]) | [^'\\\r\n]) `'`
 
 rule string-literal = string-part+
 rule string-part = string-part-raw

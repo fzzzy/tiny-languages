@@ -316,6 +316,104 @@ impl Repl {
     }
 }
 
+/// Decode, verify, and execute a standalone `.tape` (`execution_tape::Program`) binary
+/// against the dynamic late-binding C host! Returns stdout, disassembly with hit counts,
+/// instruction count, and any runtime trap (such as `HostCallFailed` on an unbound external).
+#[wasm_bindgen]
+pub fn run_tape(bytes: &[u8]) -> EvalOutcome {
+    let program = match Program::decode(bytes) {
+        Ok(p) => p,
+        Err(e) => return EvalOutcome::err(format!("tape decode error: {e:?}")),
+    };
+    let verified = match execution_tape::verifier::verify_program_owned(
+        program,
+        &execution_tape::verifier::VerifyConfig::default(),
+    ) {
+        Ok(v) => v,
+        Err(e) => return EvalOutcome::err(format!("tape verification failed: {e:?}")),
+    };
+    let program_out = verified.program().clone();
+    let entry = tiny_c::runtime::find_entry_func(&program_out);
+    let data_seg = tiny_c::runtime::extract_data_segment(&program_out);
+    let state = tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg);
+    let mut vm = execution_tape::vm::Vm::new(tiny_c::runtime::DynamicCHost::new(state), limits());
+    let unit = match vm.install(std::sync::Arc::new(verified)) {
+        Ok(u) => u,
+        Err(e) => return EvalOutcome::err(format!("tape install failed: {e:?}")),
+    };
+    let mut counter = InstrCounter::default();
+    match vm.run(
+        execution_tape::value::FuncRef::new(unit, entry),
+        &[],
+        TraceMask::INSTR,
+        Some(&mut counter),
+    ) {
+        Ok(rets) => {
+            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
+            let value = match rets.first() {
+                Some(execution_tape::value::Value::I64(n)) => format!("exit {n}"),
+                _ => String::new(),
+            };
+            EvalOutcome {
+                output,
+                value,
+                disasm: counter.annotate_disasm(&program_out),
+                instrs: counter.count,
+                ..EvalOutcome::default()
+            }
+        }
+        Err(trap)
+            if matches!(
+                trap.trap,
+                execution_tape::vm::Trap::TrapCode(tiny_c::compiler::TRAP_EXIT)
+            ) =>
+        {
+            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
+            let code = vm.host().state().exit_code.unwrap_or(0);
+            EvalOutcome {
+                output,
+                value: format!("exit {code}"),
+                disasm: counter.annotate_disasm(&program_out),
+                instrs: counter.count,
+                ..EvalOutcome::default()
+            }
+        }
+        Err(trap) => {
+            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
+            EvalOutcome {
+                output,
+                error: format!("runtime trap: {trap}"),
+                disasm: counter.annotate_disasm(&program_out),
+                instrs: counter.count,
+                ..EvalOutcome::default()
+            }
+        }
+    }
+}
+
+/// Decode & verify a `.tape` binary and return a short summary (`"N functions · M host imports"`).
+#[wasm_bindgen]
+pub fn inspect_tape_summary(bytes: &[u8]) -> Result<String, JsValue> {
+    let program = Program::decode(bytes)
+        .map_err(|e| JsValue::from_str(&format!("tape decode error: {e:?}")))?;
+    let verified = execution_tape::verifier::verify_program_owned(
+        program,
+        &execution_tape::verifier::VerifyConfig::default(),
+    )
+    .map_err(|e| JsValue::from_str(&format!("tape verification failed: {e:?}")))?;
+    let p = verified.program();
+    let entry = tiny_c::runtime::find_entry_func(p);
+    let entry_name = p.function_name(entry).unwrap_or("f0");
+    Ok(format!(
+        "{} funcs · {} imports · entry {} (f{}) · {} B",
+        p.functions.len(),
+        p.host_sigs.len(),
+        entry_name,
+        entry.0,
+        bytes.len()
+    ))
+}
+
 /// Built-in showcase example source for a language + example name.
 #[wasm_bindgen]
 pub fn example_source(language: &str, name: &str) -> String {
@@ -401,7 +499,7 @@ fn run_basic_source(src: &str, stdin_text: &str) -> EvalOutcome {
                 ..EvalOutcome::default()
             }
         }
-        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap:?}")),
+        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap}")),
     }
 }
 
@@ -607,7 +705,7 @@ fn eval_lisp(defs: &mut String, input: &str) -> EvalOutcome {
                 ..EvalOutcome::default()
             }
         }
-        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap:?}")),
+        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap}")),
     }
 }
 
@@ -670,7 +768,7 @@ fn eval_scheme(defs: &mut String, input: &str) -> EvalOutcome {
                 ..EvalOutcome::default()
             }
         }
-        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap:?}")),
+        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap}")),
     }
 }
 
@@ -739,7 +837,7 @@ fn eval_logo(defs: &mut String, commands: &mut String, input: &str) -> EvalOutco
                 ..EvalOutcome::default()
             }
         }
-        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap:?}")),
+        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap}")),
     }
 }
 
@@ -819,15 +917,20 @@ fn run_c_source(src: &str, stdin_text: &str, show_ret_value: bool) -> EvalOutcom
     let reader = io::Cursor::new(stdin_text.as_bytes().to_vec());
     let state = tiny_c::runtime::CHostState::new(reader, Vec::<u8>::new(), &compiled.data_segment);
     let mut counter = InstrCounter::default();
-    match tiny_c::runtime::run_compiled_traced(
-        &compiled,
-        entry,
-        state,
-        limits(),
+    let verified = std::sync::Arc::new(compiled.verified.clone());
+    let mut vm = execution_tape::vm::Vm::new(tiny_c::runtime::DynamicCHost::new(state), limits());
+    let unit = vm.install(verified).expect("install verified C unit");
+    match vm.run(
+        execution_tape::value::FuncRef::new(unit, entry),
+        &[],
         TraceMask::INSTR,
         Some(&mut counter),
     ) {
-        Ok((code, vm)) => {
+        Ok(rets) => {
+            let code = match rets.first() {
+                Some(execution_tape::value::Value::I64(n)) => *n,
+                _ => 0,
+            };
             let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
             let value = if show_ret_value {
                 code.to_string()
@@ -844,7 +947,32 @@ fn run_c_source(src: &str, stdin_text: &str, show_ret_value: bool) -> EvalOutcom
                 ..EvalOutcome::default()
             }
         }
-        Err(trap) => EvalOutcome::err(format!("runtime trap: {trap:?}")),
+        Err(trap)
+            if matches!(
+                trap.trap,
+                execution_tape::vm::Trap::TrapCode(tiny_c::compiler::TRAP_EXIT)
+            ) =>
+        {
+            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
+            let code = vm.host().state().exit_code.unwrap_or(0);
+            EvalOutcome {
+                output,
+                value: format!("exit {code}"),
+                disasm: counter.annotate_disasm(&compiled.program),
+                instrs: counter.count,
+                ..EvalOutcome::default()
+            }
+        }
+        Err(trap) => {
+            let output = String::from_utf8_lossy(&vm.host().state().writer).into_owned();
+            EvalOutcome {
+                output,
+                error: format!("runtime trap: {trap}"),
+                disasm: counter.annotate_disasm(&compiled.program),
+                instrs: counter.count,
+                ..EvalOutcome::default()
+            }
+        }
     }
 }
 
@@ -982,5 +1110,44 @@ mod tests {
         let qran = r.eval(&qs);
         assert!(qran.ok());
         assert!(qran.output().starts_with("1 3 7 15 19 28 42 99"));
+    }
+
+    #[test]
+    fn run_and_debug_binary_tape_with_external_ffi_trap() {
+        let src = r#"
+extern int Mac_InitFonts(void);
+int main(void) {
+    printf("Hello from tape!\n");
+    Mac_InitFonts();
+    return 0;
+}
+"#;
+        let parsed = tiny_c::parser::parse_program(src).unwrap();
+        let (compiled, _) = tiny_c::compiler::compile_program("wave.c", src, &parsed).unwrap();
+        let bytes = compiled.program.encode();
+
+        let out = run_tape(&bytes);
+        assert!(!out.ok());
+        assert_eq!(out.output(), "Hello from tape!\n");
+        assert!(
+            out.error().contains("Mac_InitFonts"),
+            "got: {}",
+            out.error()
+        );
+        assert!(out.disasm().contains("Mac_InitFonts"));
+
+        let mut dbg = debug::DebugSession::create_from_tape(&bytes).unwrap();
+        let s0 = dbg.snapshot();
+        assert!(!s0.done());
+        let s1 = dbg.step_instruction();
+        assert!(!s1.done());
+        let fin = dbg.continue_run();
+        assert!(fin.done());
+        assert_eq!(fin.output(), "Hello from tape!\n");
+        assert!(
+            fin.error().contains("Mac_InitFonts"),
+            "got: {}",
+            fin.error()
+        );
     }
 }

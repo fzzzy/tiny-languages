@@ -61,7 +61,7 @@ pub enum BaseType {
 pub struct StructField {
     pub ty: TypeSpec,
     pub name: String,
-    pub array_len: Option<Expr>,
+    pub array_dims: Vec<Option<Expr>>,
     pub range: Range<usize>,
 }
 
@@ -90,7 +90,7 @@ pub struct EnumDef {
 pub struct TypedefDecl {
     pub ty: TypeSpec,
     pub alias: String,
-    pub array_len: Option<Expr>,
+    pub array_dims: Vec<Option<Expr>>,
     pub range: Range<usize>,
 }
 
@@ -123,7 +123,7 @@ pub struct FuncDef {
 pub struct VarDecl {
     pub ty: TypeSpec,
     pub name: String,
-    pub array_len: Option<Option<Expr>>,
+    pub array_dims: Vec<Option<Expr>>,
     pub init: Option<Initializer>,
     pub range: Range<usize>,
 }
@@ -183,6 +183,11 @@ pub enum StmtKind {
     Return(Option<Expr>),
     Break,
     Continue,
+    Goto(String),
+    Label {
+        name: String,
+        body: Box<Stmt>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,6 +287,10 @@ pub enum ExprKind {
     },
     Call {
         callee: String,
+        args: Vec<Expr>,
+    },
+    IndirectCall {
+        callee: Box<Expr>,
         args: Vec<Expr>,
     },
     Index {

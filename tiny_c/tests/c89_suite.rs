@@ -226,3 +226,34 @@ fn examples_run_cleanly() {
     assert_eq!(code, 0);
     assert!(out.starts_with("1 3 7 15 19 28 42 99 \n"));
 }
+
+#[test]
+fn external_symbols_lower_to_host_call() {
+    let src = r#"
+extern int Mac_TickCount(void);
+extern void Mac_MoveTo(int x, int y);
+
+int helper(int n) {
+    return n + 1;
+}
+
+int main(void) {
+    int t = Mac_TickCount();
+    Mac_MoveTo(10, helper(t));
+    return 0;
+}
+"#;
+    let parsed = parse_program(src).unwrap();
+    let (compiled, _entry) = compile_program("ext.c", src, &parsed).unwrap();
+    let syms: Vec<&str> = compiled
+        .external_imports
+        .iter()
+        .map(|e| e.symbol.as_str())
+        .collect();
+    assert_eq!(syms, vec!["Mac_TickCount", "Mac_MoveTo"]);
+    let disasm = format!("{}", execution_tape::disasm::disassemble(&compiled.program));
+    assert!(disasm.contains("host_call") && disasm.contains("Mac_TickCount"));
+    assert!(disasm.contains("Mac_MoveTo"));
+    // Defined function `helper` compiles to a direct `call f0`, not a host_call!
+    assert!(disasm.contains("call eff_out=r0, f0"));
+}

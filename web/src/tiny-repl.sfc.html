@@ -911,6 +911,29 @@
       >
         Bytecode
       </button>
+      <input
+        type="file"
+        accept=".tape,application/octet-stream"
+        data-ref="tapeFileInput"
+        hidden
+      />
+      <button type="button" class="action-btn" data-ref="loadTapeBtn">Load tape…</button>
+      <button
+        type="button"
+        class="action-btn"
+        data-ref="runTapeBtn"
+        data-attr="disabled=noTapeLoaded"
+      >
+        Run tape
+      </button>
+      <button
+        type="button"
+        class="action-btn"
+        data-ref="debugTapeBtn"
+        data-attr="disabled=noTapeLoaded"
+      >
+        Debug tape
+      </button>
     </div>
     <span class="status" data-slot="status">Loading WebAssembly…</span>
   </div>
@@ -1084,7 +1107,7 @@
         <div class="canvas-body" data-ref="canvasBody"></div>
       </aside>
 
-      <aside class="source-pane" data-ref="sourcePane" data-attr="hidden=hideDebug">
+      <aside class="source-pane" data-ref="sourcePane" data-attr="hidden=hideDebugSource">
         <div class="pane-header">
           <button
             type="button"
@@ -1183,6 +1206,8 @@
       disasmTitle: '',
       theme: 'solarized-light',
       themeMenuOpen: false,
+      loadedTapeName: '',
+      loadedTapeInfo: '',
       debug: EMPTY_DEBUG,
     }
 
@@ -1209,12 +1234,20 @@
       return !this.state.debug.active
     }
 
+    get hideDebugSource(): boolean {
+      return !this.state.debug.active || !this.state.debug.source
+    }
+
     get debugDone(): boolean {
       return this.state.debug.done
     }
 
     get hideSideColumn(): boolean {
       return !this.state.showCanvas && !this.state.showBytecode && !this.state.debug.active
+    }
+
+    get noTapeLoaded(): boolean {
+      return !this.state.loadedTapeName
     }
 
     get bytecodePressed(): string {
@@ -1297,11 +1330,23 @@
       }
     }
 
+    #onTapeFileChange = async (): Promise<void> => {
+      const input = this.refs.tapeFileInput as HTMLInputElement
+      const file = input.files?.[0]
+      if (!file) return
+      const buf = await file.arrayBuffer()
+      this.emit('loadtape', { name: file.name, bytes: new Uint8Array(buf) })
+      input.value = ''
+    }
+
     onMount(): () => void {
       window.addEventListener('keydown', this.#onWindowKeyDown)
+      const tapeInput = this.refs.tapeFileInput as HTMLInputElement
+      tapeInput.addEventListener('change', this.#onTapeFileChange)
       this.#syncDom(null)
       return () => {
         window.removeEventListener('keydown', this.#onWindowKeyDown)
+        tapeInput.removeEventListener('change', this.#onTapeFileChange)
       }
     }
 
@@ -1725,6 +1770,19 @@
         if (select.value) {
           this.emit('debugexample', { id: select.value })
         }
+        return
+      }
+      if (target === this.refs.loadTapeBtn) {
+        const tapeInput = this.refs.tapeFileInput as HTMLInputElement
+        tapeInput.click()
+        return
+      }
+      if (target === this.refs.runTapeBtn) {
+        this.emit('runtape', {})
+        return
+      }
+      if (target === this.refs.debugTapeBtn) {
+        this.emit('debugtape', {})
         return
       }
       const srcLine = target.closest('[data-src-line]') as HTMLElement | null

@@ -11,32 +11,56 @@ use tiny_c::runtime::{CHostState, run_compiled};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().skip(1);
     let mut disasm_only = false;
-    let mut file_path: Option<PathBuf> = None;
+    let mut emit_tape: Option<PathBuf> = None;
+    let mut file_paths: Vec<PathBuf> = Vec::new();
 
-    for arg in args {
+    let mut args = args;
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "tiny_c [--disasm] [FILE.c]\n\
+                    "tiny_c [--disasm] [FILE.c ...]\n\
                      Compiles an ANSI C89 (ISO C90) subset to execution_tape.\n\
+                     Expands local `#include \"header.h\"` directives and lowers external\n\
+                     symbols to `host_call` bytecode imports.\n\
                      With no FILE, opens an interactive C89 REPL (:quit to exit, :disasm to inspect bytecode)."
                 );
                 return Ok(());
             }
             "--disasm" => disasm_only = true,
-            other => {
-                if file_path.is_some() {
-                    return Err(format!("unexpected argument: {other}").into());
-                }
-                file_path = Some(PathBuf::from(other));
+            "--emit-tape" => {
+                let out = args.next().ok_or("--emit-tape requires an output path")?;
+                emit_tape = Some(PathBuf::from(out));
             }
+            other => file_paths.push(PathBuf::from(other)),
         }
     }
 
-    if let Some(path) = file_path {
-        let source = std::fs::read_to_string(&path)?;
+    if !file_paths.is_empty() {
+        let source = load_translation_units(&file_paths)?;
+        let label = if file_paths.len() == 1 {
+            file_paths[0].to_string_lossy().into_owned()
+        } else {
+            format!(
+                "{} (+{} files)",
+                file_paths[0].display(),
+                file_paths.len() - 1
+            )
+        };
         let parsed = parse_program(&source)?;
-        let (compiled, entry) = compile_program(path.to_string_lossy(), &source, &parsed)?;
+        let (compiled, entry) = compile_program(label, &source, &parsed)?;
+        if let Some(out_path) = emit_tape {
+            let bytes = compiled.program.encode();
+            std::fs::write(&out_path, &bytes)?;
+            eprintln!(
+                "Wrote {} ({} bytes, {} functions, {} external imports)",
+                out_path.display(),
+                bytes.len(),
+                compiled.program.functions.len(),
+                compiled.external_imports.len()
+            );
+            return Ok(());
+        }
         if disasm_only {
             print!("{}", disassemble(&compiled.program));
             return Ok(());
@@ -56,6 +80,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     run_repl()
+}
+
+/// Load one or more `.c` files and expand local `#include "file.h"` directives
+/// once per canonical header path (like a lightweight `#pragma once` preprocessor).
+fn load_translation_units(paths: &[PathBuf]) -> Result<String, Box<dyn std::error::Error>> {
+    let mut included = std::collections::HashSet::new();
+    let mut out = String::new();
+    for path in paths {
+        expand_file(path, &mut included, &mut out)?;
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn expand_file(
+    path: &std::path::Path,
+    included: &mut std::collections::HashSet<PathBuf>,
+    out: &mut String,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let text = std::fs::read_to_string(path)?;
+    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("#include") {
+            let rest = rest.trim();
+            if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
+                let rel = &rest[1..rest.len() - 1];
+                let header = dir.join(rel);
+                let key = std::fs::canonicalize(&header).unwrap_or_else(|_| header.clone());
+                if included.insert(key) {
+                    expand_file(&header, included, out)?;
+                }
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    Ok(())
 }
 
 fn run_repl() -> Result<(), Box<dyn std::error::Error>> {

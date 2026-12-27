@@ -178,8 +178,12 @@ fn lower_struct_decl(node: SyntaxNode<'_, '_, '_>) -> Result<StructDef, ParseErr
     for fnode in node.children().filter(|c| c.is_rule("struct-field")) {
         let ty = lower_type_spec(req_binding(fnode, "ty"));
         let fname = lower_ident(req_binding(fnode, "name"));
-        let array_len = match fnode.child_by_binding("arr") {
-            Some(arr) => match arr.child_by_binding("size") {
+        let mut array_dims = Vec::new();
+        for arr in fnode
+            .children()
+            .filter(|c| c.element().binding_name == Some("arr"))
+        {
+            let dim = match arr.child_by_binding("size") {
                 Some(sz) => Some(lower_assign_expr(sz)?),
                 None => {
                     return Err(ParseError {
@@ -187,13 +191,13 @@ fn lower_struct_decl(node: SyntaxNode<'_, '_, '_>) -> Result<StructDef, ParseErr
                         range: span_range(arr),
                     });
                 }
-            },
-            None => None,
-        };
+            };
+            array_dims.push(dim);
+        }
         fields.push(StructField {
             ty,
             name: fname,
-            array_len,
+            array_dims,
             range: span_range(fnode),
         });
     }
@@ -235,17 +239,21 @@ fn lower_enum_item(node: SyntaxNode<'_, '_, '_>) -> Result<EnumItem, ParseError>
 fn lower_typedef_decl(node: SyntaxNode<'_, '_, '_>) -> Result<TypedefDecl, ParseError> {
     let ty = lower_type_spec(req_binding(node, "ty"));
     let alias = lower_ident(req_binding(node, "alias"));
-    let array_len = match node.child_by_binding("arr") {
-        Some(arr) => match arr.child_by_binding("size") {
+    let mut array_dims = Vec::new();
+    for arr in node
+        .children()
+        .filter(|c| c.element().binding_name == Some("arr"))
+    {
+        let dim = match arr.child_by_binding("size") {
             Some(sz) => Some(lower_assign_expr(sz)?),
             None => None,
-        },
-        None => None,
-    };
+        };
+        array_dims.push(dim);
+    }
     Ok(TypedefDecl {
         ty,
         alias,
-        array_len,
+        array_dims,
         range: span_range(node),
     })
 }
@@ -341,13 +349,17 @@ fn lower_single_declarator(
     node: SyntaxNode<'_, '_, '_>,
 ) -> Result<VarDecl, ParseError> {
     let name = lower_ident(req_binding(node, "name"));
-    let array_len = match node.child_by_binding("arr") {
-        Some(arr) => match arr.child_by_binding("size") {
-            Some(sz) => Some(Some(lower_assign_expr(sz)?)),
-            None => Some(None),
-        },
-        None => None,
-    };
+    let mut array_dims = Vec::new();
+    for arr in node
+        .children()
+        .filter(|c| c.element().binding_name == Some("arr"))
+    {
+        let dim = match arr.child_by_binding("size") {
+            Some(sz) => Some(lower_assign_expr(sz)?),
+            None => None,
+        };
+        array_dims.push(dim);
+    }
     let init = match node.child_by_binding("init") {
         Some(init_node) => {
             let val = req_binding(init_node, "value");
@@ -358,7 +370,7 @@ fn lower_single_declarator(
     Ok(VarDecl {
         ty,
         name,
-        array_len,
+        array_dims,
         init,
         range: span_range(node),
     })
@@ -494,6 +506,17 @@ fn lower_stmt(node: SyntaxNode<'_, '_, '_>) -> Result<Stmt, ParseError> {
         }
         Some("break") => StmtKind::Break,
         Some("continue") => StmtKind::Continue,
+        Some("goto") => {
+            let gs = req_rule(node, "goto-stmt");
+            StmtKind::Goto(lower_ident(req_binding(gs, "target")))
+        }
+        Some("label") => {
+            let ls = req_rule(node, "label-stmt");
+            StmtKind::Label {
+                name: lower_ident(req_binding(ls, "name")),
+                body: Box::new(lower_stmt(req_binding(ls, "body"))?),
+            }
+        }
         _ => unreachable!("grammar guarantees valid stmt"),
     };
     Ok(Stmt { kind, range })
@@ -828,15 +851,6 @@ fn lower_postfix_expr(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> 
         let range = acc.range.start..end;
         match op.element().alternative_name {
             Some("call") => {
-                let callee = match &acc.kind {
-                    ExprKind::Ident(name) => name.clone(),
-                    _ => {
-                        return Err(ParseError {
-                            message: "indirect function-pointer calls are not supported yet".into(),
-                            range,
-                        });
-                    }
-                };
                 let mut args = Vec::new();
                 if let Some(alist) = op.child_by_binding("args") {
                     args.push(lower_assign_expr(req_binding(alist, "first"))?);
@@ -844,9 +858,18 @@ fn lower_postfix_expr(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> 
                         args.push(lower_assign_expr(req_binding(tail, "arg"))?);
                     }
                 }
-                acc = Expr {
-                    kind: ExprKind::Call { callee, args },
-                    range,
+                acc = match acc.kind {
+                    ExprKind::Ident(callee) => Expr {
+                        kind: ExprKind::Call { callee, args },
+                        range,
+                    },
+                    _ => Expr {
+                        kind: ExprKind::IndirectCall {
+                            callee: Box::new(acc),
+                            args,
+                        },
+                        range,
+                    },
                 };
             }
             Some("index") => {
@@ -974,21 +997,53 @@ fn lower_primary(node: SyntaxNode<'_, '_, '_>) -> Result<Expr, ParseError> {
 fn unescape_char(s: &str, range: &Range<usize>) -> Result<u8, ParseError> {
     let mut tmp = String::new();
     unescape_into(s, &mut tmp, range)?;
-    tmp.bytes().next().ok_or_else(|| ParseError {
-        message: "empty character literal".into(),
-        range: range.clone(),
-    })
+    tmp.chars()
+        .next()
+        .map(|c| c as u8)
+        .ok_or_else(|| ParseError {
+            message: "empty character literal".into(),
+            range: range.clone(),
+        })
 }
 
 fn unescape_into(s: &str, out: &mut String, range: &Range<usize>) -> Result<(), ParseError> {
-    let mut chars = s.chars();
+    let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\\' {
             match chars.next() {
                 Some('n') => out.push('\n'),
                 Some('r') => out.push('\r'),
                 Some('t') => out.push('\t'),
-                Some('0') => out.push('\0'),
+                Some('x') => {
+                    let mut hex = String::new();
+                    while let Some(&next) = chars.peek() {
+                        if next.is_ascii_hexdigit() && hex.len() < 2 {
+                            hex.push(next);
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let v = u8::from_str_radix(&hex, 16).map_err(|_| ParseError {
+                        message: format!("invalid hex escape: \\x{hex}"),
+                        range: range.clone(),
+                    })?;
+                    out.push(v as char);
+                }
+                Some(d @ '0'..='7') => {
+                    let mut oct = String::new();
+                    oct.push(d);
+                    while let Some(&next) = chars.peek() {
+                        if matches!(next, '0'..='7') && oct.len() < 3 {
+                            oct.push(next);
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    let v = u8::from_str_radix(&oct, 8).unwrap_or(0);
+                    out.push(v as char);
+                }
                 Some('\\') => out.push('\\'),
                 Some('\'') => out.push('\''),
                 Some('"') => out.push('"'),

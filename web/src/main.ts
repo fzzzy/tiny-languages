@@ -1,7 +1,7 @@
 import { App, mountApp, mumuElement } from 'mumulib'
 import TinyRepl from './tiny-repl.sfc.html'
 import type { DebugViewState, ExampleOption, HighlightSpan, ThemeId, TranscriptEntry } from './types'
-import init, { DebugSession, DebugSnapshot, Repl, example_source, highlight_source } from './pkg/tiny_wasm.js'
+import init, { DebugSession, DebugSnapshot, Repl, example_source, highlight_source, inspect_tape_summary, run_tape } from './pkg/tiny_wasm.js'
 import './style.css'
 
 customElements.define('tiny-repl', mumuElement(TinyRepl))
@@ -82,6 +82,7 @@ const EXAMPLES: Record<LangId, ExampleSpec[]> = {
   c: [
     { id: 'fibonacci', label: 'Fibonacci (fibonacci.c)' },
     { id: 'quicksort', label: 'Quicksort (quicksort.c)' },
+    { id: 'wave15_tape', label: 'Wave 15 1985 (wave15.tape)' },
   ],
 }
 
@@ -111,6 +112,8 @@ interface AppState {
   disasmTitle: string
   theme: ThemeId
   themeMenuOpen: boolean
+  loadedTapeName: string
+  loadedTapeInfo: string
   debug: DebugViewState
 }
 
@@ -133,6 +136,8 @@ class ReplApp extends App<AppState> {
     disasmTitle: '',
     theme: initialTheme,
     themeMenuOpen: false,
+    loadedTapeName: '',
+    loadedTapeInfo: '',
     debug: EMPTY_DEBUG,
   }
 
@@ -145,6 +150,7 @@ class ReplApp extends App<AppState> {
   #debugSourceSpans: HighlightSpan[] = []
   #debugEntryKey: string | null = null
   #breakpoints: Set<string> = new Set()
+  #loadedTapeBytes: Uint8Array | null = null
   #lineBreakpoints: Set<number> = new Set()
   #slowMoTimer: number | null = null
 
@@ -340,6 +346,10 @@ class ReplApp extends App<AppState> {
 
   runExample(event: CustomEvent<{ id: string }>): void {
     if (!this.#ready) return
+    if (event.detail.id === 'wave15_tape') {
+      void this.#fetchAndActivateTape('./tapes/wave15.tape', 'wave15.tape', 'run')
+      return
+    }
     this.#clearDebug()
     const lang = this.state.language
     const exId = event.detail.id
@@ -371,11 +381,110 @@ class ReplApp extends App<AppState> {
 
   debugExample(event: CustomEvent<{ id: string }>): void {
     if (!this.#ready) return
+    if (event.detail.id === 'wave15_tape') {
+      void this.#fetchAndActivateTape('./tapes/wave15.tape', 'wave15.tape', 'debug')
+      return
+    }
     const lang = this.state.language
     const exId = event.detail.id
     const src = example_source(lang, exId)
     if (!src) return
     this.#startDebugSession(lang, src, `debug: ${exId}`)
+  }
+
+  async #fetchAndActivateTape(url: string, name: string, mode: 'run' | 'debug'): Promise<void> {
+    try {
+      this.update({ status: `Fetching ${name}…` })
+      const resp = await fetch(url)
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
+      const bytes = new Uint8Array(await resp.arrayBuffer())
+      if (!this.#setLoadedTape(name, bytes)) return
+      if (mode === 'run') {
+        this.runLoadedTape()
+      } else {
+        this.debugLoadedTape()
+      }
+    } catch (err) {
+      this.update({ status: `tape load error: ${String(err)}` })
+    }
+  }
+
+  #setLoadedTape(name: string, bytes: Uint8Array): boolean {
+    try {
+      const info = inspect_tape_summary(bytes)
+      this.#loadedTapeBytes = bytes
+      this.update({
+        loadedTapeName: name,
+        loadedTapeInfo: info,
+        status: `Loaded ${name} (${info})`,
+      })
+      return true
+    } catch (err) {
+      this.update({ status: `invalid tape: ${String(err)}` })
+      return false
+    }
+  }
+
+  loadTapeFile(event: CustomEvent<{ name: string; bytes: Uint8Array }>): void {
+    if (!this.#ready) return
+    this.#setLoadedTape(event.detail.name, event.detail.bytes)
+  }
+
+  runLoadedTape(): void {
+    if (!this.#ready || !this.#loadedTapeBytes) return
+    this.#clearDebug()
+    const lang = this.state.language
+    const name = this.state.loadedTapeName || 'loaded.tape'
+    const t0 = performance.now()
+    const outcome = run_tape(this.#loadedTapeBytes)
+    const elapsedMs = performance.now() - t0
+    const instrs = Number(outcome.instrs)
+    const disasm = outcome.disasm
+    const cleanOutput = outcome.output.replace(/\n$/, '')
+    const entry: TranscriptEntry = {
+      key: String(this.#nextKey++),
+      prompt: 'tape> ',
+      display: `[run tape: ${name}]`,
+      output: cleanOutput,
+      value: outcome.value ? `=> ${outcome.value}` : '',
+      error: outcome.error ? `error: ${outcome.error}` : '',
+      meta:
+        instrs > 0
+          ? `${instrs.toLocaleString()} VM instrs · ${elapsedMs.toFixed(1)} ms`
+          : '',
+      disasm,
+      displaySpans: [],
+      outputSpans: [],
+    }
+    const nextList = [...this.state.transcripts[lang], entry]
+    const nextStatus = outcome.error
+      ? `trapped after ${instrs.toLocaleString()} instrs (${elapsedMs.toFixed(1)} ms)`
+      : `${instrs.toLocaleString()} instrs (${elapsedMs.toFixed(1)} ms)`
+    outcome.free()
+    this.update({
+      transcripts: { ...this.state.transcripts, [lang]: nextList },
+      showBytecode: true,
+      disasm: disasm || this.state.disasm,
+      disasmTitle: `[tape: ${name}]`,
+      status: nextStatus,
+    })
+  }
+
+  debugLoadedTape(): void {
+    if (!this.#ready || !this.#loadedTapeBytes) return
+    this.#clearDebug()
+    const name = this.state.loadedTapeName || 'loaded.tape'
+    try {
+      const session = DebugSession.from_tape(this.#loadedTapeBytes)
+      this.#debugSession = session
+      this.#debugTitle = `debug tape: ${name}`
+      this.#debugSource = ''
+      this.#debugSourceSpans = []
+      this.#debugEntryKey = String(this.#nextKey++)
+      this.#applyDebugSnapshot(session.snapshot())
+    } catch (err) {
+      this.update({ status: `debug tape error: ${String(err)}` })
+    }
   }
 
   toggleBreakpoint(event: CustomEvent<{ funcId: number; pc: number }>): void {

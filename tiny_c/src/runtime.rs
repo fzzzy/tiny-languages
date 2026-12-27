@@ -13,9 +13,9 @@ use crate::compiler::{
     SYM_PUTS, SYM_STORE8, SYM_STORE16, SYM_STORE32, SYM_STORE64, SYM_STRCMP, SYM_STRCPY,
     SYM_STRLEN, TRAP_EXIT,
 };
-use execution_tape::host::{HostContext, HostError, HostSig, ValueRef};
+use execution_tape::host::{Host, HostContext, HostError, HostSig, SigHash, ValueRef};
 use execution_tape::host_binding::HostFunctions;
-use execution_tape::program::ValueType;
+use execution_tape::program::{ConstId, Program, ValueType};
 use execution_tape::trace::TraceMask;
 use execution_tape::value::{FuncId, FuncRef, Value};
 use execution_tape::vm::{Limits, Trap, TrapInfo, Vm};
@@ -24,7 +24,7 @@ use std::io::{self, Read, Write};
 use std::sync::Arc;
 
 /// Type alias for a `Vm` bound to [`CHostState`].
-pub type CVm<R, W> = Vm<execution_tape::host_binding::BoundHost<CHostState<R, W>>>;
+pub type CVm<R, W> = Vm<DynamicCHost<R, W>>;
 
 /// Default linear C memory size (1 MiB).
 const DEFAULT_MEM_BYTES: usize = 1024 * 1024;
@@ -695,6 +695,102 @@ pub fn build_host_functions<R: Read + 'static, W: Write + 'static>()
     f
 }
 
+/// Extract the embedded static data segment (`b"TINYC\0\0\0"` + bytes) from a
+/// decoded `execution_tape::program::Program`, or return an 8-byte NULL guard
+/// if the tape has no embedded static data.
+pub fn extract_data_segment(program: &Program) -> DataSegment {
+    for idx in 0..program.const_pool.len() {
+        if let Ok(bytes) = program.const_bytes(ConstId(idx as u32))
+            && let Some(rest) = bytes.strip_prefix(b"TINYC\0\0\0")
+        {
+            return DataSegment {
+                bytes: rest.to_vec(),
+            };
+        }
+    }
+    DataSegment {
+        bytes: vec![0u8; 8],
+    }
+}
+
+/// Find the entry `FuncId` for a decoded C89 tape (`main` if named, else `FuncId(0)`).
+pub fn find_entry_func(program: &Program) -> FuncId {
+    for idx in 0..program.functions.len() {
+        let fid = FuncId(idx as u32);
+        if program.function_name(fid) == Some("main") {
+            return fid;
+        }
+    }
+    FuncId(0)
+}
+
+/// Dynamic late-binding `Host` for compiled C89 tapes.
+///
+/// Built-in `c.*` memory/runtime/stdlib symbols are handled directly on
+/// [`CHostState`]; any external/undefined FFI symbol (e.g. `Mac_InitFonts`,
+/// `Mac_TickCount`) returns `Err(HostError::UnknownSymbol)` at call time so the
+/// VM executes right up to the missing external call and raises a clean
+/// `Trap::HostCallFailed { symbol, sig_hash, error: HostError::UnknownSymbol }`!
+pub struct DynamicCHost<R, W> {
+    state: CHostState<R, W>,
+}
+
+impl<R, W> DynamicCHost<R, W> {
+    pub fn new(state: CHostState<R, W>) -> Self {
+        Self { state }
+    }
+
+    pub fn state(&self) -> &CHostState<R, W> {
+        &self.state
+    }
+
+    pub fn state_mut(&mut self) -> &mut CHostState<R, W> {
+        &mut self.state
+    }
+}
+
+impl<R: Read + 'static, W: Write + 'static> Host for DynamicCHost<R, W> {
+    fn call(
+        &mut self,
+        symbol: &str,
+        _sig_hash: SigHash,
+        args: &[ValueRef<'_>],
+        rets: &mut [Value],
+        ctx: HostContext<'_, '_>,
+    ) -> Result<u64, HostError> {
+        match symbol {
+            SYM_LOAD8S => h_load8s(&mut self.state, args, rets, ctx),
+            SYM_LOAD8U => h_load8u(&mut self.state, args, rets, ctx),
+            SYM_LOAD16S => h_load16s(&mut self.state, args, rets, ctx),
+            SYM_LOAD16U => h_load16u(&mut self.state, args, rets, ctx),
+            SYM_LOAD32S => h_load32s(&mut self.state, args, rets, ctx),
+            SYM_LOAD32U => h_load32u(&mut self.state, args, rets, ctx),
+            SYM_LOAD64 => h_load64(&mut self.state, args, rets, ctx),
+            SYM_STORE8 => h_store8(&mut self.state, args, rets, ctx),
+            SYM_STORE16 => h_store16(&mut self.state, args, rets, ctx),
+            SYM_STORE32 => h_store32(&mut self.state, args, rets, ctx),
+            SYM_STORE64 => h_store64(&mut self.state, args, rets, ctx),
+            SYM_FRAME_PUSH => h_frame_push(&mut self.state, args, rets, ctx),
+            SYM_FRAME_POP => h_frame_pop(&mut self.state, args, rets, ctx),
+            SYM_PUTCHAR => h_putchar(&mut self.state, args, rets, ctx),
+            SYM_GETCHAR => h_getchar(&mut self.state, args, rets, ctx),
+            SYM_PUTS => h_puts(&mut self.state, args, rets, ctx),
+            SYM_PRINTF_ARG => h_printf_arg(&mut self.state, args, rets, ctx),
+            SYM_PRINTF_FLUSH => h_printf_flush(&mut self.state, args, rets, ctx),
+            SYM_MALLOC => h_malloc(&mut self.state, args, rets, ctx),
+            SYM_CALLOC => h_calloc(&mut self.state, args, rets, ctx),
+            SYM_FREE => h_free(&mut self.state, args, rets, ctx),
+            SYM_MEMCPY => h_memcpy(&mut self.state, args, rets, ctx),
+            SYM_MEMSET => h_memset(&mut self.state, args, rets, ctx),
+            SYM_STRLEN => h_strlen(&mut self.state, args, rets, ctx),
+            SYM_STRCMP => h_strcmp(&mut self.state, args, rets, ctx),
+            SYM_STRCPY => h_strcpy(&mut self.state, args, rets, ctx),
+            SYM_EXIT => h_exit(&mut self.state, args, rets, ctx),
+            _ => Err(HostError::UnknownSymbol),
+        }
+    }
+}
+
 /// Run a compiled ANSI C89 tape starting at `entry` (`main`), returning
 /// `(exit_code, vm)`.
 pub fn run_compiled<R: Read + 'static, W: Write + 'static>(
@@ -715,10 +811,8 @@ pub fn run_compiled_traced<R: Read + 'static, W: Write + 'static>(
     mask: TraceMask,
     sink: Option<&mut dyn execution_tape::trace::TraceSink>,
 ) -> Result<(i64, CVm<R, W>), TrapInfo> {
-    let funcs = build_host_functions::<R, W>();
     let verified = Arc::new(compiled.verified.clone());
-    let bindings = funcs.bind(&verified).expect("C host signatures match");
-    let mut vm = Vm::new(bindings.with_state(state), limits);
+    let mut vm = Vm::new(DynamicCHost::new(state), limits);
     let unit = vm.install(verified).expect("install verified C unit");
     match vm.run(FuncRef::new(unit, entry), &[], mask, sink) {
         Ok(rets) => {

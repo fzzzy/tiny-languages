@@ -49,7 +49,7 @@ type ForthDebugVm = Vm<BoundHost<tiny_forth::runtime::ForthHostState<io::Empty, 
 type LispDebugVm = Vm<BoundHost<tiny_lisp::runtime::LispHostState<Vec<u8>>>>;
 type SchemeDebugVm = Vm<BoundHost<tiny_scheme::runtime::SchemeHostState<Vec<u8>>>>;
 type LogoDebugVm = Vm<BoundHost<tiny_logo::runtime::LogoHostState<Vec<u8>>>>;
-type CDebugVm = Vm<BoundHost<tiny_c::runtime::CHostState<io::Empty, Vec<u8>>>>;
+type CDebugVm = Vm<tiny_c::runtime::DynamicCHost<io::Empty, Vec<u8>>>;
 
 enum DebugVm {
     Basic(BasicDebugVm),
@@ -177,6 +177,12 @@ impl DebugSession {
         let lang = Language::parse(language)
             .ok_or_else(|| JsValue::from_str(&format!("unknown language: {language}")))?;
         Self::create(lang, source).map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Decode and verify a raw `execution_tape` binary (`.tape`) and pause
+    /// before its entry function's very first instruction!
+    pub fn from_tape(bytes: &[u8]) -> Result<Self, JsValue> {
+        Self::create_from_tape(bytes).map_err(|e| JsValue::from_str(&e))
     }
 
     /// Return the current paused (or finished) state without executing any instruction.
@@ -366,6 +372,47 @@ impl DebugSession {
 }
 
 impl DebugSession {
+    pub fn create_from_tape(bytes: &[u8]) -> Result<Self, String> {
+        let program = Program::decode(bytes).map_err(|e| format!("tape decode error: {e:?}"))?;
+        let verified = execution_tape::verifier::verify_program_owned(
+            program,
+            &execution_tape::verifier::VerifyConfig::default(),
+        )
+        .map_err(|e| format!("tape verification failed: {e:?}"))?;
+        let program_out = verified.program().clone();
+        let entry = tiny_c::runtime::find_entry_func(&program_out);
+        let data_seg = tiny_c::runtime::extract_data_segment(&program_out);
+
+        let limits = Limits {
+            fuel: DEBUG_FUEL,
+            max_saved_computations: 4,
+            ..Limits::default()
+        };
+        let state = tiny_c::runtime::CHostState::new(io::empty(), Vec::<u8>::new(), &data_seg);
+        let mut vm = Vm::new(tiny_c::runtime::DynamicCHost::new(state), limits);
+        let unit = vm
+            .install(Arc::new(verified))
+            .map_err(|e| format!("{e:?}"))?;
+        let comp_id = vm
+            .spawn(FuncRef::new(unit, entry), Vec::new())
+            .map_err(|e| format!("{e:?}"))?;
+        let raw_disasm = format!("{}", disassemble(&program_out));
+
+        Ok(Self {
+            vm: DebugVm::C(vm),
+            program: program_out,
+            source_lines: HashMap::new(),
+            saved: Some(comp_id),
+            breakpoints: HashSet::new(),
+            line_breakpoints: HashSet::new(),
+            hit_breakpoint: false,
+            trace: DebugTrace::default(),
+            raw_disasm,
+            final_value: String::new(),
+            error: String::new(),
+        })
+    }
+
     pub fn create(lang: Language, source: &str) -> Result<Self, String> {
         let limits = Limits {
             fuel: DEBUG_FUEL,
@@ -487,14 +534,12 @@ impl DebugSession {
                         tiny_c::compiler::compile_program("debug.c", source, &parsed)
                             .map_err(|e| e.to_string())?;
                     let verified = Arc::new(compiled.verified.clone());
-                    let funcs = tiny_c::runtime::build_host_functions::<io::Empty, Vec<u8>>();
-                    let bindings = funcs.bind(&verified).expect("C host sigs match");
                     let state = tiny_c::runtime::CHostState::new(
                         io::empty(),
                         Vec::<u8>::new(),
                         &compiled.data_segment,
                     );
-                    let mut vm = Vm::new(bindings.with_state(state), limits);
+                    let mut vm = Vm::new(tiny_c::runtime::DynamicCHost::new(state), limits);
                     let unit = vm.install(verified).map_err(|e| format!("{e:?}"))?;
                     let id = vm
                         .spawn(FuncRef::new(unit, entry), Vec::new())
@@ -614,7 +659,7 @@ impl DebugSession {
                 self.final_value = format_returned_value(&self.vm, &vals);
             }
             Ok(TurnOutcome::Trapped(trap)) => {
-                self.error = format!("runtime trap: {trap:?}");
+                self.error = format!("runtime trap: {trap}");
             }
             Ok(_) => {}
             Err(err) => {
