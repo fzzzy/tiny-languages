@@ -1,12 +1,34 @@
 // Syntax highlighting selectors for ANSI C89 (tiny_c).
-block-comment @comment
-line-comment @comment
-preproc-line @keyword
+
+// Function & type declarations
+func-def:name @function.declaration
+func-proto:name @function.declaration
+param-decl:name @variable.declaration
+struct-decl:name @label
+struct-type-ref:name @label
+enum-decl:name @label
+enum-type-ref:name @label
+enum-item:name @label
+typedef-decl:alias @label
+
+// Literals & identifiers
 hex-number @number
 int-number @number
-char-literal @string
+char-literal @character
 string-literal @string
 ident @variable
+
+// Operators
+assign-op @operator
+eq-op @operator
+rel-op @operator
+shift-op @operator
+add-op @operator
+mul-op @operator
+unary-op @operator
+bit-or-op @operator
+bit-xor-op @operator
+bit-and-op @operator
 
 // Control-flow keywords
 kw-if @keyword.control
@@ -38,3 +60,5 @@ kw-extern @keyword
 kw-static @keyword
 kw-const @keyword
 kw-volatile @keyword
+kw-register @keyword
+kw-auto @keyword

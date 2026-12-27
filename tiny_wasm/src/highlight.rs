@@ -15,6 +15,7 @@ const FORTH_SELECTORS: &str = include_str!("../../tiny_forth/src/highlight.arbet
 const LISP_SELECTORS: &str = include_str!("../../tiny_lisp/src/highlight.arbeto");
 const LOGO_SELECTORS: &str = include_str!("../../tiny_logo/src/highlight.arbeto");
 const SCHEME_SELECTORS: &str = include_str!("../../tiny_scheme/src/highlight.arbeto");
+const TINY_C_SELECTORS: &str = include_str!("../../tiny_c/src/highlight.arbeto");
 
 fn basic_selectors() -> &'static Selectors<'static> {
     static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
@@ -100,6 +101,134 @@ fn logo_selectors() -> &'static Selectors<'static> {
                 _ => None,
             })
     })
+}
+
+fn c_selectors() -> &'static Selectors<'static> {
+    static SEL: OnceLock<Selectors<'static>> = OnceLock::new();
+    SEL.get_or_init(|| {
+        let grammar = tiny_c::parser::compiled_grammar();
+        Selectors::highlights(grammar, &[("tiny_c", TINY_C_SELECTORS)])
+            .expect("tiny_c highlight selectors compile cleanly")
+            .with_fallback(|elem| match elem.kind {
+                SyntaxKind::Trivia { .. }
+                    if elem.text.contains("/*")
+                        || elem.text.contains("//")
+                        || elem.text.contains('#') =>
+                {
+                    Some("comment")
+                }
+                SyntaxKind::Literal { .. }
+                    if matches!(
+                        elem.text,
+                        "&&" | "||" | "++" | "--" | "->" | "?" | ":" | "*"
+                    ) =>
+                {
+                    Some("operator")
+                }
+                _ => None,
+            })
+    })
+}
+
+fn classify_c_ident(ident: &str) -> &'static str {
+    match ident {
+        "printf" | "puts" | "putchar" | "getchar" | "malloc" | "calloc" | "free" | "memcpy"
+        | "memset" | "strlen" | "strcmp" | "strcpy" | "abs" | "exit" => "function.builtin",
+        _ => "variable",
+    }
+}
+
+fn emit_c_trivia_spans(
+    base: usize,
+    text: &str,
+    byte_to_u16: &[usize],
+    spans: &mut Vec<HighlightSpan>,
+) {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            let start = base + i;
+            let mut end = i + 2;
+            while end + 1 < bytes.len() && !(bytes[end] == b'*' && bytes[end + 1] == b'/') {
+                end += 1;
+            }
+            end = (end + 2).min(bytes.len());
+            spans.push(HighlightSpan {
+                start: byte_to_u16[start],
+                end: byte_to_u16[base + end],
+                scope: "comment",
+            });
+            i = end;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            let start = base + i;
+            let mut end = i + 2;
+            while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\n' {
+                end += 1;
+            }
+            spans.push(HighlightSpan {
+                start: byte_to_u16[start],
+                end: byte_to_u16[base + end],
+                scope: "comment",
+            });
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'#' {
+            let start = base + i;
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end] != b'\n' && bytes[end] != b'\n' {
+                end += 1;
+            }
+            spans.push(HighlightSpan {
+                start: byte_to_u16[start],
+                end: byte_to_u16[base + end],
+                scope: "keyword",
+            });
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn highlight_c(source: &str) -> Vec<HighlightSpan> {
+    let grammar = tiny_c::parser::compiled_grammar();
+    let selectors = c_selectors();
+    let byte_to_u16 = byte_to_u16_table(source);
+    let mut spans = Vec::new();
+    let visit_root = |root: &str, out: &mut Vec<HighlightSpan>| -> bool {
+        highlight::visit(grammar, root, source, 0, selectors, |elem, scope| {
+            if elem.span.start >= elem.span.end {
+                return;
+            }
+            if scope == "comment" && matches!(elem.kind, SyntaxKind::Trivia { .. }) {
+                emit_c_trivia_spans(elem.span.start, elem.text, &byte_to_u16, out);
+                return;
+            }
+            let refined = if scope == "variable" {
+                classify_c_ident(elem.text)
+            } else {
+                scope
+            };
+            out.push(HighlightSpan {
+                start: byte_to_u16[elem.span.start],
+                end: byte_to_u16[elem.span.end],
+                scope: refined,
+            });
+        })
+        .is_ok()
+    };
+    if !visit_root("program", &mut spans) {
+        spans.clear();
+        if !visit_root("stmt", &mut spans) {
+            spans.clear();
+            let _ = visit_root("expr", &mut spans);
+        }
+    }
+    spans
 }
 
 fn scheme_selectors() -> &'static Selectors<'static> {
@@ -431,6 +560,7 @@ pub fn highlight_spans(language: &str, source: &str) -> Vec<HighlightSpan> {
         "lisp" | "tiny_lisp" => highlight_lisp(source),
         "logo" | "tiny_logo" => highlight_logo(source),
         "scheme" | "tiny_scheme" => highlight_scheme(source),
+        "c" | "c89" | "tiny_c" => highlight_c(source),
         _ => Vec::new(),
     }
 }
@@ -1011,6 +1141,69 @@ REPEAT 3 [ KOCH 480 4 RT 120 ]
                 w[0],
                 w[1]
             );
+        }
+    }
+
+    #[test]
+    fn highlights_c89_comments_preproc_keywords_decls_builtins_and_literals() {
+        let src = "/* demo */\n#include <stdio.h>\nint sq(int x) { return x * x; }\nint main(void) { printf(\"hi %d\\n\", sq(7)); return 0; }\n";
+        let spans = highlight_spans("c", src);
+        let tagged: Vec<(&str, &str)> = spans
+            .iter()
+            .map(|s| (&src[s.start..s.end], s.scope))
+            .collect();
+        assert!(tagged.contains(&("/* demo */", "comment")), "{tagged:?}");
+        assert!(
+            tagged.contains(&("#include <stdio.h>", "keyword")),
+            "{tagged:?}"
+        );
+        assert!(tagged.contains(&("int", "keyword")), "{tagged:?}");
+        assert!(
+            tagged.contains(&("sq", "function.declaration")),
+            "{tagged:?}"
+        );
+        assert!(
+            tagged.contains(&("x", "variable.declaration")),
+            "{tagged:?}"
+        );
+        assert!(
+            tagged.contains(&("return", "keyword.control")),
+            "{tagged:?}"
+        );
+        assert!(tagged.contains(&("*", "operator")), "{tagged:?}");
+        assert!(
+            tagged.contains(&("printf", "function.builtin")),
+            "{tagged:?}"
+        );
+        assert!(tagged.contains(&("\"hi %d\\n\"", "string")), "{tagged:?}");
+        assert!(tagged.contains(&("7", "number")), "{tagged:?}");
+
+        // Also highlight REPL one-liner expressions
+        let expr_spans = highlight_spans("c", "fact(10) + 1");
+        assert!(
+            expr_spans.iter().any(|s| s.scope == "number"),
+            "{expr_spans:?}"
+        );
+        assert!(
+            expr_spans.iter().any(|s| s.scope == "operator"),
+            "{expr_spans:?}"
+        );
+
+        for ex in ["fibonacci", "quicksort"] {
+            let ex_src = crate::example_source("c", ex);
+            let ex_spans = highlight_spans("c", &ex_src);
+            assert!(
+                ex_spans.len() > 30,
+                "expected highlights for c example {ex}"
+            );
+            for w in ex_spans.windows(2) {
+                assert!(
+                    w[0].end <= w[1].start,
+                    "overlapping or unsorted spans in {ex}: {:?} vs {:?}",
+                    w[0],
+                    w[1]
+                );
+            }
         }
     }
 }
