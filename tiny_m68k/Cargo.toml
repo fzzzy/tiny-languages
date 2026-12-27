@@ -1,0 +1,9 @@
+[package]
+name = "tiny_m68k"
+version.workspace = true
+edition.workspace = true
+description = "Direct Motorola 68000 (Classic 68K Mac CODE segments) binary translator to verified execution_tape bytecode"
+
+[dependencies]
+execution_tape.workspace = true
+tiny_c = { path = "../tiny_c" }

@@ -179,6 +179,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiny_m68k"
+version = "0.1.0"
+dependencies = [
+ "execution_tape",
+ "tiny_c",
+]
+
+[[package]]
 name = "tiny_scheme"
 version = "0.1.0"
 dependencies = [
