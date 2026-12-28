@@ -289,6 +289,8 @@ pub enum InsnKind {
     ATrap {
         word: u16,
     },
+    /// Consulair Mac C self-modifying `OSCall(D0=pb, D2=trapWord)` library stub (`41FA 0006 3082 2040 0000 4E75`)
+    ConsulairOsCall,
     Illegal {
         word: u16,
     },
@@ -420,6 +422,19 @@ fn decode_size2(bits: u16) -> Option<Size> {
 pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedInsn> {
     let mut r = Reader::new(seg_bytes, seg_base, pc)?;
     let start_pos = r.pos;
+    // Detect Consulair Mac C dynamic OS trap helper: `41FA 0006 3082 2040 0000 4E75`
+    if start_pos + 12 <= seg_bytes.len()
+        && seg_bytes[start_pos..start_pos + 12]
+            == [
+                0x41, 0xFA, 0x00, 0x06, 0x30, 0x82, 0x20, 0x40, 0x00, 0x00, 0x4E, 0x75,
+            ]
+    {
+        return Some(DecodedInsn {
+            pc,
+            len: 12,
+            kind: InsnKind::ConsulairOsCall,
+        });
+    }
     let op = r.read_u16()?;
     let hi = (op >> 12) & 0xF;
 

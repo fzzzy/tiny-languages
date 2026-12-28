@@ -210,7 +210,10 @@ fn discover_code(
                 }
                 enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
             }
-            InsnKind::Rts | InsnKind::Illegal { .. } | InsnKind::ATrap { word: 0xA9F4 } => {}
+            InsnKind::Rts
+            | InsnKind::ConsulairOsCall
+            | InsnKind::Illegal { .. }
+            | InsnKind::ATrap { word: 0xA9F4 } => {}
             InsnKind::ATrap { word } if (word & 0x0C00) == 0x0C00 => {}
             _ => {
                 enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
@@ -524,7 +527,10 @@ fn discover_code(
                         enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
                     }
                 }
-                InsnKind::Rts | InsnKind::Illegal { .. } | InsnKind::ATrap { word: 0xA9F4 } => {}
+                InsnKind::Rts
+                | InsnKind::ConsulairOsCall
+                | InsnKind::Illegal { .. }
+                | InsnKind::ATrap { word: 0xA9F4 } => {}
                 InsnKind::ATrap { word } if (word & 0x0C00) == 0x0C00 => {}
                 _ => {
                     enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
@@ -2038,6 +2044,88 @@ impl<'a> SegEmitter<'a> {
                 true
             }
             InsnKind::Rts => {
+                let ret_pc = self.pop_long();
+                self.jump_to_dynamic(ret_pc);
+                true
+            }
+            InsnKind::ConsulairOsCall => {
+                // Consulair Mac C `OSCall`: D0 = ParamBlock ptr -> A0, D2 = OS trap word (0xA0xx) -> D0
+                let sp = self.get_reg(G_SP);
+                let pb = self.get_reg(G_D0);
+                let tw = self.get_reg(G_D0 + 2);
+                let a1 = self.get_reg(G_A0 + 1);
+                let sig_id = if let Some(&(_, id)) = self.trap_sigs.get(&0xA0FF) {
+                    id
+                } else {
+                    let tname = "Mac_DynamicOSCall".to_string();
+                    let sig = HostSig {
+                        args: vec![ValueType::I64; 4],
+                        rets: vec![ValueType::I64],
+                    };
+                    let id = self.builder.host_sig_for(&tname, sig);
+                    self.external_traps.insert(tname.clone());
+                    self.trap_sigs.insert(0xA0FF, (tname, id));
+                    id
+                };
+                let r0 = self.const_i64(M68K_TRAP_REGS_ADDR);
+                let r4 = self.const_i64(M68K_TRAP_REGS_ADDR + 4);
+                let r8 = self.const_i64(M68K_TRAP_REGS_ADDR + 8);
+                let r12 = self.const_i64(M68K_TRAP_REGS_ADDR + 12);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r0, sp],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r4, tw],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r8, pb],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r12, a1],
+                    &[],
+                );
+                let ret = self.asm.alloc_register(ValueType::I64);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    sig_id,
+                    Reg::EFFECT,
+                    &[r0, sp, tw, pb],
+                    &[ret],
+                );
+                let new_d0 = self.asm.alloc_register(ValueType::I64);
+                let new_a0 = self.asm.alloc_register(ValueType::I64);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.load32u,
+                    Reg::EFFECT,
+                    &[r4],
+                    &[new_d0],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.load32u,
+                    Reg::EFFECT,
+                    &[r8],
+                    &[new_a0],
+                );
+                self.set_reg(G_D0, new_d0);
+                self.set_reg(G_A0, new_a0);
+                self.set_nz_clear_vc(new_d0, Size::Word);
                 let ret_pc = self.pop_long();
                 self.jump_to_dynamic(ret_pc);
                 true
