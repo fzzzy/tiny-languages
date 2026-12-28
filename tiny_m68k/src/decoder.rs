@@ -427,7 +427,9 @@ fn decode_size2(bits: u16) -> Option<Size> {
 pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedInsn> {
     let mut r = Reader::new(seg_bytes, seg_base, pc)?;
     let start_pos = r.pos;
-    // Detect Consulair Mac C dynamic OS trap helper: `41FA 0006 3082 2040 0000 4E75`
+    // Detect Consulair Mac C dynamic OS trap helpers (v1..v4):
+    //   12B: `41FA 0006 3082 2040 0000 4E75`
+    //   14B: `41FA 0008 3082 2040 3003 0000 4E75` (also loads D0 = D3 before trap)
     if start_pos + 12 <= seg_bytes.len()
         && seg_bytes[start_pos..start_pos + 12]
             == [
@@ -437,6 +439,18 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
         return Some(DecodedInsn {
             pc,
             len: 12,
+            kind: InsnKind::ConsulairOsCall,
+        });
+    }
+    if start_pos + 14 <= seg_bytes.len()
+        && seg_bytes[start_pos..start_pos + 14]
+            == [
+                0x41, 0xFA, 0x00, 0x08, 0x30, 0x82, 0x20, 0x40, 0x30, 0x03, 0x00, 0x00, 0x4E, 0x75,
+            ]
+    {
+        return Some(DecodedInsn {
+            pc,
+            len: 14,
             kind: InsnKind::ConsulairOsCall,
         });
     }
