@@ -153,6 +153,14 @@ pub enum InsnKind {
         op: AluOp,
         imm: u8,
     },
+    /// `MOVE SR, <ea>` (`0x40C0..0x40FF`)
+    MoveFromSr {
+        dst: Ea,
+    },
+    /// `MOVE <ea>, CCR` (`0x44C0..0x44FF`) / `MOVE <ea>, SR` (`0x46C0..0x46FF`)
+    MoveToSr {
+        src: Ea,
+    },
     Pea {
         src: Ea,
     },
@@ -287,6 +295,8 @@ pub enum InsnKind {
         target: Ea,
     },
     Rts,
+    /// `RTE` (`0x4E73`) / `RTR` (`0x4E77`): pop 16-bit SR/CCR, then pop 32-bit return PC
+    Rte,
     Nop,
     Trap {
         vector: u8,
@@ -551,6 +561,8 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
                 InsnKind::Nop
             } else if op == 0x4E75 {
                 InsnKind::Rts
+            } else if op == 0x4E73 || op == 0x4E77 {
+                InsnKind::Rte
             } else if op == 0x4AFC {
                 InsnKind::Illegal { word: op }
             } else if (op & 0xFFF0) == 0x4E40 {
@@ -567,6 +579,14 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
             } else if (op & 0xFFC0) == 0x4E80 {
                 InsnKind::Jsr {
                     target: r.read_ea((op >> 3) & 7, op & 7, Size::Long)?,
+                }
+            } else if (op & 0xFFC0) == 0x40C0 {
+                InsnKind::MoveFromSr {
+                    dst: r.read_ea((op >> 3) & 7, op & 7, Size::Word)?,
+                }
+            } else if (op & 0xFFC0) == 0x44C0 || (op & 0xFFC0) == 0x46C0 {
+                InsnKind::MoveToSr {
+                    src: r.read_ea((op >> 3) & 7, op & 7, Size::Word)?,
                 }
             } else if (op & 0xFFC0) == 0x4EC0 {
                 InsnKind::Jmp {

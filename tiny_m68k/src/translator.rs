@@ -1630,6 +1630,51 @@ impl<'a> SegEmitter<'a> {
                 self.set_nz_clear_vc(v, Size::Long);
                 false
             }
+            InsnKind::MoveFromSr { dst } => {
+                // Pack 5 CCR flags (X=4, N=3, Z=2, V=1, C=0) into a 16-bit word
+                let mut acc = self.get_reg(G_FLAG_C);
+                for (g_flag, shift) in [
+                    (G_FLAG_V, 1i64),
+                    (G_FLAG_Z, 2),
+                    (G_FLAG_N, 3),
+                    (G_FLAG_X, 4),
+                ] {
+                    let f = self.get_reg(g_flag);
+                    let rs = self.const_i64(shift);
+                    let sh = self.asm.alloc_register(ValueType::I64);
+                    let next = self.asm.alloc_register(ValueType::I64);
+                    self.asm.i64_shl(sh, f, rs);
+                    self.asm.i64_or(next, acc, sh);
+                    acc = next;
+                }
+                self.write_ea(dst, Size::Word, acc);
+                false
+            }
+            InsnKind::MoveToSr { src } => {
+                let v = self.read_ea(src, Size::Word);
+                for (g_flag, shift) in [
+                    (G_FLAG_C, 0i64),
+                    (G_FLAG_V, 1),
+                    (G_FLAG_Z, 2),
+                    (G_FLAG_N, 3),
+                    (G_FLAG_X, 4),
+                ] {
+                    let b = if shift == 0 {
+                        let out = self.asm.alloc_register(ValueType::I64);
+                        self.asm.i64_and(out, v, self.r_one);
+                        out
+                    } else {
+                        let rs = self.const_i64(shift);
+                        let sh = self.asm.alloc_register(ValueType::I64);
+                        let out = self.asm.alloc_register(ValueType::I64);
+                        self.asm.i64_shr(sh, v, rs);
+                        self.asm.i64_and(out, sh, self.r_one);
+                        out
+                    };
+                    self.asm.global_set(g_flag, b);
+                }
+                false
+            }
             InsnKind::CcrImm { op, imm } => {
                 // 68000 CCR bit layout: bit 4=X, bit 3=N, bit 2=Z, bit 1=V, bit 0=C
                 let flag_bits: [(u32, u8); 5] = [
@@ -2158,6 +2203,33 @@ impl<'a> SegEmitter<'a> {
                 true
             }
             InsnKind::Rts => {
+                let ret_pc = self.pop_long();
+                self.jump_to_dynamic(ret_pc);
+                true
+            }
+            InsnKind::Rte => {
+                let sr = self.read_ea(Ea::AddrPostInc(7), Size::Word);
+                for (g_flag, shift) in [
+                    (G_FLAG_C, 0i64),
+                    (G_FLAG_V, 1),
+                    (G_FLAG_Z, 2),
+                    (G_FLAG_N, 3),
+                    (G_FLAG_X, 4),
+                ] {
+                    let b = if shift == 0 {
+                        let out = self.asm.alloc_register(ValueType::I64);
+                        self.asm.i64_and(out, sr, self.r_one);
+                        out
+                    } else {
+                        let rs = self.const_i64(shift);
+                        let sh = self.asm.alloc_register(ValueType::I64);
+                        let out = self.asm.alloc_register(ValueType::I64);
+                        self.asm.i64_shr(sh, sr, rs);
+                        self.asm.i64_and(out, sh, self.r_one);
+                        out
+                    };
+                    self.asm.global_set(g_flag, b);
+                }
                 let ret_pc = self.pop_long();
                 self.jump_to_dynamic(ret_pc);
                 true
