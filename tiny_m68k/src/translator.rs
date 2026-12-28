@@ -250,6 +250,66 @@ fn discover_code(
         let mut table_data_addrs: BTreeSet<u32> = BTreeSet::new();
 
         for (&pc, ins) in &insns {
+            // MDS / 68K Assembly 4-byte `JMP d16(PC)` switch table:
+            //   `LSL.W #2, Dn` / `ASL.W #2, Dn` followed by `JMP (d, PC, Dn.W)` into consecutive `4EFA d16` slots!
+            if let InsnKind::ShiftReg {
+                kind: ShiftKind::Asl | ShiftKind::Lsl,
+                size: Size::Word,
+                count_reg: None,
+                count_imm: 2,
+                dst_dn: idx_dn,
+            } = ins.kind
+                && let Some(next_ins) = insns.get(&(pc + ins.len))
+                && let InsnKind::Jmp {
+                    target:
+                        Ea::PcIdx {
+                            base_pc: jmp_base,
+                            disp: jmp_disp,
+                            idx_is_addr: false,
+                            idx_reg,
+                            ..
+                        },
+                } = next_ins.kind
+                && idx_reg == idx_dn
+            {
+                let tbl_start = jmp_base.wrapping_add(i32::from(jmp_disp) as u32);
+                let mut exact_entries: Option<usize> = None;
+                for back in (2..=12u32).step_by(2) {
+                    if let Some(prev) = insns.get(&pc.saturating_sub(back))
+                        && let InsnKind::Alu {
+                            op: AluOp::Cmp,
+                            size: Size::Word,
+                            src: Ea::Imm(max_v),
+                            dst: Ea::DataReg(dn),
+                        } = prev.kind
+                        && dn == idx_dn
+                        && max_v <= 64
+                    {
+                        exact_entries = Some((max_v as usize) + 1);
+                        break;
+                    }
+                }
+                if let Some(seg) = image
+                    .segments
+                    .iter()
+                    .find(|s| tbl_start >= s.base && (tbl_start - s.base) < s.bytes.len() as u32)
+                {
+                    let mut off = (tbl_start - seg.base) as usize;
+                    let limit = exact_entries.unwrap_or(24);
+                    for _ in 0..limit {
+                        if off + 4 > seg.bytes.len() {
+                            break;
+                        }
+                        let op = u16::from_be_bytes([seg.bytes[off], seg.bytes[off + 1]]);
+                        if op != 0x4EFA && op != 0x6000 {
+                            break;
+                        }
+                        extra_targets.push(seg.base + off as u32);
+                        off += 4;
+                    }
+                }
+            }
+
             // Lisa/MPW Pascal PC-relative CASE jump table:
             //   `MOVE.W (d1, PC, Dn.W), Dn` followed by `JMP (d2, PC, Dn.W)`
             if let InsnKind::Move {
