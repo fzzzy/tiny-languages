@@ -678,8 +678,8 @@
       image-rendering: pixelated;
       image-rendering: crisp-edges;
       background: #fff;
-      border: 1px solid var(--border);
-      border-radius: 2px;
+      border: 0;
+      outline: 1px solid var(--border);
       cursor: crosshair;
       user-select: none;
     }
@@ -1414,52 +1414,81 @@
         sideCol.style.removeProperty('--side-col-width')
         screenCanvas.style.width = ''
         screenCanvas.style.height = ''
+        screenCanvas.style.transform = ''
         return
       }
 
-      // Chrome around canvas inside canvas-pane: 2px pane border + 16px body padding + 2px canvas border = 20px
-      const CHROME_X = 20
+      // Exact 1:1 (or integer N:1) physical device-pixel sizing + subpixel origin snapping!
+      // Chrome around canvas inside canvas-pane: 2px pane border + 16px body padding = 18px
+      const CHROME_X = 18
+      const dpr = window.devicePixelRatio || 1
       const isZoomed = this.#zoomed === 'canvas'
+
+      // Helper: set exact integer physical-pixel dimensions and snap (left, top) to whole device pixels
+      const applyExactPixels = (physScale: number, sideW?: number) => {
+        const cssW = (sc.width * physScale) / dpr
+        const cssH = (sc.height * physScale) / dpr
+        if (sideW !== undefined) {
+          sideCol.style.setProperty('--side-col-width', `${Math.ceil(sideW)}px`)
+        }
+        screenCanvas.style.width = `${cssW}px`
+        screenCanvas.style.height = `${cssH}px`
+        screenCanvas.style.transform = ''
+        const r = screenCanvas.getBoundingClientRect()
+        const dx = (Math.round(r.left * dpr) - r.left * dpr) / dpr
+        const dy = (Math.round(r.top * dpr) - r.top * dpr) / dpr
+        if (Math.abs(dx) > 1e-4 || Math.abs(dy) > 1e-4) {
+          screenCanvas.style.transform = `translate(${dx}px, ${dy}px)`
+        }
+      }
 
       if (isZoomed) {
         const availW = Math.max(0, canvasBody.clientWidth - 18)
         const availH = Math.max(0, canvasBody.clientHeight - 18)
-        const intScale = Math.floor(Math.min(availW / sc.width, availH / sc.height))
-        if (intScale >= 1) {
-          screenCanvas.style.width = `${sc.width * intScale}px`
-          screenCanvas.style.height = `${sc.height * intScale}px`
+        const physScale = Math.floor(Math.min((availW * dpr) / sc.width, (availH * dpr) / sc.height))
+        if (physScale >= 1) {
+          applyExactPixels(physScale)
         } else {
           const fit = Math.min(availW / sc.width, availH / sc.height)
           screenCanvas.style.width = `${Math.max(1, Math.floor(sc.width * fit))}px`
           screenCanvas.style.height = `${Math.max(1, Math.floor(sc.height * fit))}px`
+          screenCanvas.style.transform = ''
         }
         return
       }
 
-      // Request exact 1x width for the side column (`512 + 20 = 532px`),
-      // clamping only if the viewport is too narrow to keep a usable REPL pane.
+      // Target 1:1 CSS (which is exact `Math.round(dpr)` physical pixels per Mac pixel on 1x/2x,
+      // or exact integer physical scale at fractional browser zoom!)
       const wsWidth = workspace?.clientWidth ?? window.innerWidth
       const isStacked = window.innerWidth <= 900
       const replCollapsed = this.#collapsed.repl
       const minReplWidth = replCollapsed ? 48 : 300
       const maxSideW = isStacked ? wsWidth : Math.max(320, wsWidth - minReplWidth - 12)
-      const desiredSideW = Math.max(480, sc.width + CHROME_X)
+      const basePhysScale = Math.max(1, Math.round(dpr))
+      const baseCssW = (sc.width * basePhysScale) / dpr
+      const desiredSideW = Math.max(480, baseCssW + CHROME_X)
 
       if (desiredSideW <= maxSideW) {
-        const availW = replCollapsed ? maxSideW - CHROME_X : sc.width
-        const availH = Math.max(sc.height, (workspace?.clientHeight ?? 600) - 60)
-        const intScale = replCollapsed
-          ? Math.max(1, Math.floor(Math.min(availW / sc.width, availH / sc.height)))
-          : 1
-        sideCol.style.setProperty('--side-col-width', `${sc.width * intScale + CHROME_X}px`)
-        screenCanvas.style.width = `${sc.width * intScale}px`
-        screenCanvas.style.height = `${sc.height * intScale}px`
+        const availW = replCollapsed ? maxSideW - CHROME_X : baseCssW
+        const availH = Math.max((sc.height * basePhysScale) / dpr, (workspace?.clientHeight ?? 600) - 60)
+        const physScale = replCollapsed
+          ? Math.max(1, Math.floor(Math.min((availW * dpr) / sc.width, (availH * dpr) / sc.height)))
+          : basePhysScale
+        const cssW = (sc.width * physScale) / dpr
+        applyExactPixels(physScale, cssW + CHROME_X)
       } else {
-        sideCol.style.setProperty('--side-col-width', `${maxSideW}px`)
-        const fitW = Math.max(1, maxSideW - CHROME_X)
-        const fitH = Math.max(1, Math.round((fitW * sc.height) / sc.width))
-        screenCanvas.style.width = `${fitW}px`
-        screenCanvas.style.height = `${fitH}px`
+        // Even on narrow viewports, prefer exact 1:1 physical pixel scale if it fits!
+        const fitPhysScale = Math.floor(((maxSideW - CHROME_X) * dpr) / sc.width)
+        if (fitPhysScale >= 1) {
+          applyExactPixels(fitPhysScale, (sc.width * fitPhysScale) / dpr + CHROME_X)
+        } else {
+          sideCol.style.setProperty('--side-col-width', `${maxSideW}px`)
+          const fitW = Math.max(1, maxSideW - CHROME_X)
+          const fitH = Math.max(1, Math.round((fitW * sc.height) / sc.width))
+          screenCanvas.style.width = `${fitW}px`
+          screenCanvas.style.height = `${fitH}px`
+          screenCanvas.style.transform = ''
+        }
       }
     }
 
@@ -1612,6 +1641,7 @@
           screenCanvas.height = sc.height
         }
         const ctx2d = screenCanvas.getContext('2d')
+        if (ctx2d) ctx2d.imageSmoothingEnabled = false
         if (ctx2d && sc.rgba && sc.rgba.length === sc.width * sc.height * 4) {
           const img = new ImageData(sc.rgba as Uint8ClampedArray<ArrayBuffer>, sc.width, sc.height)
           ctx2d.putImageData(img, 0, 0)
