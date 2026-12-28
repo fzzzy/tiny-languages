@@ -1120,31 +1120,54 @@ impl<'a> SegEmitter<'a> {
 
     // Big-endian memory loads & stores via byte host calls (`c.load8u` / `c.store8`)
     fn load_be(&mut self, addr: Reg, size: Size) -> Reg {
+        // Classic 68000 Mac has no MMU; reading address 0 (e.g. strcmp against an uninitialized
+        // NULL global string pointer) returns 0 cleanly without trapping!
+        let out = self.asm.alloc_register(ValueType::I64);
+        self.asm.mov(out, self.r_zero);
+        let is_zero = self.asm.alloc_register(ValueType::Bool);
+        self.asm.i64_eq(is_zero, addr, self.r_zero);
+        let lbl_done = self.asm.label();
+        let lbl_read = self.asm.label();
+        self.asm.br(is_zero, lbl_done, lbl_read);
+
+        let _ = self.asm.place(lbl_read);
         let b0 = self.asm.alloc_register(ValueType::I64);
         self.asm
             .host_call_sig_id(Reg::EFFECT, self.mem.load8u, Reg::EFFECT, &[addr], &[b0]);
-        if size == Size::Byte {
-            return b0;
-        }
-        let r8 = self.const_i64(8);
         let mut acc = b0;
-        for i in 1..size.bytes() {
-            let ri = self.const_i64(i64::from(i));
-            let a_i = self.asm.alloc_register(ValueType::I64);
-            self.asm.i64_add(a_i, addr, ri);
-            let bi = self.asm.alloc_register(ValueType::I64);
-            self.asm
-                .host_call_sig_id(Reg::EFFECT, self.mem.load8u, Reg::EFFECT, &[a_i], &[bi]);
-            let sh = self.asm.alloc_register(ValueType::I64);
-            let nxt = self.asm.alloc_register(ValueType::I64);
-            self.asm.i64_shl(sh, acc, r8);
-            self.asm.i64_or(nxt, sh, bi);
-            acc = nxt;
+        if size != Size::Byte {
+            let r8 = self.const_i64(8);
+            for i in 1..size.bytes() {
+                let ri = self.const_i64(i64::from(i));
+                let a_i = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_add(a_i, addr, ri);
+                let bi = self.asm.alloc_register(ValueType::I64);
+                self.asm
+                    .host_call_sig_id(Reg::EFFECT, self.mem.load8u, Reg::EFFECT, &[a_i], &[bi]);
+                let sh = self.asm.alloc_register(ValueType::I64);
+                let nxt = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_shl(sh, acc, r8);
+                self.asm.i64_or(nxt, sh, bi);
+                acc = nxt;
+            }
         }
-        acc
+        self.asm.mov(out, acc);
+        self.asm.jmp(lbl_done);
+
+        let _ = self.asm.place(lbl_done);
+        out
     }
 
     fn store_be(&mut self, addr: Reg, size: Size, val: Reg) {
+        // Classic 68000 Mac has no MMU; many 1985 apps write `*(long*)0 = -1;` at startup
+        // (Inside Macintosh MacsBug NULL-handle guard). Ignore writes to address 0 cleanly!
+        let is_zero = self.asm.alloc_register(ValueType::Bool);
+        self.asm.i64_eq(is_zero, addr, self.r_zero);
+        let lbl_skip = self.asm.label();
+        let lbl_write = self.asm.label();
+        self.asm.br(is_zero, lbl_skip, lbl_write);
+
+        let _ = self.asm.place(lbl_write);
         let n = size.bytes();
         for i in 0..n {
             let shift = (n - 1 - i) * 8;
@@ -1176,6 +1199,8 @@ impl<'a> SegEmitter<'a> {
                 &[],
             );
         }
+        self.asm.jmp(lbl_skip);
+        let _ = self.asm.place(lbl_skip);
     }
 
     fn push_long(&mut self, val: Reg) {
