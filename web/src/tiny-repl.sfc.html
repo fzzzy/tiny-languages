@@ -76,6 +76,35 @@
       flex: none;
     }
 
+    .top-tape-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 4px;
+      background: var(--hot-bg);
+      border: 1px solid var(--border);
+      color: var(--fg-emph);
+      font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+      font-size: 11px;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      cursor: pointer;
+      flex: none;
+    }
+
+    .top-tape-pill:hover {
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+
+    .top-tape-pill[hidden] {
+      display: none;
+    }
+
     .brand {
       display: flex;
       align-items: baseline;
@@ -877,6 +906,10 @@
       display: none;
     }
 
+    .screen-canvas:focus {
+      outline: 1px solid var(--cyan);
+    }
+
     .screen-canvas {
       display: block;
       flex: none;
@@ -1099,6 +1132,13 @@
         </div>
       </div>
       <div class="header-right">
+        <button
+          type="button"
+          class="top-tape-pill"
+          data-ref="topTapePill"
+          data-attr="hidden=hideLoadedTape,title=loadedTapeTitle"
+          data-slot="loadedTapeName"
+        ></button>
         <div class="debug-bar" data-attr="hidden=hideDebug" role="toolbar" aria-label="Debugger">
           <div class="debug-info">
             <span class="debug-badge" data-slot="debugStatusBadge">PAUSED</span>
@@ -1387,7 +1427,7 @@
         </div>
         <div class="canvas-body" data-ref="canvasBody">
           <div data-ref="svgHost"></div>
-          <canvas class="screen-canvas" data-ref="screenCanvas" hidden></canvas>
+          <canvas class="screen-canvas" data-ref="screenCanvas" tabindex="0" hidden></canvas>
         </div>
       </aside>
 
@@ -1552,6 +1592,22 @@
 
     get hideSideColumn(): boolean {
       return !this.state.showCanvas && !this.state.showBytecode && !this.state.debug.active
+    }
+
+    get loadedTapeName(): string {
+      const sel = this.state.selectedExampleId
+      if (sel && sel.startsWith('tape:')) {
+        return sel.slice(5)
+      }
+      return ''
+    }
+
+    get hideLoadedTape(): boolean {
+      return !this.loadedTapeName
+    }
+
+    get loadedTapeTitle(): string {
+      return this.loadedTapeName ? `Loaded tape: ${this.loadedTapeName} (click to re-run)` : ''
     }
 
     get hasHost(): string {
@@ -1798,6 +1854,7 @@
     #onScreenPointerDown = (event: PointerEvent): void => {
       this.#screenMouseDown = true
       const canvas = this.refs.screenCanvas as HTMLCanvasElement
+      canvas.focus()
       try { canvas.setPointerCapture(event.pointerId) } catch { /* ignore */ }
       this.#emitScreenMouse(event, true)
     }
@@ -2332,6 +2389,13 @@
         this.#syncCollapsed()
         if (select.value) {
           this.emit('debugexample', { id: select.value })
+        }
+        return
+      }
+      if (target === this.refs.topTapePill) {
+        const sel = this.state.selectedExampleId
+        if (sel && sel.startsWith('tape:')) {
+          this.emit('example', { id: sel })
         }
         return
       }
