@@ -1341,6 +1341,12 @@ impl<'a> SegEmitter<'a> {
                 self.set_nz_clear_vc(v, Size::Long);
                 false
             }
+            InsnKind::Chk { src, dst_dn } => {
+                let _bound = self.read_ea(src, Size::Word);
+                let dn = self.get_reg(G_D0 + u32::from(dst_dn));
+                self.set_nz_clear_vc(dn, Size::Word);
+                false
+            }
             InsnKind::Lea { src, dst_an } => {
                 let a = self.compute_ea_addr(src, Size::Long).expect("lea ea");
                 self.set_reg(G_A0 + u32::from(dst_an), a);

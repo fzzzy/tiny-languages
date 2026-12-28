@@ -141,6 +141,11 @@ pub enum InsnKind {
         src: Ea,
         dst_an: u8,
     },
+    /// `CHK.W <ea>, Dn` (Lisa/MPW Pascal array bounds check)
+    Chk {
+        src: Ea,
+        dst_dn: u8,
+    },
     Pea {
         src: Ea,
     },
@@ -527,6 +532,11 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
                 InsnKind::Lea {
                     src: r.read_ea((op >> 3) & 7, op & 7, Size::Long)?,
                     dst_an: ((op >> 9) & 7) as u8,
+                }
+            } else if (op & 0x01C0) == 0x0180 {
+                InsnKind::Chk {
+                    src: r.read_ea((op >> 3) & 7, op & 7, Size::Word)?,
+                    dst_dn: ((op >> 9) & 7) as u8,
                 }
             } else if (op & 0xFFF8) == 0x4840 {
                 InsnKind::Swap { dn: (op & 7) as u8 }
