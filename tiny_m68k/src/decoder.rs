@@ -95,6 +95,8 @@ pub enum ShiftKind {
     Lsr,
     Rol,
     Ror,
+    Roxl,
+    Roxr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -888,6 +890,8 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
                     (0, false) => ShiftKind::Asr,
                     (1, true) => ShiftKind::Lsl,
                     (1, false) => ShiftKind::Lsr,
+                    (2, true) => ShiftKind::Roxl,
+                    (2, false) => ShiftKind::Roxr,
                     (3, true) => ShiftKind::Rol,
                     (3, false) => ShiftKind::Ror,
                     _ => {
@@ -909,6 +913,8 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
                     (0, false) => ShiftKind::Asr,
                     (1, true) => ShiftKind::Lsl,
                     (1, false) => ShiftKind::Lsr,
+                    (2, true) => ShiftKind::Roxl,
+                    (2, false) => ShiftKind::Roxr,
                     (3, true) => ShiftKind::Rol,
                     (3, false) => ShiftKind::Ror,
                     _ => {

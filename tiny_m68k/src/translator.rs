@@ -211,6 +211,7 @@ fn discover_code(
                 enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
             }
             InsnKind::Rts | InsnKind::Illegal { .. } | InsnKind::ATrap { word: 0xA9F4 } => {}
+            InsnKind::ATrap { word } if (word & 0x0C00) == 0x0C00 => {}
             _ => {
                 enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
             }
@@ -246,6 +247,34 @@ fn discover_code(
         let mut table_data_addrs: BTreeSet<u32> = BTreeSet::new();
 
         for (&pc, ins) in &insns {
+            // Lisa/MPW assembly `PEA cont(PC)` continuation pattern (small forward PC-rel jump past dispatch table!)
+            if let InsnKind::Pea {
+                src: Ea::PcDisp(tgt),
+            } = ins.kind
+                && tgt > pc
+                && tgt - pc <= 96
+                && mem.contains_code(tgt)
+                && !insns.contains_key(&tgt)
+            {
+                // Verify target is NOT a Pascal string literal (`[len][ascii...]`)
+                let looks_like_pstr = image
+                    .segments
+                    .iter()
+                    .find(|s| tgt >= s.base && (tgt - s.base) < s.bytes.len() as u32)
+                    .is_some_and(|seg| {
+                        let o = (tgt - seg.base) as usize;
+                        let n = seg.bytes[o] as usize;
+                        n >= 2
+                            && o + 1 + n <= seg.bytes.len()
+                            && seg.bytes[o + 1..o + 1 + n]
+                                .iter()
+                                .all(|&b| (0x20..=0x7E).contains(&b))
+                    });
+                if !looks_like_pstr {
+                    extra_targets.push(tgt);
+                }
+            }
+
             // Softworks C switch table: `LEA (d16, PC), A0; JMP switch_dispatch`
             if let InsnKind::Lea {
                 src: Ea::PcDisp(tbl_addr),
@@ -408,6 +437,7 @@ fn discover_code(
                     }
                 }
                 InsnKind::Rts | InsnKind::Illegal { .. } | InsnKind::ATrap { word: 0xA9F4 } => {}
+                InsnKind::ATrap { word } if (word & 0x0C00) == 0x0C00 => {}
                 _ => {
                     enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
                 }
@@ -462,7 +492,7 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
         a5_addr: image.a5_addr,
         a5_above: &image.a5_above,
     };
-    let (insns, call_targets) = discover_code(image, &img_mem);
+    let (mut insns, mut call_targets) = discover_code(image, &img_mem);
     if insns.is_empty() {
         return Err("no reachable 68K instructions discovered".into());
     }
@@ -515,6 +545,68 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
         insns: Vec<DecodedInsn>,
     }
 
+    // If the app uses `GetTrapAddress` (0xA146 / 0xA346 / 0xA746), synthesize tiny 4-byte ROM
+    // trampolines (`<trap_word>; RTS`) at `0x0040_0000 + (word & 0x0FFF) * 4` so `JSR (A0)` through
+    // a cached ROM trap address executes the real host trap and returns cleanly!
+    let mut rom_stub_segs: Vec<CodeSegment> = Vec::new();
+    let uses_get_trap_addr = insns
+        .values()
+        .any(|ins| matches!(ins.kind, InsnKind::ATrap { word } if (word & 0xA9FF) == 0xA146));
+    if uses_get_trap_addr {
+        let mut cached_traps: BTreeSet<u16> = BTreeSet::new();
+        // Scan for `MOVE.W #$Axxx, D0` right before `GetTrapAddress`, plus common VBL-cached traps
+        cached_traps.insert(0xA851); // _SetCursor
+        cached_traps.insert(0xA852); // _HideCursor
+        cached_traps.insert(0xA853); // _ShowCursor
+        for ins in insns.values() {
+            if let InsnKind::Move {
+                size: Size::Word,
+                src: Ea::Imm(v),
+                dst: Ea::DataReg(0),
+            } = ins.kind
+                && (0xA000..=0xAFFF).contains(&v)
+            {
+                cached_traps.insert(v as u16);
+            }
+        }
+        for &tw in &cached_traps {
+            let stub_pc = 0x0040_0000u32 + u32::from(tw & 0x0FFF) * 4;
+            let bytes = [
+                (tw >> 8) as u8,
+                (tw & 0xFF) as u8,
+                0x4E,
+                0x75, // RTS
+            ]
+            .to_vec();
+            // Toolbox traps called directly via `GetTrapAddress` + `JSR (A0)` have the JSR
+            // return address on top of SP before the Pascal args — identical to AutoPop (`| 0x0400`)!
+            let stub_word = if (tw & 0x0800) != 0 { tw | 0x0400 } else { tw };
+            insns.insert(
+                stub_pc,
+                DecodedInsn {
+                    pc: stub_pc,
+                    len: 2,
+                    kind: InsnKind::ATrap { word: stub_word },
+                },
+            );
+            insns.insert(
+                stub_pc + 2,
+                DecodedInsn {
+                    pc: stub_pc + 2,
+                    len: 2,
+                    kind: InsnKind::Rts,
+                },
+            );
+            call_targets.insert(stub_pc);
+            rom_stub_segs.push(CodeSegment {
+                id: 0,
+                name: format!("ROM_{tw:04X}"),
+                base: stub_pc,
+                bytes,
+            });
+        }
+    }
+
     let mut chunks: Vec<Chunk> = Vec::new();
     // Build a combined list of CODE segments + A5_JUMPTABLE so dynamic calls through A5+disp work!
     let mut all_segs: Vec<CodeSegment> = image.segments.clone();
@@ -526,6 +618,7 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
             bytes: image.a5_above.clone(),
         });
     }
+    all_segs.extend(rom_stub_segs);
     for seg in &all_segs {
         let seg_list: Vec<DecodedInsn> = insns
             .values()
@@ -1081,6 +1174,23 @@ impl<'a> SegEmitter<'a> {
     }
 
     /// Update N, Z, V=0, C=0 for MOVE / logical / TST / CLR.
+    fn set_nz_clear_v(&mut self, val: Reg, size: Size) {
+        let masked = self.asm.alloc_register(ValueType::I64);
+        self.asm.i64_and(masked, val, self.mask_for(size));
+        let is_z = self.asm.alloc_register(ValueType::Bool);
+        self.asm.i64_eq(is_z, masked, self.r_zero);
+        self.set_flag_bool(G_FLAG_Z, is_z);
+
+        let sign_bit = self.const_i64(1i64 << (size.bits() - 1));
+        let s = self.asm.alloc_register(ValueType::I64);
+        let is_n = self.asm.alloc_register(ValueType::Bool);
+        self.asm.i64_and(s, masked, sign_bit);
+        self.asm.i64_eq(is_n, s, sign_bit);
+        self.set_flag_bool(G_FLAG_N, is_n);
+
+        self.asm.global_set(G_FLAG_V, self.r_zero);
+    }
+
     fn set_nz_clear_vc(&mut self, val: Reg, size: Size) {
         let masked = self.asm.alloc_register(ValueType::I64);
         self.asm.i64_and(masked, val, self.mask_for(size));
@@ -1718,14 +1828,14 @@ impl<'a> SegEmitter<'a> {
                 let val = self.get_dn_sized(dst_dn, size);
                 let res = self.emit_shift(kind, size, val, cnt);
                 self.set_dn_sized(dst_dn, size, res);
-                self.set_nz_clear_vc(res, size);
+                self.set_nz_clear_v(res, size);
                 false
             }
             InsnKind::ShiftMem { kind, dst } => {
                 let (addr_opt, val) = self.read_rmw(dst, Size::Word);
                 let res = self.emit_shift(kind, Size::Word, val, self.r_one);
                 self.write_rmw(dst, addr_opt, Size::Word, res);
-                self.set_nz_clear_vc(res, Size::Word);
+                self.set_nz_clear_v(res, Size::Word);
                 false
             }
             InsnKind::Bit { op, bit_src, dst } => {
@@ -1854,10 +1964,12 @@ impl<'a> SegEmitter<'a> {
                 // Lower Classic Mac A-line trap directly to a named `host_call`!
                 // Passes `(sp, d0, a0)` so a 68K Mac Toolbox host bundle can inspect both
                 // Pascal stack-based Toolbox traps (`(SP)`) and register-based OS traps (`D0`/`A0`)!
-                let sig_id = if let Some(&(_, id)) = self.trap_sigs.get(&word) {
+                let is_autopop = (word & 0x0C00) == 0x0C00;
+                let base_word = if is_autopop { word & !0x0400 } else { word };
+                let sig_id = if let Some(&(_, id)) = self.trap_sigs.get(&base_word) {
                     id
                 } else {
-                    let tname = mac_trap_name(word);
+                    let tname = mac_trap_name(base_word);
                     let sig = HostSig {
                         args: vec![
                             ValueType::I64,
@@ -1869,8 +1981,15 @@ impl<'a> SegEmitter<'a> {
                     };
                     let id = self.builder.host_sig_for(&tname, sig);
                     self.external_traps.insert(tname.clone());
-                    self.trap_sigs.insert(word, (tname, id));
+                    self.trap_sigs.insert(base_word, (tname, id));
                     id
+                };
+                // Classic Mac Toolbox AutoPop (bit 10): pop the JSR return address first so SP
+                // points directly at the Pascal arguments, run the trap, then return to ret_pc!
+                let autopop_ret = if is_autopop {
+                    Some(self.pop_long())
+                } else {
+                    None
                 };
                 let sp = self.get_reg(G_SP);
                 let d0 = self.get_reg(G_D0);
@@ -1962,6 +2081,10 @@ impl<'a> SegEmitter<'a> {
                 if (0xA000..=0xA7FF).contains(&word) {
                     self.set_nz_clear_vc(new_d0, Size::Word);
                 }
+                if let Some(ret_pc) = autopop_ret {
+                    self.jump_to_dynamic(ret_pc);
+                    return true;
+                }
                 false
             }
             InsnKind::Trap { vector } => {
@@ -2005,6 +2128,36 @@ impl<'a> SegEmitter<'a> {
         let mask = self.mask_for(size);
         match kind {
             ShiftKind::Asl | ShiftKind::Lsl => {
+                let lbl_done = self.asm.label();
+                let lbl_zero_c = self.asm.label();
+                let lbl_set_xc = self.asm.label();
+                let r_bits = self.const_i64(bits);
+                let c_eq_0 = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(c_eq_0, cnt, self.r_zero);
+                self.asm.br(c_eq_0, lbl_zero_c, lbl_set_xc);
+
+                let _ = self.asm.place(lbl_zero_c);
+                self.asm.global_set(G_FLAG_C, self.r_zero);
+                self.asm.jmp(lbl_done);
+
+                let _ = self.asm.place(lbl_set_xc);
+                let sh_pos = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_sub(sh_pos, r_bits, cnt);
+                let uv = self.asm.alloc_register(ValueType::U64);
+                let ush = self.asm.alloc_register(ValueType::U64);
+                let ur = self.asm.alloc_register(ValueType::U64);
+                let last_bit = self.asm.alloc_register(ValueType::I64);
+                let xc = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_to_u64(uv, val);
+                self.asm.i64_to_u64(ush, sh_pos);
+                self.asm.u64_shr(ur, uv, ush);
+                self.asm.u64_to_i64(last_bit, ur);
+                self.asm.i64_and(xc, last_bit, self.r_one);
+                self.asm.global_set(G_FLAG_X, xc);
+                self.asm.global_set(G_FLAG_C, xc);
+                self.asm.jmp(lbl_done);
+
+                let _ = self.asm.place(lbl_done);
                 let sh = self.asm.alloc_register(ValueType::I64);
                 let out = self.asm.alloc_register(ValueType::I64);
                 self.asm.i64_shl(sh, val, cnt);
@@ -2012,6 +2165,35 @@ impl<'a> SegEmitter<'a> {
                 out
             }
             ShiftKind::Lsr => {
+                let lbl_done = self.asm.label();
+                let lbl_zero_c = self.asm.label();
+                let lbl_set_xc = self.asm.label();
+                let c_eq_0 = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(c_eq_0, cnt, self.r_zero);
+                self.asm.br(c_eq_0, lbl_zero_c, lbl_set_xc);
+
+                let _ = self.asm.place(lbl_zero_c);
+                self.asm.global_set(G_FLAG_C, self.r_zero);
+                self.asm.jmp(lbl_done);
+
+                let _ = self.asm.place(lbl_set_xc);
+                let cm1 = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_sub(cm1, cnt, self.r_one);
+                let uv0 = self.asm.alloc_register(ValueType::U64);
+                let ucm1 = self.asm.alloc_register(ValueType::U64);
+                let ur0 = self.asm.alloc_register(ValueType::U64);
+                let lb0 = self.asm.alloc_register(ValueType::I64);
+                let xc = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_to_u64(uv0, val);
+                self.asm.i64_to_u64(ucm1, cm1);
+                self.asm.u64_shr(ur0, uv0, ucm1);
+                self.asm.u64_to_i64(lb0, ur0);
+                self.asm.i64_and(xc, lb0, self.r_one);
+                self.asm.global_set(G_FLAG_X, xc);
+                self.asm.global_set(G_FLAG_C, xc);
+                self.asm.jmp(lbl_done);
+
+                let _ = self.asm.place(lbl_done);
                 let uv = self.asm.alloc_register(ValueType::U64);
                 let uc = self.asm.alloc_register(ValueType::U64);
                 let ur = self.asm.alloc_register(ValueType::U64);
@@ -2024,6 +2206,29 @@ impl<'a> SegEmitter<'a> {
             }
             ShiftKind::Asr => {
                 let se = self.sign_extend(val, size);
+                let lbl_done = self.asm.label();
+                let lbl_zero_c = self.asm.label();
+                let lbl_set_xc = self.asm.label();
+                let c_eq_0 = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(c_eq_0, cnt, self.r_zero);
+                self.asm.br(c_eq_0, lbl_zero_c, lbl_set_xc);
+
+                let _ = self.asm.place(lbl_zero_c);
+                self.asm.global_set(G_FLAG_C, self.r_zero);
+                self.asm.jmp(lbl_done);
+
+                let _ = self.asm.place(lbl_set_xc);
+                let cm1 = self.asm.alloc_register(ValueType::I64);
+                let lb = self.asm.alloc_register(ValueType::I64);
+                let xc = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_sub(cm1, cnt, self.r_one);
+                self.asm.i64_shr(lb, se, cm1);
+                self.asm.i64_and(xc, lb, self.r_one);
+                self.asm.global_set(G_FLAG_X, xc);
+                self.asm.global_set(G_FLAG_C, xc);
+                self.asm.jmp(lbl_done);
+
+                let _ = self.asm.place(lbl_done);
                 let sh = self.asm.alloc_register(ValueType::I64);
                 let out = self.asm.alloc_register(ValueType::I64);
                 self.asm.i64_shr(sh, se, cnt);
@@ -2073,6 +2278,107 @@ impl<'a> SegEmitter<'a> {
                 self.asm.i64_or(comb, lo, hi);
                 self.asm.i64_and(out, comb, mask);
                 out
+            }
+            ShiftKind::Roxl => {
+                let cur = self.asm.alloc_register(ValueType::I64);
+                let rem = self.asm.alloc_register(ValueType::I64);
+                let cur_x = self.asm.alloc_register(ValueType::I64);
+                self.asm.mov(cur, val);
+                self.asm.mov(rem, cnt);
+                self.asm.global_get(cur_x, G_FLAG_X);
+                self.asm.global_set(G_FLAG_C, cur_x);
+
+                let lbl_loop = self.asm.label();
+                let lbl_body = self.asm.label();
+                let lbl_done = self.asm.label();
+                let r_top = self.const_i64(bits - 1);
+                self.asm.jmp(lbl_loop);
+
+                let _ = self.asm.place(lbl_loop);
+                let is_done = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(is_done, rem, self.r_zero);
+                self.asm.br(is_done, lbl_done, lbl_body);
+
+                let _ = self.asm.place(lbl_body);
+                let ucur = self.asm.alloc_register(ValueType::U64);
+                let utop = self.asm.alloc_register(ValueType::U64);
+                let umsb = self.asm.alloc_register(ValueType::U64);
+                let msb = self.asm.alloc_register(ValueType::I64);
+                let new_x = self.asm.alloc_register(ValueType::I64);
+                let sh1 = self.asm.alloc_register(ValueType::I64);
+                let orx = self.asm.alloc_register(ValueType::I64);
+                let next_v = self.asm.alloc_register(ValueType::I64);
+                let next_rem = self.asm.alloc_register(ValueType::I64);
+
+                self.asm.i64_to_u64(ucur, cur);
+                self.asm.i64_to_u64(utop, r_top);
+                self.asm.u64_shr(umsb, ucur, utop);
+                self.asm.u64_to_i64(msb, umsb);
+                self.asm.i64_and(new_x, msb, self.r_one);
+
+                self.asm.i64_shl(sh1, cur, self.r_one);
+                self.asm.i64_or(orx, sh1, cur_x);
+                self.asm.i64_and(next_v, orx, mask);
+                self.asm.mov(cur, next_v);
+                self.asm.mov(cur_x, new_x);
+                self.asm.global_set(G_FLAG_X, new_x);
+                self.asm.global_set(G_FLAG_C, new_x);
+
+                self.asm.i64_sub(next_rem, rem, self.r_one);
+                self.asm.mov(rem, next_rem);
+                self.asm.jmp(lbl_loop);
+
+                let _ = self.asm.place(lbl_done);
+                cur
+            }
+            ShiftKind::Roxr => {
+                let cur = self.asm.alloc_register(ValueType::I64);
+                let rem = self.asm.alloc_register(ValueType::I64);
+                let cur_x = self.asm.alloc_register(ValueType::I64);
+                self.asm.mov(cur, val);
+                self.asm.mov(rem, cnt);
+                self.asm.global_get(cur_x, G_FLAG_X);
+                self.asm.global_set(G_FLAG_C, cur_x);
+
+                let lbl_loop = self.asm.label();
+                let lbl_body = self.asm.label();
+                let lbl_done = self.asm.label();
+                let r_top = self.const_i64(bits - 1);
+                self.asm.jmp(lbl_loop);
+
+                let _ = self.asm.place(lbl_loop);
+                let is_done = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(is_done, rem, self.r_zero);
+                self.asm.br(is_done, lbl_done, lbl_body);
+
+                let _ = self.asm.place(lbl_body);
+                let new_x = self.asm.alloc_register(ValueType::I64);
+                let ucur = self.asm.alloc_register(ValueType::U64);
+                let uone = self.asm.alloc_register(ValueType::U64);
+                let ushr = self.asm.alloc_register(ValueType::U64);
+                let shr1 = self.asm.alloc_register(ValueType::I64);
+                let x_top = self.asm.alloc_register(ValueType::I64);
+                let next_v = self.asm.alloc_register(ValueType::I64);
+                let next_rem = self.asm.alloc_register(ValueType::I64);
+
+                self.asm.i64_and(new_x, cur, self.r_one);
+                self.asm.i64_to_u64(ucur, cur);
+                self.asm.i64_to_u64(uone, self.r_one);
+                self.asm.u64_shr(ushr, ucur, uone);
+                self.asm.u64_to_i64(shr1, ushr);
+                self.asm.i64_shl(x_top, cur_x, r_top);
+                self.asm.i64_or(next_v, shr1, x_top);
+                self.asm.mov(cur, next_v);
+                self.asm.mov(cur_x, new_x);
+                self.asm.global_set(G_FLAG_X, new_x);
+                self.asm.global_set(G_FLAG_C, new_x);
+
+                self.asm.i64_sub(next_rem, rem, self.r_one);
+                self.asm.mov(rem, next_rem);
+                self.asm.jmp(lbl_loop);
+
+                let _ = self.asm.place(lbl_done);
+                cur
             }
         }
     }
