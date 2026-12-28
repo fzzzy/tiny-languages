@@ -148,6 +148,11 @@ pub enum InsnKind {
         src: Ea,
         dst_dn: u8,
     },
+    /// `ORI/ANDI/EORI #imm, CCR` (`0x003C`, `0x023C`, `0x0A3C`)
+    CcrImm {
+        op: AluOp,
+        imm: u8,
+    },
     Pea {
         src: Ea,
     },
@@ -442,7 +447,15 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
         0xA => InsnKind::ATrap { word: op },
 
         0x0 => {
-            if (op & 0x0100) != 0 {
+            if op == 0x003C || op == 0x023C || op == 0x0A3C {
+                let imm = (r.read_u16()? & 0x1F) as u8;
+                let alu = match op {
+                    0x003C => AluOp::Or,
+                    0x023C => AluOp::And,
+                    _ => AluOp::Eor,
+                };
+                InsnKind::CcrImm { op: alu, imm }
+            } else if (op & 0x0100) != 0 {
                 let dn = ((op >> 9) & 7) as u8;
                 let bop = match (op >> 6) & 3 {
                     0 => BitOp::Tst,

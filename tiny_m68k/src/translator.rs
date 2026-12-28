@@ -1545,6 +1545,35 @@ impl<'a> SegEmitter<'a> {
                 self.set_nz_clear_vc(v, Size::Long);
                 false
             }
+            InsnKind::CcrImm { op, imm } => {
+                // 68000 CCR bit layout: bit 4=X, bit 3=N, bit 2=Z, bit 1=V, bit 0=C
+                let flag_bits: [(u32, u8); 5] = [
+                    (G_FLAG_C, 0x01),
+                    (G_FLAG_V, 0x02),
+                    (G_FLAG_Z, 0x04),
+                    (G_FLAG_N, 0x08),
+                    (G_FLAG_X, 0x10),
+                ];
+                for (g_flag, mask) in flag_bits {
+                    let bit_set = (imm & mask) != 0;
+                    match op {
+                        AluOp::Or if bit_set => {
+                            self.asm.global_set(g_flag, self.r_one);
+                        }
+                        AluOp::And if !bit_set => {
+                            self.asm.global_set(g_flag, self.r_zero);
+                        }
+                        AluOp::Eor if bit_set => {
+                            let cur = self.get_reg(g_flag);
+                            let flipped = self.asm.alloc_register(ValueType::I64);
+                            self.asm.i64_xor(flipped, cur, self.r_one);
+                            self.asm.global_set(g_flag, flipped);
+                        }
+                        _ => {}
+                    }
+                }
+                false
+            }
             InsnKind::Chk { src, dst_dn } => {
                 let _bound = self.read_ea(src, Size::Word);
                 let dn = self.get_reg(G_D0 + u32::from(dst_dn));
