@@ -274,25 +274,49 @@ fn discover_code(
             {
                 let tbl_start = tbl_base.wrapping_add(i32::from(tbl_disp) as u32);
                 let jmp_origin = jmp_base.wrapping_add(i32::from(jmp_disp) as u32);
+                // Check up to 16 bytes before `pc` for `CMPI.W #max_v, idx_dn` to get exact table length
+                // (required when case bodies precede the jump table with negative relative offsets!).
+                let mut exact_entries: Option<usize> = None;
+                for back in (2..=16u32).step_by(2) {
+                    if let Some(prev) = insns.get(&pc.saturating_sub(back))
+                        && let InsnKind::Alu {
+                            op: AluOp::Cmp,
+                            size: Size::Word,
+                            src: Ea::Imm(max_v),
+                            dst: Ea::DataReg(dn),
+                        } = prev.kind
+                        && dn == idx_dn
+                        && max_v <= 255
+                    {
+                        exact_entries = Some((max_v as usize) + 1);
+                        break;
+                    }
+                }
                 if let Some(seg) = image
                     .segments
                     .iter()
                     .find(|s| tbl_start >= s.base && (tbl_start - s.base) < s.bytes.len() as u32)
                 {
                     let mut off = (tbl_start - seg.base) as usize;
-                    let mut min_tgt = u32::MAX;
-                    for _ in 0..256 {
+                    let mut min_fwd_tgt = u32::MAX;
+                    let limit = exact_entries.unwrap_or(256);
+                    for _ in 0..limit {
                         let cur_addr = seg.base + off as u32;
-                        if cur_addr >= min_tgt || off + 2 > seg.bytes.len() {
+                        if (exact_entries.is_none() && cur_addr >= min_fwd_tgt)
+                            || off + 2 > seg.bytes.len()
+                        {
                             break;
                         }
                         let rel = i16::from_be_bytes([seg.bytes[off], seg.bytes[off + 1]]);
                         let target = jmp_origin.wrapping_add(i32::from(rel) as u32);
-                        if !mem.contains_code(target) || target < tbl_start {
+                        if !mem.contains_code(target) {
                             break;
                         }
-                        if target < min_tgt {
-                            min_tgt = target;
+                        if exact_entries.is_none() && target < tbl_start {
+                            break;
+                        }
+                        if target >= tbl_start && target < min_fwd_tgt {
+                            min_fwd_tgt = target;
                         }
                         table_data_addrs.insert(cur_addr);
                         extra_targets.push(target);
