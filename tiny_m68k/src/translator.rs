@@ -325,14 +325,24 @@ fn discover_code(
                 }
             }
 
-            // Lisa/MPW assembly `PEA cont(PC)` continuation pattern (small forward PC-rel jump past dispatch table!)
+            // Lisa/MPW/Aztec/Megamax `PEA proc(PC)` continuation & callback pointer discovery:
+            //   - Small forward continuation (`0 < tgt - pc <= 96`, non-Pascal-string), OR
+            //   - Callback function pointer starting with `LINK A6` (`4E56`) or `MOVEM` (`48E7`)!
             if let InsnKind::Pea {
                 src: Ea::PcDisp(tgt),
             } = ins.kind
-                && tgt > pc
-                && tgt - pc <= 96
                 && mem.contains_code(tgt)
                 && !insns.contains_key(&tgt)
+                && ((tgt > pc && tgt - pc <= 96)
+                    || image
+                        .segments
+                        .iter()
+                        .find(|s| tgt >= s.base && (tgt - s.base) + 2 <= s.bytes.len() as u32)
+                        .is_some_and(|seg| {
+                            let o = (tgt - seg.base) as usize;
+                            let w = u16::from_be_bytes([seg.bytes[o], seg.bytes[o + 1]]);
+                            w == 0x4E56 || w == 0x48E7
+                        }))
             {
                 // Verify target is NOT a Pascal string literal (`[len][ascii...]`)
                 let looks_like_pstr = image
@@ -2080,6 +2090,9 @@ impl<'a> SegEmitter<'a> {
                 let r_reg4 = self.const_i64(M68K_TRAP_REGS_ADDR + 4);
                 let r_reg8 = self.const_i64(M68K_TRAP_REGS_ADDR + 8);
                 let r_reg12 = self.const_i64(M68K_TRAP_REGS_ADDR + 12);
+                let r_reg16 = self.const_i64(M68K_TRAP_REGS_ADDR + 16);
+                let r_reg20 = self.const_i64(M68K_TRAP_REGS_ADDR + 20);
+                let r_trap_pc = self.const_i64(i64::from(ins.pc));
                 self.asm.host_call_sig_id(
                     Reg::EFFECT,
                     self.mem.store32,
@@ -2106,6 +2119,20 @@ impl<'a> SegEmitter<'a> {
                     self.mem.store32,
                     Reg::EFFECT,
                     &[r_reg12, a1],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r_reg16, self.r_zero],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r_reg20, r_trap_pc],
                     &[],
                 );
 
@@ -2159,6 +2186,27 @@ impl<'a> SegEmitter<'a> {
                 if (0xA000..=0xA7FF).contains(&word) {
                     self.set_nz_clear_vc(new_d0, Size::Word);
                 }
+                // Check if the host scheduled a 68K Toolbox callback (`CALLBACK_PC` @ 0x410 != 0)!
+                let cb_pc = self.asm.alloc_register(ValueType::I64);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.load32u,
+                    Reg::EFFECT,
+                    &[r_reg16],
+                    &[cb_pc],
+                );
+                let has_cb = self.asm.alloc_register(ValueType::Bool);
+                let cb_is_zero = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(cb_is_zero, cb_pc, self.r_zero);
+                self.asm.bool_not(has_cb, cb_is_zero);
+                let lbl_cb = self.asm.label();
+                let lbl_nocb = self.asm.label();
+                self.asm.br(has_cb, lbl_cb, lbl_nocb);
+
+                let _ = self.asm.place(lbl_cb);
+                self.jump_to_dynamic(cb_pc);
+
+                let _ = self.asm.place(lbl_nocb);
                 if let Some(ret_pc) = autopop_ret {
                     self.jump_to_dynamic(ret_pc);
                     return true;
