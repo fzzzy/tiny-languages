@@ -155,8 +155,8 @@ interface AppState {
 
 class ReplApp extends App<AppState> {
   static state: AppState = {
-    language: 'scheme',
-    prompt: 'scheme> ',
+    language: 'c',
+    prompt: 'c89> ',
     status: 'Loading WebAssembly…',
     transcripts: {
       basic: [],
@@ -354,8 +354,27 @@ class ReplApp extends App<AppState> {
       this.#ready = true
       const repl = this.#session(this.state.language)
       this.update({ prompt: repl.prompt, status: 'WASM ready' })
+      await this.#tryLoadDefaultMacHost()
     } catch (err) {
       this.update({ status: `WASM failed: ${String(err)}` })
+    }
+  }
+
+  async #tryLoadDefaultMacHost(): Promise<void> {
+    const params = new URLSearchParams(window.location.search)
+    const explicit = params.get('host')
+    const candidate = explicit || './local/mac.host.js'
+    try {
+      const resp = await fetch(candidate, { cache: 'no-store' })
+      if (!resp.ok) return
+      const ctype = (resp.headers.get('content-type') || '').toLowerCase()
+      if (ctype.includes('text/html')) return
+      const source = await resp.text()
+      if (!source.trim() || source.trimStart().startsWith('<')) return
+      const name = candidate.split('/').pop()?.split('?')[0] || 'mac.host.js'
+      await this.#activateHostSource(name, source)
+    } catch {
+      // Optional local host not present — fall back silently with no host loaded
     }
   }
 

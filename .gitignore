@@ -5,3 +5,4 @@ var/
 web/node_modules/
 web/dist/
 web/src/pkg/
+web/src/public/local/

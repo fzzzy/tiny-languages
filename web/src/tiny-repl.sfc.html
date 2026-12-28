@@ -244,6 +244,23 @@
       gap: 12px;
     }
 
+    .left-column {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 0;
+      min-width: 0;
+      min-height: 0;
+      gap: 12px;
+    }
+
+    .workspace.repl-collapsed .left-column {
+      flex: 0 0 auto;
+    }
+
+    .workspace.repl-collapsed.has-left-tools .left-column {
+      flex: 1 1 0;
+    }
+
     .repl-pane {
       display: flex;
       flex-direction: column;
@@ -425,6 +442,24 @@
     .repl-pane.is-collapsed .transcript,
     .repl-pane.is-collapsed .input-row {
       display: none;
+    }
+
+    .workspace.has-left-tools .repl-pane.is-collapsed {
+      flex: 0 0 auto;
+      min-width: 0;
+    }
+    .workspace.has-left-tools .repl-pane.is-collapsed .pane-header {
+      height: auto;
+      flex-direction: row;
+      padding: 0;
+    }
+    .workspace.has-left-tools .repl-pane.is-collapsed .pane-title-wrap {
+      writing-mode: horizontal-tb;
+      transform: none;
+    }
+    .workspace.has-left-tools .repl-pane.is-collapsed .pane-toggle {
+      flex-direction: row;
+      padding: 6px 8px 6px 10px;
     }
 
     .side-column {
@@ -669,6 +704,10 @@
 
     .canvas-pane.has-screen.is-zoomed {
       flex: 1 1 auto;
+    }
+
+    .screen-canvas[hidden] {
+      display: none;
     }
 
     .screen-canvas {
@@ -1028,6 +1067,7 @@
   <div class="zoom-backdrop" data-ref="zoomBackdrop" hidden></div>
 
   <div class="workspace" data-ref="workspace">
+    <div class="left-column" data-ref="leftColumn">
     <section class="repl-pane" data-ref="replPane" aria-label="Interactive REPL">
       <div class="pane-header">
         <button
@@ -1056,7 +1096,7 @@
         <div class="entries" data-ref="entriesBox"></div>
       </div>
       <form class="input-row" data-ref="form">
-        <span class="input-prompt" data-slot="prompt">scheme&gt; </span>
+        <span class="input-prompt" data-slot="prompt">c89&gt; </span>
         <textarea
           rows="1"
           spellcheck="false"
@@ -1070,6 +1110,7 @@
         <button type="submit" class="run-btn">Eval</button>
       </form>
     </section>
+    </div>
 
     <div class="side-column" data-ref="sideColumn" data-attr="hidden=hideSideColumn">
       <aside class="debug-state-pane" data-ref="debugStatePane" data-attr="hidden=hideDebug">
@@ -1244,8 +1285,8 @@
   export default class TinyRepl extends Mumu<TinyReplState> {
     static template = template
     static state: TinyReplState = {
-      language: 'scheme',
-      prompt: 'scheme> ',
+      language: 'c',
+      prompt: 'c89> ',
       status: 'Loading WebAssembly…',
       banner: '',
       examples: [],
@@ -1721,8 +1762,35 @@
       if (backdrop) {
         backdrop.hidden = this.#zoomed === null
       }
+      // When graphics (Logo or framebuffer canvas) is open, move all other panes
+      // (Debugger State, Source Code, Bytecode) to the left column so graphics get the
+      // entire right side; when no graphics window is open, restore them to the right side-column.
+      const leftCol = this.refs.leftColumn as HTMLElement | undefined
+      const sideCol = this.refs.sideColumn as HTMLElement | undefined
+      const debugStatePane = this.refs.debugStatePane as HTMLElement | undefined
+      const sourcePane = this.refs.sourcePane as HTMLElement | undefined
+      const bytecodePane = this.refs.bytecodePane as HTMLElement | undefined
+      const canvasPane = this.refs.canvasPane as HTMLElement | undefined
+      const hasGraphics = !this.hideCanvas
+      if (leftCol && sideCol) {
+        if (hasGraphics) {
+          for (const pane of [debugStatePane, sourcePane, bytecodePane]) {
+            if (pane && pane.parentElement !== leftCol) leftCol.appendChild(pane)
+          }
+        } else {
+          if (debugStatePane && debugStatePane.parentElement !== sideCol) {
+            sideCol.insertBefore(debugStatePane, canvasPane ?? sideCol.firstChild)
+          }
+          for (const pane of [sourcePane, bytecodePane]) {
+            if (pane && pane.parentElement !== sideCol) sideCol.appendChild(pane)
+          }
+        }
+      }
+
       const workspace = this.refs.workspace as HTMLElement | undefined
       if (workspace) {
+        const hasLeftTools = hasGraphics && (!this.hideDebug || !this.hideDebugSource || !this.hideBytecode)
+        workspace.classList.toggle('has-left-tools', hasLeftTools)
         workspace.classList.toggle('repl-collapsed', this.#collapsed.repl && !sideHidden)
       }
       this.#layoutPixelPerfectCanvas()
