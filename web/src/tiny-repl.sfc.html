@@ -1613,7 +1613,7 @@
         }
         const ctx2d = screenCanvas.getContext('2d')
         if (ctx2d && sc.rgba && sc.rgba.length === sc.width * sc.height * 4) {
-          const img = new ImageData(new Uint8ClampedArray(sc.rgba), sc.width, sc.height)
+          const img = new ImageData(sc.rgba as Uint8ClampedArray<ArrayBuffer>, sc.width, sc.height)
           ctx2d.putImageData(img, 0, 0)
         }
       }

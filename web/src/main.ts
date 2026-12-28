@@ -193,6 +193,7 @@ class ReplApp extends App<AppState> {
   #liveTape: TapeSession | null = null
   #liveTapeName = ''
   #liveTapeEntryKey: string | null = null
+  #liveTapeLastOut = ''
   #liveRaf: number | null = null
   #frameSeq = 0
   #lineBreakpoints: Set<number> = new Set()
@@ -541,6 +542,7 @@ class ReplApp extends App<AppState> {
       this.#liveTape = null
     }
     this.#liveTapeEntryKey = null
+    this.#liveTapeLastOut = ''
   }
 
   stopLiveTape(): void {
@@ -571,10 +573,9 @@ class ReplApp extends App<AppState> {
     const fbW = session.fb_width
     const fbH = session.fb_height
     const fbBytes = fbW > 0 && fbH > 0 ? session.blit_rgba() : null
-    const instrs = Number(session.instrs)
     const outText = session.output.replace(/\n$/, '')
-    const valText = session.value
-    const errText = session.error
+    const valText = stillRunning ? '' : session.value
+    const errText = stillRunning ? '' : session.error
     const lang = this.state.language
     const host = this.#activeHost
 
@@ -590,9 +591,12 @@ class ReplApp extends App<AppState> {
           }
         : { ...this.state.screen, running: stillRunning }
 
+    const outChanged = outText !== this.#liveTapeLastOut
     let nextTranscripts = this.state.transcripts
-    if (this.#liveTapeEntryKey) {
+    if (this.#liveTapeEntryKey && (!stillRunning || outChanged)) {
+      this.#liveTapeLastOut = outText
       const key = this.#liveTapeEntryKey
+      const instrs = stillRunning ? 0 : Number(session.instrs)
       const updated: TranscriptEntry = {
         key,
         prompt: 'tape> ',
@@ -602,7 +606,7 @@ class ReplApp extends App<AppState> {
         output: outText,
         value: valText ? `=> ${valText}` : '',
         error: errText ? `error: ${errText}` : '',
-        meta: `${instrs.toLocaleString()} VM instrs${stillRunning ? ' (running)' : ''}`,
+        meta: stillRunning ? 'running' : `${instrs.toLocaleString()} VM instrs`,
         disasm: '',
         displaySpans: [],
         outputSpans: [],
@@ -616,13 +620,11 @@ class ReplApp extends App<AppState> {
       nextTranscripts = { ...this.state.transcripts, [lang]: nextList }
     }
 
-    const nextStatus = errText
-      ? `trapped after ${instrs.toLocaleString()} instrs`
-      : stillRunning
-        ? `running ${this.#liveTapeName} · ${instrs.toLocaleString()} instrs`
-        : `${this.#liveTapeName} finished (${instrs.toLocaleString()} instrs)`
-
     if (!stillRunning) {
+      const instrs = Number(session.instrs)
+      const nextStatus = errText
+        ? `trapped after ${instrs.toLocaleString()} instrs`
+        : `${this.#liveTapeName} finished (${instrs.toLocaleString()} instrs)`
       const disasm = session.disasm
       this.#clearLiveTape()
       this.update({
@@ -635,11 +637,16 @@ class ReplApp extends App<AppState> {
       return
     }
 
-    this.update({
-      transcripts: nextTranscripts,
-      screen: nextScreen,
-      status: nextStatus,
-    })
+    const runningStatus = `running ${this.#liveTapeName}`
+    if (nextTranscripts !== this.state.transcripts || this.state.status !== runningStatus) {
+      this.update({
+        transcripts: nextTranscripts,
+        screen: nextScreen,
+        status: runningStatus,
+      })
+    } else {
+      this.update({ screen: nextScreen })
+    }
     this.#liveRaf = requestAnimationFrame(this.#tickLiveTape)
   }
 
