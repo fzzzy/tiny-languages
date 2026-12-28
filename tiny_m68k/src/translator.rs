@@ -27,13 +27,14 @@
 //!        `Mac_TickCount`, `Mac_Random`, `Mac_UnpackBits`, `Mac_Open_Sys`, etc.)!
 
 use crate::decoder::{AluOp, BitOp, Cond, DecodedInsn, Ea, InsnKind, ShiftKind, Size, decode_insn};
+pub use crate::traps::mac_trap_name;
 use execution_tape::asm::{Asm, FunctionSig, Label, ProgramBuilder, Reg};
 use execution_tape::host::HostSig;
 use execution_tape::program::{HostSigId, Program, ValueType};
 use execution_tape::value::FuncId;
 use execution_tape::verifier::VerifiedProgram;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use tiny_c::compiler::{SYM_LOAD8U, SYM_STORE8};
+use tiny_c::compiler::{SYM_LOAD8U, SYM_LOAD32U, SYM_STORE8, SYM_STORE32};
 
 // Execution-tape global indices for 68000 CPU registers & flags
 const G_D0: u32 = 0;
@@ -46,6 +47,10 @@ const G_FLAG_Z: u32 = 18;
 const G_FLAG_V: u32 = 19;
 const G_FLAG_C: u32 = 20;
 const G_NEXT_PC: u32 = 21;
+
+/// Fixed 16-byte register-bridge block in low RAM for A-line Mac traps:
+/// `[0x400]=SP, [0x404]=D0, [0x408]=A0, [0x40C]=A1` (32-bit LE).
+pub const M68K_TRAP_REGS_ADDR: i64 = 0x0400;
 
 /// Input segment description for a Classic 68K Mac binary.
 #[derive(Debug, Clone)]
@@ -84,86 +89,12 @@ pub struct TranslatedM68k {
     pub external_traps: Vec<String>,
 }
 
-/// Classic Mac A-line trap names (subset used for clean `host_call` symbol names).
-pub fn mac_trap_name(word: u16) -> String {
-    let base_name = match word {
-        0xA850 => Some("InitCursor"),
-        0xA851 => Some("SetCursor"),
-        0xA852 => Some("HideCursor"),
-        0xA853 => Some("ShowCursor"),
-        0xA861 => Some("Random"),
-        0xA865 => Some("GetPixel"),
-        0xA86E => Some("InitGraf"),
-        0xA873 => Some("SetPort"),
-        0xA874 => Some("GetPort"),
-        0xA883 => Some("DrawChar"),
-        0xA884 => Some("DrawString"),
-        0xA885 => Some("DrawText"),
-        0xA887 => Some("TextFont"),
-        0xA88A => Some("TextSize"),
-        0xA88B => Some("GetFontInfo"),
-        0xA893 => Some("MoveTo"),
-        0xA89A => Some("GetPen"),
-        0xA8A1 => Some("FrameRect"),
-        0xA8D0 => Some("UnpackBits"),
-        0xA8D8 => Some("NewRgn"),
-        0xA8D9 => Some("DisposeRgn"),
-        0xA8DF => Some("RectRgn"),
-        0xA8EF => Some("ScrollRect"),
-        0xA8FE => Some("InitFonts"),
-        0xA912 => Some("InitWindows"),
-        0xA913 => Some("NewWindow"),
-        0xA970 => Some("GetNextEvent"),
-        0xA972 => Some("GetMouse"),
-        0xA974 => Some("Button"),
-        0xA975 => Some("TickCount"),
-        0xA9F0 => Some("LoadSeg"),
-        0xA9F4 => Some("ExitToShell"),
-        _ => None,
-    };
-    if let Some(n) = base_name {
-        return format!("Mac_{n}");
-    }
-    if (0xA000..=0xA7FF).contains(&word) {
-        let base = match word & 0xA0FF {
-            0xA000 => Some("Open"),
-            0xA001 => Some("Close"),
-            0xA002 => Some("Read"),
-            0xA003 => Some("Write"),
-            0xA004 => Some("Control"),
-            0xA005 => Some("Status"),
-            0xA006 => Some("KillIO"),
-            0xA008 => Some("Create"),
-            0xA009 => Some("Delete"),
-            0xA01D => Some("MaxMem"),
-            0xA01E => Some("NewPtr"),
-            0xA01F => Some("DisposePtr"),
-            0xA02E => Some("BlockMove"),
-            0xA032 => Some("FlushEvents"),
-            0xA044 => Some("SetFPos"),
-            _ => None,
-        };
-        if let Some(n) = base {
-            let mut s = format!("Mac_{n}");
-            if (word & 0x0400) != 0 {
-                s.push_str("_Async");
-            }
-            if (word & 0x0200) != 0 {
-                s.push_str("_Clear");
-            }
-            if (word & 0x0100) != 0 {
-                s.push_str("_Sys");
-            }
-            return s;
-        }
-    }
-    format!("Mac_Trap_{word:04X}")
-}
-
 #[derive(Clone, Copy)]
 struct MemImports {
     load8u: HostSigId,
     store8: HostSigId,
+    load32u: HostSigId,
+    store32: HostSigId,
 }
 
 struct ImageMemory<'a> {
@@ -238,7 +169,8 @@ fn discover_code(
         &mut call_targets,
         &mut queue,
     );
-    for &(_, tgt, _) in &image.jt_targets {
+    for &(jt_addr, tgt, _) in &image.jt_targets {
+        enqueue(jt_addr, true, mem, &insns, &mut call_targets, &mut queue);
         enqueue(tgt, true, mem, &insns, &mut call_targets, &mut queue);
     }
     for &addr in image.named_addrs.keys() {
@@ -285,22 +217,46 @@ fn discover_code(
         }
     }
 
-    // Also include Softworks C switch table targets referenced by `LEA (d16, PC), A0; JMP switch_dispatch`
-    // (purely deterministic scan of decoded instructions!)
-    let mut extra_targets = Vec::new();
-    for (&pc, ins) in &insns {
-        if let InsnKind::Lea {
-            src: Ea::PcDisp(tbl_addr),
-            dst_an: 0,
-        } = ins.kind
-            && let Some(next_ins) = insns.get(&(pc + ins.len))
-            && matches!(next_ins.kind, InsnKind::Jmp { .. })
-        {
-            // Scan Softworks C 8-byte `(offset:u32, case_val:u32)` switch table
-            if let Some(seg) = image
-                .segments
-                .iter()
-                .find(|s| tbl_addr >= s.base && (tbl_addr - s.base) < s.bytes.len() as u32)
+    // Also discover THINK C / LightspeedC inline switch tables!
+    // Identify any switch helper targets by their exact 68K byte signatures:
+    //   - Dense:    205F 3218 3418 B042 6E0A  (min:i16, max:i16, def_rel:i16, case_rels[max-min+1]:i16)
+    //   - Sparse16: 205F 3218 3418 B058 57C9  (cnt:u16, (cnt+1)*(rel:i16, val:i16), def_rel:i16)
+    //   - Sparse32: 205F 3218 3418 B098 57C9  (cnt:u16, (cnt+1)*(rel:i16, val:i32), def_rel:i16)
+    let mut dense_helpers: BTreeSet<u32> = BTreeSet::new();
+    let mut sparse16_helpers: BTreeSet<u32> = BTreeSet::new();
+    let mut sparse32_helpers: BTreeSet<u32> = BTreeSet::new();
+    for seg in &image.segments {
+        for off in (0..seg.bytes.len().saturating_sub(10)).step_by(2) {
+            let slice = &seg.bytes[off..off + 10];
+            if slice == [0x20, 0x5F, 0x32, 0x18, 0x34, 0x18, 0xB0, 0x42, 0x6E, 0x0A] {
+                dense_helpers.insert(seg.base + off as u32);
+            } else if slice == [0x20, 0x5F, 0x32, 0x18, 0x34, 0x18, 0xB0, 0x58, 0x57, 0xC9] {
+                sparse16_helpers.insert(seg.base + off as u32);
+            } else if slice == [0x20, 0x5F, 0x32, 0x18, 0x34, 0x18, 0xB0, 0x98, 0x57, 0xC9] {
+                sparse32_helpers.insert(seg.base + off as u32);
+            }
+        }
+    }
+    let has_think_switches =
+        !dense_helpers.is_empty() || !sparse16_helpers.is_empty() || !sparse32_helpers.is_empty();
+
+    // Fixed-point loop: expand Softworks C and THINK C switch tables until no new code is found!
+    for _pass in 0..8 {
+        let mut extra_targets = Vec::new();
+        let mut table_data_addrs: BTreeSet<u32> = BTreeSet::new();
+
+        for (&pc, ins) in &insns {
+            // Softworks C switch table: `LEA (d16, PC), A0; JMP switch_dispatch`
+            if let InsnKind::Lea {
+                src: Ea::PcDisp(tbl_addr),
+                dst_an: 0,
+            } = ins.kind
+                && let Some(next_ins) = insns.get(&(pc + ins.len))
+                && matches!(next_ins.kind, InsnKind::Jmp { .. })
+                && let Some(seg) = image
+                    .segments
+                    .iter()
+                    .find(|s| tbl_addr >= s.base && (tbl_addr - s.base) < s.bytes.len() as u32)
             {
                 let mut off = (tbl_addr - seg.base) as usize;
                 for _ in 0..64 {
@@ -323,71 +279,137 @@ fn discover_code(
                     off += 8;
                 }
             }
-        }
-    }
-    for t in extra_targets {
-        if !insns.contains_key(&t) {
-            queue.push_back(t);
-        }
-    }
-    while let Some(pc) = queue.pop_front() {
-        if insns.contains_key(&pc) {
-            continue;
-        }
-        let Some(ins) = mem.decode_at(pc) else {
-            continue;
-        };
-        insns.insert(pc, ins);
-        let next_pc = pc + ins.len;
-        match ins.kind {
-            InsnKind::Bra { target } => {
-                if mem.contains_code(target) && !insns.contains_key(&target) {
-                    queue.push_back(target);
-                }
-            }
-            InsnKind::Bsr { target } => {
-                if mem.contains_code(target) {
-                    call_targets.insert(target);
-                    if !insns.contains_key(&target) {
-                        queue.push_back(target);
+
+            // THINK C switch table: `JSR helper` followed immediately by inline table at `pc + ins.len`
+            if has_think_switches
+                && let InsnKind::Jsr { target } = ins.kind
+                && let Some(tgt) = resolve_static_ea(target, image.a5_addr, &jt_map)
+            {
+                let tbl_pc = pc + ins.len;
+                let Some(seg) = image
+                    .segments
+                    .iter()
+                    .find(|s| tbl_pc >= s.base && (tbl_pc - s.base) < s.bytes.len() as u32)
+                else {
+                    continue;
+                };
+                let base_off = (tbl_pc - seg.base) as usize;
+                let rd_i16 = |o: usize| -> Option<i16> {
+                    if o + 2 <= seg.bytes.len() {
+                        Some(i16::from_be_bytes([seg.bytes[o], seg.bytes[o + 1]]))
+                    } else {
+                        None
+                    }
+                };
+                if dense_helpers.contains(&tgt) {
+                    if let (Some(min_v), Some(max_v)) = (rd_i16(base_off), rd_i16(base_off + 2)) {
+                        let span = i32::from(max_v) - i32::from(min_v);
+                        if (0..=512).contains(&span) {
+                            let entries = (span as usize) + 2; // default + (max - min + 1) cases
+                            for k in 0..entries {
+                                let eo = base_off + 4 + k * 2;
+                                table_data_addrs.insert(seg.base + eo as u32);
+                                if let Some(rel) = rd_i16(eo)
+                                    && rel != 0
+                                {
+                                    let t =
+                                        (seg.base + eo as u32).wrapping_add(i32::from(rel) as u32);
+                                    if mem.contains_code(t) {
+                                        extra_targets.push(t);
+                                    }
+                                }
+                            }
+                            table_data_addrs.insert(tbl_pc);
+                            table_data_addrs.insert(tbl_pc + 2);
+                        }
+                    }
+                } else if sparse16_helpers.contains(&tgt) || sparse32_helpers.contains(&tgt) {
+                    let stride = if sparse16_helpers.contains(&tgt) {
+                        4
+                    } else {
+                        6
+                    };
+                    if let Some(cnt) = rd_i16(base_off)
+                        && (0..=512).contains(&cnt)
+                    {
+                        table_data_addrs.insert(tbl_pc);
+                        let n = (cnt as usize) + 1;
+                        for k in 0..=n {
+                            let eo = base_off + 2 + k * stride;
+                            for b in (0..stride).step_by(2) {
+                                table_data_addrs.insert(seg.base + (eo + b) as u32);
+                            }
+                            if let Some(rel) = rd_i16(eo)
+                                && rel != 0
+                            {
+                                let t = (seg.base + eo as u32).wrapping_add(i32::from(rel) as u32);
+                                if mem.contains_code(t) {
+                                    extra_targets.push(t);
+                                }
+                            }
+                        }
                     }
                 }
-                if mem.contains_code(next_pc) && !insns.contains_key(&next_pc) {
-                    queue.push_back(next_pc);
-                }
             }
-            InsnKind::Bcc { target, .. } | InsnKind::Dbcc { target, .. } => {
-                for t in [target, next_pc] {
-                    if mem.contains_code(t) && !insns.contains_key(&t) {
-                        queue.push_back(t);
+        }
+
+        // Remove any bogus instructions decoded inside THINK C inline switch data tables
+        for da in &table_data_addrs {
+            insns.remove(da);
+        }
+
+        let mut added_any = false;
+        for t in extra_targets {
+            if !insns.contains_key(&t) && !table_data_addrs.contains(&t) {
+                queue.push_back(t);
+                added_any = true;
+            }
+        }
+        if !added_any {
+            break;
+        }
+        while let Some(pc) = queue.pop_front() {
+            if insns.contains_key(&pc) || table_data_addrs.contains(&pc) {
+                continue;
+            }
+            let Some(ins) = mem.decode_at(pc) else {
+                continue;
+            };
+            insns.insert(pc, ins);
+            let next_pc = pc + ins.len;
+            match ins.kind {
+                InsnKind::Bra { target } => {
+                    enqueue(target, false, mem, &insns, &mut call_targets, &mut queue);
+                }
+                InsnKind::Bsr { target } => {
+                    enqueue(target, true, mem, &insns, &mut call_targets, &mut queue);
+                    enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
+                }
+                InsnKind::Bcc { target, .. } | InsnKind::Dbcc { target, .. } => {
+                    enqueue(target, false, mem, &insns, &mut call_targets, &mut queue);
+                    enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
+                }
+                InsnKind::Jmp { target } => {
+                    if let Some(t) = resolve_static_ea(target, image.a5_addr, &jt_map) {
+                        enqueue(t, false, mem, &insns, &mut call_targets, &mut queue);
                     }
                 }
-            }
-            InsnKind::Jmp { target } => {
-                if let Some(t) = resolve_static_ea(target, image.a5_addr, &jt_map)
-                    && mem.contains_code(t)
-                    && !insns.contains_key(&t)
-                {
-                    queue.push_back(t);
-                }
-            }
-            InsnKind::Jsr { target } => {
-                if let Some(t) = resolve_static_ea(target, image.a5_addr, &jt_map)
-                    && mem.contains_code(t)
-                {
-                    call_targets.insert(t);
-                    if !insns.contains_key(&t) {
-                        queue.push_back(t);
+                InsnKind::Jsr { target } => {
+                    if let Some(t) = resolve_static_ea(target, image.a5_addr, &jt_map) {
+                        enqueue(t, true, mem, &insns, &mut call_targets, &mut queue);
+                        if !dense_helpers.contains(&t)
+                            && !sparse16_helpers.contains(&t)
+                            && !sparse32_helpers.contains(&t)
+                        {
+                            enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
+                        }
+                    } else {
+                        enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
                     }
                 }
-                if mem.contains_code(next_pc) && !insns.contains_key(&next_pc) {
-                    queue.push_back(next_pc);
-                }
-            }
-            InsnKind::Rts | InsnKind::Illegal { .. } | InsnKind::ATrap { word: 0xA9F4 } => {}
-            _ => {
-                if mem.contains_code(next_pc) && !insns.contains_key(&next_pc) {
-                    queue.push_back(next_pc);
+                InsnKind::Rts | InsnKind::Illegal { .. } | InsnKind::ATrap { word: 0xA9F4 } => {}
+                _ => {
+                    enqueue(next_pc, false, mem, &insns, &mut call_targets, &mut queue);
                 }
             }
         }
@@ -421,6 +443,15 @@ fn build_static_memory(image: &Mac68kImage) -> Vec<u8> {
     }
     let a5 = image.a5_addr as usize;
     mem[a5..a5 + image.a5_above.len()].copy_from_slice(&image.a5_above);
+
+    // Classic Mac Low-Memory Globals (big-endian 32-bit pointers):
+    //   $0904 = CurrentA5
+    //   $0908 = CurStackBase (bottom of A5 globals = A5 - below_a5; used by THINK C DATA 0 unpacker!)
+    let cur_stack_base = image.a5_addr.saturating_sub(image.below_a5);
+    if mem.len() > 0x0920 {
+        mem[0x0904..0x0908].copy_from_slice(&image.a5_addr.to_be_bytes());
+        mem[0x0908..0x090C].copy_from_slice(&cur_stack_base.to_be_bytes());
+    }
     mem
 }
 
@@ -467,8 +498,10 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
         rets: vec![],
     };
     let mem_imports = MemImports {
-        load8u: builder.host_sig_for(SYM_LOAD8U, i1_i1),
-        store8: builder.host_sig_for(SYM_STORE8, i2_0),
+        load8u: builder.host_sig_for(SYM_LOAD8U, i1_i1.clone()),
+        store8: builder.host_sig_for(SYM_STORE8, i2_0.clone()),
+        load32u: builder.host_sig_for(SYM_LOAD32U, i1_i1),
+        store32: builder.host_sig_for(SYM_STORE32, i2_0),
     };
 
     // Partition discovered instructions into contiguous chunks of <= 160 instructions,
@@ -483,7 +516,17 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
     }
 
     let mut chunks: Vec<Chunk> = Vec::new();
-    for seg in &image.segments {
+    // Build a combined list of CODE segments + A5_JUMPTABLE so dynamic calls through A5+disp work!
+    let mut all_segs: Vec<CodeSegment> = image.segments.clone();
+    if !image.a5_above.is_empty() {
+        all_segs.push(CodeSegment {
+            id: 0,
+            name: "A5_JUMPTABLE".to_string(),
+            base: image.a5_addr,
+            bytes: image.a5_above.clone(),
+        });
+    }
+    for seg in &all_segs {
         let seg_list: Vec<DecodedInsn> = insns
             .values()
             .copied()
@@ -584,21 +627,21 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
 
     // Emit `main()` — initializes A5, SP, pushes return sentinel 0, sets NEXT_PC = entry_point,
     // and runs O(log N) binary-search dispatch across all chunks until NEXT_PC == 0!
-    let main_asm = emit_main_dispatcher(image, &chunk_fids, mem_imports);
+    // Embed flat Classic Mac RAM image as `TINYC\0\0\0` + `TINYCSYM`
+    let static_mem = build_static_memory(image);
+    let main_asm = emit_main_dispatcher(image, &chunk_fids, mem_imports, static_mem.len());
     builder
         .define_function(main_fid, main_asm)
         .map_err(|e| format!("define main: {e}"))?;
-
-    // Embed flat Classic Mac RAM image as `TINYC\0\0\0` + `TINYCSYM` (`LM_ScrnBase` @ 0x824, `A5_BASE`)
-    let static_mem = build_static_memory(image);
     let mut data_blob = Vec::with_capacity(8 + static_mem.len());
     data_blob.extend_from_slice(b"TINYC\0\0\0");
     data_blob.extend_from_slice(&static_mem);
     let _ = builder.const_bytes(&data_blob);
 
-    let sym_entries: [(&str, i64); 2] = [
+    let sym_entries: [(&str, i64); 3] = [
         ("A5_BASE", i64::from(image.a5_addr)),
         ("LM_ScrnBase", 0x824),
+        ("M68K_TRAP_REGS", M68K_TRAP_REGS_ADDR),
     ];
     let mut sym_blob = Vec::new();
     sym_blob.extend_from_slice(b"TINYCSYM");
@@ -680,6 +723,7 @@ fn emit_main_dispatcher(
     image: &Mac68kImage,
     chunk_fids: &[(u32, u32, FuncId)],
     mem: MemImports,
+    static_len: usize,
 ) -> Asm {
     let mut asm = Asm::new();
     asm.set_register_types(vec![ValueType::Unit]);
@@ -695,7 +739,8 @@ fn emit_main_dispatcher(
     asm.const_i64(r_a5, i64::from(image.a5_addr));
     asm.global_set(G_A5, r_a5);
 
-    let sp_init: i64 = 0x000F_E000;
+    let mem_total = (1024 * 1024usize).max(static_len + 65_536);
+    let sp_init: i64 = (mem_total - 256) as i64;
     let r_sp = asm.alloc_register(ValueType::I64);
     asm.const_i64(r_sp, sp_init);
     asm.global_set(G_SP, r_sp);
@@ -1825,17 +1870,91 @@ impl<'a> SegEmitter<'a> {
                 let d0 = self.get_reg(G_D0);
                 let a0 = self.get_reg(G_A0);
                 let a1 = self.get_reg(G_A0 + 1);
+
+                // Spill (SP, D0, A0, A1) to M68K_TRAP_REGS (0x400..0x410) so the host bundle
+                // can pop Pascal stack args and return handles/status in A0/D0!
+                let r_reg0 = self.const_i64(M68K_TRAP_REGS_ADDR);
+                let r_reg4 = self.const_i64(M68K_TRAP_REGS_ADDR + 4);
+                let r_reg8 = self.const_i64(M68K_TRAP_REGS_ADDR + 8);
+                let r_reg12 = self.const_i64(M68K_TRAP_REGS_ADDR + 12);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r_reg0, sp],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r_reg4, d0],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r_reg8, a0],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r_reg12, a1],
+                    &[],
+                );
+
                 let ret = self.asm.alloc_register(ValueType::I64);
                 self.asm.host_call_sig_id(
                     Reg::EFFECT,
                     sig_id,
                     Reg::EFFECT,
-                    &[sp, d0, a0, a1],
+                    &[r_reg0, sp, d0, a0],
                     &[ret],
                 );
-                // For OS traps (0xA000..0xA7FF), return code lands in D0
+
+                // Reload updated (SP, D0, A0, A1) written by the Toolbox/OS host bundle!
+                let new_sp = self.asm.alloc_register(ValueType::I64);
+                let new_d0 = self.asm.alloc_register(ValueType::I64);
+                let new_a0 = self.asm.alloc_register(ValueType::I64);
+                let new_a1 = self.asm.alloc_register(ValueType::I64);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.load32u,
+                    Reg::EFFECT,
+                    &[r_reg0],
+                    &[new_sp],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.load32u,
+                    Reg::EFFECT,
+                    &[r_reg4],
+                    &[new_d0],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.load32u,
+                    Reg::EFFECT,
+                    &[r_reg8],
+                    &[new_a0],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.load32u,
+                    Reg::EFFECT,
+                    &[r_reg12],
+                    &[new_a1],
+                );
+                self.set_reg(G_SP, new_sp);
+                self.set_reg(G_D0, new_d0);
+                self.set_reg(G_A0, new_a0);
+                self.set_reg(G_A0 + 1, new_a1);
+                // Set CCR N/Z flags from D0 for OS traps (many 68K callers test `BEQ`/`BNE` right after an OS trap!)
                 if (0xA000..=0xA7FF).contains(&word) {
-                    self.set_reg(G_D0, ret);
+                    self.set_nz_clear_vc(new_d0, Size::Word);
                 }
                 false
             }

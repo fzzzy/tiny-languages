@@ -17,3 +17,4 @@
 
 pub mod decoder;
 pub mod translator;
+pub mod traps;

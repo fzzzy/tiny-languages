@@ -91,7 +91,6 @@ const EXAMPLES: Record<LangId, ExampleSpec[]> = {
   c: [
     { id: 'fibonacci', label: 'Fibonacci (fibonacci.c)' },
     { id: 'quicksort', label: 'Quicksort (quicksort.c)' },
-    { id: 'wave15_tape', label: 'Wave 15 1985 (wave15.tape)' },
   ],
 }
 
@@ -413,10 +412,6 @@ class ReplApp extends App<AppState> {
       this.#runTapeBytes(loaded.name, loaded.bytes)
       return
     }
-    if (exId === 'wave15_tape') {
-      void this.#fetchAndRunTape('./tapes/wave15.tape', 'wave15.tape', 'run')
-      return
-    }
     this.#clearDebug()
     const lang = this.state.language
     const spec = EXAMPLES[lang].find((e) => e.id === exId)
@@ -454,32 +449,12 @@ class ReplApp extends App<AppState> {
       this.#debugTapeBytes(loaded.name, loaded.bytes)
       return
     }
-    if (exId === 'wave15_tape') {
-      void this.#fetchAndRunTape('./tapes/wave15.tape', 'wave15.tape', 'debug')
-      return
-    }
     const lang = this.state.language
     const src = example_source(lang, exId)
     if (!src) return
     this.#startDebugSession(lang, src, `debug: ${exId}`)
   }
 
-  async #fetchAndRunTape(url: string, name: string, mode: 'run' | 'debug'): Promise<void> {
-    try {
-      this.update({ status: `Fetching ${name}…` })
-      const resp = await fetch(url)
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-      const bytes = new Uint8Array(await resp.arrayBuffer())
-      inspect_tape_summary(bytes)
-      if (mode === 'run') {
-        this.#runTapeBytes(name, bytes)
-      } else {
-        this.#debugTapeBytes(name, bytes)
-      }
-    } catch (err) {
-      this.update({ status: `tape load error: ${String(err)}` })
-    }
-  }
 
 
   loadHostFile(event: CustomEvent<{ name: string; source: string }>): void {
@@ -592,7 +567,7 @@ class ReplApp extends App<AppState> {
     if (!session) return
 
     // Run up to 150,000 instructions per animation frame (or stop early when host yields!)
-    const stillRunning = session.step_frame(150_000)
+    const stillRunning = session.step_frame(500_000)
     const fbW = session.fb_width
     const fbH = session.fb_height
     const fbBytes = fbW > 0 && fbH > 0 ? session.blit_rgba() : null
