@@ -532,9 +532,9 @@ class ReplApp extends App<AppState> {
     }
   }
 
-  loadTapeFile(event: CustomEvent<{ name: string; bytes: Uint8Array }>): void {
+  loadTapeFile(event: CustomEvent<{ name: string; bytes: Uint8Array; autoRun?: boolean }>): void {
     if (!this.#ready) return
-    const { name, bytes } = event.detail
+    const { name, bytes, autoRun } = event.detail
     try {
       const info = inspect_tape_summary(bytes)
       const id = `tape:${name}`
@@ -546,6 +546,9 @@ class ReplApp extends App<AppState> {
         selectedExampleId: id,
         status: `Loaded ${name} (${info}) — press Run or Debug`,
       })
+      if (autoRun) {
+        this.#runTapeBytes(name, bytes)
+      }
     } catch (err) {
       this.update({ status: `invalid tape: ${String(err)}` })
     }

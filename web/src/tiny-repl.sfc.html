@@ -12,45 +12,162 @@
       height: 100%;
       max-width: 1280px;
       margin: 0 auto;
-      gap: 12px;
+      gap: 8px;
       color: var(--fg);
+    }
+
+    .topbar-wrap {
+      position: relative;
+      flex: none;
     }
 
     header {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 10px 14px;
+      padding: 4px 8px;
+      min-height: 32px;
       background: var(--bg-alt);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 7px;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .menu-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 24px;
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--bg);
+      color: var(--fg-emph);
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      flex: none;
+    }
+
+    .menu-btn:hover {
+      background: var(--bg-hover);
+    }
+
+    .menu-btn[aria-expanded='true'] {
+      background: var(--accent-bg);
+      border-color: var(--accent-bg);
+      color: var(--accent-fg);
+    }
+
+    .top-run-btn {
+      padding: 2px 8px;
+      height: 24px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex: none;
     }
 
     .brand {
       display: flex;
       align-items: baseline;
-      gap: 10px;
+      gap: 8px;
+      min-width: 0;
+      overflow: hidden;
     }
 
     h1 {
-      font-size: 18px;
+      font-size: 14px;
       font-weight: 700;
       color: var(--fg-emph);
       letter-spacing: -0.01em;
+      white-space: nowrap;
     }
 
     .subtitle {
-      font-size: 12px;
+      font-size: 11px;
       color: var(--fg-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .header-right {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      flex: none;
+    }
+
+    .menu-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 25;
+      background: transparent;
+    }
+
+    .menu-backdrop[hidden] {
+      display: none;
+    }
+
+    /* Wide dropdown panel aligned with the hamburger menu, spanning the workspace width (leaving ~1em page margin) */
+    .menu-drawer {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: calc(100% + 6px);
+      z-index: 30;
+      padding: 12px 14px;
+      background: var(--bg-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      font-size: 12px;
+    }
+
+    .menu-drawer[hidden] {
+      display: none;
+    }
+
+    .menu-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       flex-wrap: wrap;
+      gap: 8px 12px;
+    }
+
+    .menu-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .menu-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-muted);
+      margin-right: 2px;
+    }
+
+    .menu-divider {
+      height: 1px;
+      background: var(--border-subtle);
+      border: 0;
     }
 
     .tabs {
@@ -207,14 +324,13 @@
     .debug-bar {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-      padding: 7px 12px;
-      background: var(--bg-alt);
+      gap: 3px;
+      padding: 1px 4px;
+      background: var(--bg);
       border: 1px solid var(--cyan);
-      border-radius: 7px;
-      font-size: 12px;
+      border-radius: 5px;
+      font-size: 11px;
+      flex: none;
     }
 
     .debug-bar[hidden] {
@@ -224,17 +340,68 @@
     .debug-info {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 5px;
       font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+      font-size: 10px;
       color: var(--fg-emph);
+      padding-right: 4px;
+      border-right: 1px solid var(--border-subtle);
+      white-space: nowrap;
     }
 
     .debug-badge {
-      padding: 1px 6px;
-      border-radius: 4px;
+      padding: 0 4px;
+      border-radius: 3px;
       background: var(--hot-bg);
       color: var(--cyan);
-      font-weight: 600;
+      font-weight: 700;
+      font-size: 9px;
+      letter-spacing: 0.03em;
+    }
+
+    .debug-icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 20px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--fg-emph);
+      font-size: 12px;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .debug-icon-btn:hover:not(:disabled) {
+      background: var(--bg-hover);
+      border-color: var(--border);
+    }
+
+    .debug-icon-btn:disabled {
+      opacity: 0.38;
+      cursor: default;
+    }
+
+    .debug-icon-btn.primary {
+      background: var(--cyan);
+      color: #fdf6e3;
+    }
+
+    .debug-icon-btn.primary:hover:not(:disabled) {
+      filter: brightness(1.08);
+      border-color: var(--cyan);
+    }
+
+    .debug-icon-btn[aria-pressed='true'] {
+      background: var(--accent-bg);
+      color: var(--accent-fg);
+    }
+
+    .debug-icon-btn.stop-btn {
+      color: var(--red);
     }
 
     .workspace {
@@ -908,159 +1075,193 @@
     }
   </style>
 
-  <header>
-    <div class="brand">
-      <h1>tiny-languages</h1>
-      <span class="subtitle">Arbeto + execution_tape in WebAssembly</span>
-    </div>
-    <div class="header-right">
-      <div class="tabs" role="tablist" aria-label="Language" data-ref="tabs">
-        <button type="button" class="tab" role="tab" data-lang="basic" aria-selected="false">BASIC</button>
-        <button type="button" class="tab" role="tab" data-lang="forth" aria-selected="false">Forth</button>
-        <button type="button" class="tab" role="tab" data-lang="lisp" aria-selected="false">Lisp</button>
-        <button type="button" class="tab" role="tab" data-lang="scheme" aria-selected="true">Scheme</button>
-        <button type="button" class="tab" role="tab" data-lang="logo" aria-selected="false">Logo</button>
-        <button type="button" class="tab" role="tab" data-lang="c" aria-selected="false">C89</button>
-      </div>
-      <div class="theme-wrap" data-ref="themeWrap">
+  <div class="topbar-wrap" data-ref="topbarWrap">
+    <header>
+      <div class="header-left">
         <button
           type="button"
-          class="action-btn"
-          data-ref="themeBtn"
-          aria-haspopup="menu"
-          data-attr="aria-expanded=themeExpanded"
-          data-slot="themeLabel"
-        >
-          Solarized Light ▾
-        </button>
-        <div
-          class="theme-popover"
-          role="menu"
-          aria-label="Theme"
-          data-ref="themePopover"
-          data-attr="hidden=hideThemeMenu"
-        >
+          class="menu-btn"
+          data-ref="menuBtn"
+          aria-label="Menu"
+          aria-haspopup="true"
+          aria-expanded="false"
+          title="Controls &amp; Languages"
+        >☰</button>
+        <button
+          type="button"
+          class="action-btn top-run-btn"
+          data-ref="loadRunTapeBtn"
+          title="Load and immediately run an execution_tape (.tape) file"
+        >▶ Load tape…</button>
+        <div class="brand">
+          <h1>tiny-languages</h1>
+          <span class="subtitle">Arbeto + execution_tape in WebAssembly</span>
+        </div>
+      </div>
+      <div class="header-right">
+        <div class="debug-bar" data-attr="hidden=hideDebug" role="toolbar" aria-label="Debugger">
+          <div class="debug-info">
+            <span class="debug-badge" data-slot="debugStatusBadge">PAUSED</span>
+          </div>
           <button
             type="button"
-            class="theme-option"
-            role="menuitemradio"
-            data-theme-pick="solarized-light"
-            data-attr="aria-checked=isLight"
+            class="debug-icon-btn primary"
+            data-ref="continueBtn"
+            data-attr="disabled=debugDone"
+            title="Continue"
+            aria-label="Continue"
+          >▶</button>
+          <button
+            type="button"
+            class="debug-icon-btn"
+            data-ref="stepLineBtn"
+            data-attr="disabled=debugDone"
+            title="Step Line"
+            aria-label="Step Line"
+          >↴</button>
+          <button
+            type="button"
+            class="debug-icon-btn"
+            data-ref="stepOverBtn"
+            data-attr="disabled=debugDone"
+            title="Step Over"
+            aria-label="Step Over"
+          >↷</button>
+          <button
+            type="button"
+            class="debug-icon-btn"
+            data-ref="stepOutBtn"
+            data-attr="disabled=debugDone"
+            title="Step Out"
+            aria-label="Step Out"
+          >↱</button>
+          <button
+            type="button"
+            class="debug-icon-btn"
+            data-ref="stepBtn"
+            data-attr="disabled=debugDone"
+            title="Step Instruction"
+            aria-label="Step Instruction"
+          >→</button>
+          <button
+            type="button"
+            class="debug-icon-btn"
+            data-ref="slowMoBtn"
+            data-attr="aria-pressed=slowMoPressed,disabled=debugDone"
+            title="Slow-mo"
+            aria-label="Slow-mo"
+          >⏱</button>
+          <button
+            type="button"
+            class="debug-icon-btn stop-btn"
+            data-ref="stopDebugBtn"
+            title="Stop Debugging"
+            aria-label="Stop Debugging"
+          >■</button>
+        </div>
+        <div class="theme-wrap" data-ref="themeWrap">
+          <button
+            type="button"
+            class="action-btn"
+            data-ref="themeBtn"
+            aria-haspopup="menu"
+            data-attr="aria-expanded=themeExpanded"
+            data-slot="themeLabel"
           >
-            <span class="swatch swatch-light"></span>
-            <span>Solarized Light</span>
+            Solarized Light ▾
           </button>
+          <div
+            class="theme-popover"
+            role="menu"
+            aria-label="Theme"
+            data-ref="themePopover"
+            data-attr="hidden=hideThemeMenu"
+          >
+            <button
+              type="button"
+              class="theme-option"
+              role="menuitemradio"
+              data-theme-pick="solarized-light"
+              data-attr="aria-checked=isLight"
+            >
+              <span class="swatch swatch-light"></span>
+              <span>Solarized Light</span>
+            </button>
+            <button
+              type="button"
+              class="theme-option"
+              role="menuitemradio"
+              data-theme-pick="solarized-dark"
+              data-attr="aria-checked=isDark"
+            >
+              <span class="swatch swatch-dark"></span>
+              <span>Solarized Dark</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="menu-backdrop" data-ref="menuBackdrop" hidden></div>
+
+    <div class="menu-drawer" data-ref="menuDrawer" hidden>
+      <div class="menu-row">
+        <div class="menu-group">
+          <span class="menu-label">Language</span>
+          <div class="tabs" role="tablist" aria-label="Language" data-ref="tabs">
+            <button type="button" class="tab" role="tab" data-lang="basic" aria-selected="false">BASIC</button>
+            <button type="button" class="tab" role="tab" data-lang="forth" aria-selected="false">Forth</button>
+            <button type="button" class="tab" role="tab" data-lang="lisp" aria-selected="false">Lisp</button>
+            <button type="button" class="tab" role="tab" data-lang="scheme" aria-selected="false">Scheme</button>
+            <button type="button" class="tab" role="tab" data-lang="logo" aria-selected="false">Logo</button>
+            <button type="button" class="tab" role="tab" data-lang="c" aria-selected="true">C89</button>
+          </div>
+        </div>
+        <span class="status" data-slot="status">Loading WebAssembly…</span>
+      </div>
+
+      <hr class="menu-divider" />
+
+      <div class="menu-row">
+        <div class="controls">
+          <label class="menu-label" for="example-select">Program</label>
+          <select id="example-select" data-ref="exampleSelect" aria-label="Select program"></select>
+          <button type="button" class="action-btn" data-ref="loadBtn">Run</button>
+          <button type="button" class="action-btn" data-ref="debugExampleBtn">Debug</button>
+          <input
+            type="file"
+            accept=".tape,application/octet-stream"
+            data-ref="tapeFileInput"
+            hidden
+          />
+          <button type="button" class="action-btn" data-ref="loadTapeBtn">Load tape…</button>
+          <input
+            type="file"
+            accept=".js,.mjs,text/javascript,application/javascript"
+            data-ref="hostFileInput"
+            hidden
+          />
           <button
             type="button"
-            class="theme-option"
-            role="menuitemradio"
-            data-theme-pick="solarized-dark"
-            data-attr="aria-checked=isDark"
+            class="action-btn"
+            data-ref="loadHostBtn"
+            data-attr="aria-pressed=hasHost"
+            data-slot="hostBtnLabel"
           >
-            <span class="swatch swatch-dark"></span>
-            <span>Solarized Dark</span>
+            Load host…
+          </button>
+          <button type="button" class="action-btn" data-ref="resetBtn">Reset session</button>
+          <button
+            type="button"
+            class="action-btn"
+            data-ref="bytecodeBtn"
+            data-attr="aria-pressed=bytecodePressed"
+          >
+            Bytecode
           </button>
         </div>
       </div>
-    </div>
-  </header>
 
-  <div class="toolbar">
-    <div class="controls">
-      <label for="example-select">Program:</label>
-      <select id="example-select" data-ref="exampleSelect" aria-label="Select program"></select>
-      <button type="button" class="action-btn" data-ref="loadBtn">Run</button>
-      <button type="button" class="action-btn" data-ref="debugExampleBtn">Debug</button>
-      <input
-        type="file"
-        accept=".tape,application/octet-stream"
-        data-ref="tapeFileInput"
-        hidden
-      />
-      <button type="button" class="action-btn" data-ref="loadTapeBtn">Load tape…</button>
-      <input
-        type="file"
-        accept=".js,.mjs,text/javascript,application/javascript"
-        data-ref="hostFileInput"
-        hidden
-      />
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="loadHostBtn"
-        data-attr="aria-pressed=hasHost"
-        data-slot="hostBtnLabel"
-      >
-        Load host…
-      </button>
-      <button type="button" class="action-btn" data-ref="resetBtn">Reset session</button>
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="bytecodeBtn"
-        data-attr="aria-pressed=bytecodePressed"
-      >
-        Bytecode
-      </button>
-    </div>
-    <span class="status" data-slot="status">Loading WebAssembly…</span>
-  </div>
-
-  <div class="debug-bar" data-attr="hidden=hideDebug">
-    <div class="debug-info">
-      <span class="debug-badge" data-slot="debugStatusBadge">PAUSED</span>
-      <span data-slot="debugLocation">f0 @ 0000</span>
-    </div>
-    <div class="controls">
-      <button
-        type="button"
-        class="action-btn primary"
-        data-ref="continueBtn"
-        data-attr="disabled=debugDone"
-      >
-        Continue
-      </button>
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="stepLineBtn"
-        data-attr="disabled=debugDone"
-      >
-        Step Line
-      </button>
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="stepOverBtn"
-        data-attr="disabled=debugDone"
-      >
-        Step Over
-      </button>
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="stepOutBtn"
-        data-attr="disabled=debugDone"
-      >
-        Step Out
-      </button>
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="stepBtn"
-        data-attr="disabled=debugDone"
-      >
-        Step Insn
-      </button>
-      <button
-        type="button"
-        class="action-btn"
-        data-ref="slowMoBtn"
-        data-attr="aria-pressed=slowMoPressed,disabled=debugDone"
-      >
-        Slow-mo
-      </button>
-      <button type="button" class="action-btn" data-ref="stopDebugBtn">Stop</button>
     </div>
   </div>
 
@@ -1126,7 +1327,7 @@
               <span class="pane-chevron" aria-hidden="true">▾</span>
               <span>Debugger State</span>
             </span>
-            <span class="pane-subtitle" data-slot="debugSourceLineText"></span>
+            <span class="pane-subtitle" data-slot="debugHeaderSummary"></span>
           </button>
           <button
             type="button"
@@ -1314,6 +1515,8 @@
       bytecode: false,
     }
     #zoomed: SectionId | null = null
+    #menuOpen = false
+    #tapeAutoRun = false
 
     get hideCanvas(): boolean {
       return !this.state.showCanvas
@@ -1395,6 +1598,12 @@
       if (d.done) return 'DONE'
       if (d.slowMo) return 'SLOW-MO'
       return d.hitBreakpoint ? 'BREAKPOINT' : 'PAUSED'
+    }
+
+    get debugHeaderSummary(): string {
+      const loc = this.debugLocation
+      const line = this.debugSourceLineText
+      return line ? `${loc} · ${line}` : loc
     }
 
     get debugLocation(): string {
@@ -1534,10 +1743,16 @@
     }
 
     #onWindowKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && this.#zoomed !== null) {
-        event.preventDefault()
-        this.#zoomed = null
-        this.#syncCollapsed()
+      if (event.key === 'Escape') {
+        if (this.#menuOpen) {
+          event.preventDefault()
+          this.#menuOpen = false
+          this.#syncCollapsed()
+        } else if (this.#zoomed !== null) {
+          event.preventDefault()
+          this.#zoomed = null
+          this.#syncCollapsed()
+        }
       }
     }
 
@@ -1546,7 +1761,11 @@
       const file = input.files?.[0]
       if (!file) return
       const buf = await file.arrayBuffer()
-      this.emit('loadtape', { name: file.name, bytes: new Uint8Array(buf) })
+      this.#menuOpen = false
+      this.#syncCollapsed()
+      const autoRun = this.#tapeAutoRun
+      this.#tapeAutoRun = false
+      this.emit('loadtape', { name: file.name, bytes: new Uint8Array(buf), autoRun })
       input.value = ''
     }
 
@@ -1555,6 +1774,8 @@
       const file = input.files?.[0]
       if (!file) return
       const source = await file.text()
+      this.#menuOpen = false
+      this.#syncCollapsed()
       this.emit('loadhost', { name: file.name, source })
       input.value = ''
     }
@@ -1762,6 +1983,12 @@
       if (backdrop) {
         backdrop.hidden = this.#zoomed === null
       }
+      const menuDrawer = this.refs.menuDrawer as HTMLElement | undefined
+      const menuBackdrop = this.refs.menuBackdrop as HTMLElement | undefined
+      const menuBtn = this.refs.menuBtn as HTMLButtonElement | undefined
+      if (menuDrawer) menuDrawer.hidden = !this.#menuOpen
+      if (menuBackdrop) menuBackdrop.hidden = !this.#menuOpen
+      if (menuBtn) menuBtn.setAttribute('aria-expanded', String(this.#menuOpen))
       // When graphics (Logo or framebuffer canvas) is open, move all other panes
       // (Debugger State, Source Code, Bytecode) to the left column so graphics get the
       // entire right side; when no graphics window is open, restore them to the right side-column.
@@ -2026,6 +2253,16 @@
     onClick(event: MouseEvent): void {
       const target = event.target as HTMLElement | null
       if (!target) return
+      if (target === this.refs.menuBtn) {
+        this.#menuOpen = !this.#menuOpen
+        this.#syncCollapsed()
+        return
+      }
+      if (target === this.refs.menuBackdrop && this.#menuOpen) {
+        this.#menuOpen = false
+        this.#syncCollapsed()
+        return
+      }
       if (target === this.refs.zoomBackdrop && this.#zoomed !== null) {
         this.#zoomed = null
         this.#syncCollapsed()
@@ -2082,6 +2319,8 @@
       }
       if (target === this.refs.loadBtn) {
         const select = this.refs.exampleSelect as HTMLSelectElement
+        this.#menuOpen = false
+        this.#syncCollapsed()
         if (select.value) {
           this.emit('example', { id: select.value })
         }
@@ -2089,12 +2328,21 @@
       }
       if (target === this.refs.debugExampleBtn) {
         const select = this.refs.exampleSelect as HTMLSelectElement
+        this.#menuOpen = false
+        this.#syncCollapsed()
         if (select.value) {
           this.emit('debugexample', { id: select.value })
         }
         return
       }
+      if (target === this.refs.loadRunTapeBtn) {
+        this.#tapeAutoRun = true
+        const tapeInput = this.refs.tapeFileInput as HTMLInputElement
+        tapeInput.click()
+        return
+      }
       if (target === this.refs.loadTapeBtn) {
+        this.#tapeAutoRun = false
         const tapeInput = this.refs.tapeFileInput as HTMLInputElement
         tapeInput.click()
         return
