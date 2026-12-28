@@ -247,6 +247,60 @@ fn discover_code(
         let mut table_data_addrs: BTreeSet<u32> = BTreeSet::new();
 
         for (&pc, ins) in &insns {
+            // Lisa/MPW Pascal PC-relative CASE jump table:
+            //   `MOVE.W (d1, PC, Dn.W), Dn` followed by `JMP (d2, PC, Dn.W)`
+            if let InsnKind::Move {
+                size: Size::Word,
+                src:
+                    Ea::PcIdx {
+                        base_pc: tbl_base,
+                        disp: tbl_disp,
+                        ..
+                    },
+                dst: Ea::DataReg(idx_dn),
+            } = ins.kind
+                && let Some(next_ins) = insns.get(&(pc + ins.len))
+                && let InsnKind::Jmp {
+                    target:
+                        Ea::PcIdx {
+                            base_pc: jmp_base,
+                            disp: jmp_disp,
+                            idx_is_addr: false,
+                            idx_reg,
+                            ..
+                        },
+                } = next_ins.kind
+                && idx_reg == idx_dn
+            {
+                let tbl_start = tbl_base.wrapping_add(i32::from(tbl_disp) as u32);
+                let jmp_origin = jmp_base.wrapping_add(i32::from(jmp_disp) as u32);
+                if let Some(seg) = image
+                    .segments
+                    .iter()
+                    .find(|s| tbl_start >= s.base && (tbl_start - s.base) < s.bytes.len() as u32)
+                {
+                    let mut off = (tbl_start - seg.base) as usize;
+                    let mut min_tgt = u32::MAX;
+                    for _ in 0..256 {
+                        let cur_addr = seg.base + off as u32;
+                        if cur_addr >= min_tgt || off + 2 > seg.bytes.len() {
+                            break;
+                        }
+                        let rel = i16::from_be_bytes([seg.bytes[off], seg.bytes[off + 1]]);
+                        let target = jmp_origin.wrapping_add(i32::from(rel) as u32);
+                        if !mem.contains_code(target) || target < tbl_start {
+                            break;
+                        }
+                        if target < min_tgt {
+                            min_tgt = target;
+                        }
+                        table_data_addrs.insert(cur_addr);
+                        extra_targets.push(target);
+                        off += 2;
+                    }
+                }
+            }
+
             // Lisa/MPW assembly `PEA cont(PC)` continuation pattern (small forward PC-rel jump past dispatch table!)
             if let InsnKind::Pea {
                 src: Ea::PcDisp(tgt),
@@ -2103,6 +2157,10 @@ impl<'a> SegEmitter<'a> {
         match ea {
             Ea::DataReg(dn) => (None, self.get_dn_sized(dn, size)),
             Ea::AddrReg(an) => (None, self.get_reg(G_A0 + u32::from(an))),
+            Ea::Imm(v) => (
+                None,
+                self.const_i64(i64::from(v) & ((1i64 << size.bits()) - 1)),
+            ),
             other => {
                 let addr = self.compute_ea_addr(other, size).expect("rmw mem ea");
                 let v = self.load_be(addr, size);
@@ -2114,6 +2172,7 @@ impl<'a> SegEmitter<'a> {
     fn write_rmw(&mut self, ea: Ea, addr_opt: Option<Reg>, size: Size, val: Reg) {
         match (ea, addr_opt) {
             (Ea::DataReg(dn), _) => self.set_dn_sized(dn, size, val),
+            (Ea::Imm(_), _) => {}
             (Ea::AddrReg(an), _) => {
                 let se = self.sign_extend(val, size);
                 self.set_reg(G_A0 + u32::from(an), se);
