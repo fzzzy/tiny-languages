@@ -2630,6 +2630,59 @@ impl<'a> SegEmitter<'a> {
                 if (0xA000..=0xA7FF).contains(&word) {
                     self.set_nz_clear_vc(new_d0, Size::Word);
                 }
+                // Apple SANE FP68K (`_Pack4` = 0xA9EB): `FCMP`/`FCPX` return results in 68K CCR!
+                // Host writes `(0x100 | ccr5)` into `M68K_TRAP_REGS + 24` (`0x418`) when updating CCR.
+                if base_word == 0xA9EB {
+                    let r_reg24 = self.const_i64(M68K_TRAP_REGS_ADDR + 24);
+                    let ccr_word = self.asm.alloc_register(ValueType::I64);
+                    self.asm.host_call_sig_id(
+                        Reg::EFFECT,
+                        self.mem.load32u,
+                        Reg::EFFECT,
+                        &[r_reg24],
+                        &[ccr_word],
+                    );
+                    let r_256 = self.const_i64(0x100);
+                    let has_ccr = self.asm.alloc_register(ValueType::I64);
+                    self.asm.i64_and(has_ccr, ccr_word, r_256);
+                    let is_set = self.asm.alloc_register(ValueType::Bool);
+                    self.asm.i64_eq(is_set, has_ccr, r_256);
+                    let lbl_set = self.asm.label();
+                    let lbl_done = self.asm.label();
+                    self.asm.br(is_set, lbl_set, lbl_done);
+                    let _ = self.asm.place(lbl_set);
+                    for (g_flag, shift) in [
+                        (G_FLAG_C, 0i64),
+                        (G_FLAG_V, 1),
+                        (G_FLAG_Z, 2),
+                        (G_FLAG_N, 3),
+                        (G_FLAG_X, 4),
+                    ] {
+                        let bit = if shift == 0 {
+                            let b = self.asm.alloc_register(ValueType::I64);
+                            self.asm.i64_and(b, ccr_word, self.r_one);
+                            b
+                        } else {
+                            let rs = self.const_i64(shift);
+                            let sh = self.asm.alloc_register(ValueType::I64);
+                            let b = self.asm.alloc_register(ValueType::I64);
+                            self.asm.i64_shr(sh, ccr_word, rs);
+                            self.asm.i64_and(b, sh, self.r_one);
+                            b
+                        };
+                        self.asm.global_set(g_flag, bit);
+                    }
+                    // Clear regs+24 so subsequent non-compare Pack4 ops don't reuse stale CCR
+                    self.asm.host_call_sig_id(
+                        Reg::EFFECT,
+                        self.mem.store32,
+                        Reg::EFFECT,
+                        &[r_reg24, self.r_zero],
+                        &[],
+                    );
+                    self.asm.jmp(lbl_done);
+                    let _ = self.asm.place(lbl_done);
+                }
                 // Check if the host scheduled a 68K Toolbox callback (`CALLBACK_PC` @ 0x410 != 0)!
                 let cb_pc = self.asm.alloc_register(ValueType::I64);
                 self.asm.host_call_sig_id(
