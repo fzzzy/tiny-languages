@@ -250,6 +250,97 @@ fn discover_code(
         let mut table_data_addrs: BTreeSet<u32> = BTreeSet::new();
 
         for (&pc, ins) in &insns {
+            // Megamax C / Aztec C 16-bit PC-relative offset switch table:
+            //   `ADD.W Dn, Dn` (or `LSL.W #1, Dn`)
+            //   `MOVE.W d8(PC, Dn.W), Dn`
+            //   `JMP d8(PC, Dn.W)`
+            let dbl_dn: Option<u8> = match ins.kind {
+                InsnKind::Alu {
+                    op: AluOp::Add,
+                    size: Size::Word,
+                    src: Ea::DataReg(s),
+                    dst: Ea::DataReg(d),
+                } if s == d => Some(d),
+                InsnKind::ShiftReg {
+                    kind: ShiftKind::Asl | ShiftKind::Lsl,
+                    size: Size::Word,
+                    count_reg: None,
+                    count_imm: 1,
+                    dst_dn,
+                } => Some(dst_dn),
+                _ => None,
+            };
+            if let Some(idx_dn) = dbl_dn
+                && let Some(n1) = insns.get(&(pc + ins.len))
+                && let InsnKind::Move {
+                    size: Size::Word,
+                    src:
+                        Ea::PcIdx {
+                            base_pc: tbl_base,
+                            disp: tbl_disp,
+                            idx_is_addr: false,
+                            idx_reg: r1,
+                            ..
+                        },
+                    dst: Ea::DataReg(dst_dn),
+                } = n1.kind
+                && r1 == idx_dn
+                && let Some(n2) = insns.get(&(pc + ins.len + n1.len))
+                && let InsnKind::Jmp {
+                    target:
+                        Ea::PcIdx {
+                            base_pc: jmp_base,
+                            disp: jmp_disp,
+                            idx_is_addr: false,
+                            idx_reg: r2,
+                            ..
+                        },
+                } = n2.kind
+                && r2 == dst_dn
+            {
+                let tbl_start = tbl_base.wrapping_add(i32::from(tbl_disp) as u32);
+                let jmp_origin = jmp_base.wrapping_add(i32::from(jmp_disp) as u32);
+                let mut count: usize = 0;
+                for back in (2..=10u32).step_by(2) {
+                    if let Some(prev) = insns.get(&pc.saturating_sub(back))
+                        && let InsnKind::Alu {
+                            op: AluOp::Cmp,
+                            size: Size::Word,
+                            src: Ea::Imm(max_v),
+                            dst: Ea::DataReg(dn),
+                        } = prev.kind
+                        && dn == idx_dn
+                        && (1..=64).contains(&max_v)
+                    {
+                        count = max_v as usize;
+                        break;
+                    }
+                }
+                if count > 0
+                    && let Some(seg) = image.segments.iter().find(|s| {
+                        tbl_start >= s.base && (tbl_start - s.base) < s.bytes.len() as u32
+                    })
+                {
+                    let off = (tbl_start - seg.base) as usize;
+                    for k in 0..count {
+                        if off + (k + 1) * 2 > seg.bytes.len() {
+                            break;
+                        }
+                        let delta = i16::from_be_bytes([
+                            seg.bytes[off + k * 2],
+                            seg.bytes[off + k * 2 + 1],
+                        ]);
+                        let tgt = jmp_origin.wrapping_add(i32::from(delta) as u32);
+                        if tgt >= seg.base
+                            && (tgt - seg.base) < seg.bytes.len() as u32
+                            && (tgt & 1) == 0
+                        {
+                            extra_targets.push(tgt);
+                        }
+                    }
+                }
+            }
+
             // MDS / 68K Assembly 4-byte `JMP d16(PC)` switch table:
             //   `LSL.W #2, Dn` / `ASL.W #2, Dn` followed by `JMP (d, PC, Dn.W)` into consecutive `4EFA d16` slots!
             if let InsnKind::ShiftReg {
