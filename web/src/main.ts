@@ -127,6 +127,52 @@ interface HostBundle {
   fallback?: (ctx: TapeHostContext, symbol: string, args: number[]) => number | undefined
 }
 
+interface TinyVMHandle {
+  readonly running: boolean
+  readonly frame: number
+  readonly instrs: number
+  readonly memorySize: number
+  readonly fbWidth: number
+  readonly fbHeight: number
+  readonly fbAddr: number
+  readonly fbStride: number
+  readonly mouseX: number
+  readonly mouseY: number
+  readonly mouseDown: boolean
+  readonly a5: number
+  readonly aiActive: boolean
+  readonly aiError: string
+  globals(): string[]
+  globalAddr(name: string): number
+  readU8(addr: number): number
+  readI16LE(addr: number): number
+  readI32LE(addr: number): number
+  readU16(addr: number): number
+  readI16(addr: number): number
+  readU32(addr: number): number
+  readI32(addr: number): number
+  readBytes(addr: number, len: number): Uint8Array
+  readRect(addr: number): { top: number; left: number; bottom: number; right: number }
+  readPStr(addr: number): string
+  readCStr(addr: number, maxLen?: number): string
+  readPixel(x: number, y: number): boolean
+  writeU8(addr: number, val: number): void
+  writeI16LE(addr: number, val: number): void
+  writeI32LE(addr: number, val: number): void
+  writeU16(addr: number, val: number): void
+  writeI16(addr: number, val: number): void
+  writeU32(addr: number, val: number): void
+  writeI32(addr: number, val: number): void
+  setMouse(x: number, y: number, down: boolean): void
+  click(x: number, y: number, holdMs?: number): Promise<void>
+  keyDown(key: string, mods?: { shift?: boolean; meta?: boolean; alt?: boolean; ctrl?: boolean }): void
+  keyUp(key: string): void
+  keyPress(key: string, holdMs?: number, mods?: { shift?: boolean; meta?: boolean; alt?: boolean; ctrl?: boolean }): Promise<void>
+  step(maxInstrs?: number): boolean
+  setAI(fnOrCode: ((vm: TinyVMHandle, frame: number) => void) | string): void
+  clearAI(): void
+}
+
 interface ActiveHost {
   name: string
   fnCount: number
@@ -196,6 +242,9 @@ class ReplApp extends App<AppState> {
   #liveTapeLastOut = ''
   #liveRaf: number | null = null
   #frameSeq = 0
+  #aiFn: ((vm: TinyVMHandle, frame: number) => void) | null = null
+  #aiFrame = 0
+  #aiError = ''
   #lineBreakpoints: Set<number> = new Set()
   #slowMoTimer: number | null = null
 
@@ -345,7 +394,151 @@ class ReplApp extends App<AppState> {
   }
 
   onMount(): void {
+    this.#installVmApi()
     void this.#boot()
+  }
+
+  #installVmApi(): void {
+    const self = this
+    const req = (): TapeSession => {
+      if (!self.#liveTape) throw new Error('No live tape session is running')
+      return self.#liveTape
+    }
+    const readU8 = (addr: number): number => req().read_u8(addr)
+    const readU16 = (addr: number): number => ((readU8(addr) << 8) | readU8(addr + 1)) & 0xffff
+    const readI16 = (addr: number): number => (readU16(addr) << 16) >> 16
+    const readU32 = (addr: number): number =>
+      (((readU8(addr) << 24) | (readU8(addr + 1) << 16) | (readU8(addr + 2) << 8) | readU8(addr + 3)) >>> 0)
+    const readI32 = (addr: number): number => readU32(addr) | 0
+    const writeU8 = (addr: number, val: number): void => req().write_u8(addr, val & 0xff)
+    const writeU16 = (addr: number, val: number): void => {
+      writeU8(addr, (val >>> 8) & 0xff)
+      writeU8(addr + 1, val & 0xff)
+    }
+    const writeU32 = (addr: number, val: number): void => {
+      writeU8(addr, (val >>> 24) & 0xff)
+      writeU8(addr + 1, (val >>> 16) & 0xff)
+      writeU8(addr + 2, (val >>> 8) & 0xff)
+      writeU8(addr + 3, val & 0xff)
+    }
+    const api: TinyVMHandle = {
+      get running() { return self.#liveTape !== null && !self.#liveTape.done },
+      get frame() { return self.#aiFrame },
+      get instrs() { return self.#liveTape ? Number(self.#liveTape.instrs) : 0 },
+      get memorySize() { return self.#liveTape ? self.#liveTape.memory_size() : 0 },
+      get fbWidth() { return self.#liveTape ? self.#liveTape.fb_width : 0 },
+      get fbHeight() { return self.#liveTape ? self.#liveTape.fb_height : 0 },
+      get fbAddr() { return self.#liveTape ? self.#liveTape.fb_addr : 0 },
+      get fbStride() { return self.#liveTape ? self.#liveTape.fb_stride : 0 },
+      get mouseX() { return self.#liveTape ? self.#liveTape.mouse_x() : 0 },
+      get mouseY() { return self.#liveTape ? self.#liveTape.mouse_y() : 0 },
+      get mouseDown() { return self.#liveTape ? self.#liveTape.mouse_down() : false },
+      get a5() {
+        if (!self.#liveTape) return 0
+        // Classic Mac low-mem CurrentA5 is at 0x0904 (big-endian u32)
+        const cur = readU32(0x0904)
+        return cur || 0x30000
+      },
+      get aiActive() { return self.#aiFn !== null },
+      get aiError() { return self.#aiError },
+      globals: () => {
+        if (!self.#liveTape) return []
+        try { return JSON.parse(self.#liveTape.global_names_json()) as string[] } catch { return [] }
+      },
+      globalAddr: (name: string) => (self.#liveTape ? self.#liveTape.global_addr(name) : 0),
+      readU8,
+      readI16LE: (addr: number) => req().read_i16(addr),
+      readI32LE: (addr: number) => req().read_i32(addr),
+      readU16,
+      readI16,
+      readU32,
+      readI32,
+      readBytes: (addr: number, len: number) => new Uint8Array(req().read_bytes(addr, len)),
+      readRect: (addr: number) => ({
+        top: readI16(addr),
+        left: readI16(addr + 2),
+        bottom: readI16(addr + 4),
+        right: readI16(addr + 6),
+      }),
+      readPStr: (addr: number) => {
+        const n = readU8(addr)
+        let s = ''
+        for (let i = 0; i < n; i++) s += String.fromCharCode(readU8(addr + 1 + i))
+        return s
+      },
+      readCStr: (addr: number, maxLen = 256) => {
+        let s = ''
+        for (let i = 0; i < maxLen; i++) {
+          const b = readU8(addr + i)
+          if (b === 0) break
+          s += String.fromCharCode(b)
+        }
+        return s
+      },
+      readPixel: (x: number, y: number) => {
+        const s = req()
+        const fb = s.fb_addr
+        const stride = s.fb_stride
+        const w = s.fb_width
+        const h = s.fb_height
+        if (!fb || !stride || x < 0 || y < 0 || x >= w || y >= h) return false
+        const byte = s.read_u8(fb + y * stride + (x >> 3))
+        return ((byte >> (7 - (x & 7))) & 1) !== 0
+      },
+      writeU8,
+      writeI16LE: (addr: number, val: number) => req().write_i16(addr, val),
+      writeI32LE: (addr: number, val: number) => req().write_i32(addr, val),
+      writeU16,
+      writeI16: writeU16,
+      writeU32,
+      writeI32: writeU32,
+      setMouse: (x: number, y: number, down: boolean) => {
+        if (self.#liveTape) self.#liveTape.set_mouse(x | 0, y | 0, Boolean(down))
+        if (self.#debugSession) self.#debugSession.set_mouse(x | 0, y | 0, Boolean(down))
+      },
+      click: async (x: number, y: number, holdMs = 80) => {
+        api.setMouse(x, y, true)
+        await new Promise((r) => window.setTimeout(r, holdMs))
+        api.setMouse(x, y, false)
+      },
+      keyDown: (key: string, mods?: { shift?: boolean; meta?: boolean; alt?: boolean; ctrl?: boolean }) => {
+        window.dispatchEvent(new KeyboardEvent('keydown', {
+          key,
+          shiftKey: Boolean(mods?.shift),
+          metaKey: Boolean(mods?.meta),
+          altKey: Boolean(mods?.alt),
+          ctrlKey: Boolean(mods?.ctrl),
+          bubbles: true,
+        }))
+      },
+      keyUp: (key: string) => {
+        window.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }))
+      },
+      keyPress: async (key: string, holdMs = 50, mods?: { shift?: boolean; meta?: boolean; alt?: boolean; ctrl?: boolean }) => {
+        api.keyDown(key, mods)
+        await new Promise((r) => window.setTimeout(r, holdMs))
+        api.keyUp(key)
+      },
+      step: (maxInstrs = 500_000) => req().step_frame(maxInstrs),
+      setAI: (fnOrCode: ((vm: TinyVMHandle, frame: number) => void) | string) => {
+        self.#aiError = ''
+        self.#aiFrame = 0
+        if (typeof fnOrCode === 'function') {
+          self.#aiFn = fnOrCode
+        } else if (typeof fnOrCode === 'string') {
+          const trimmed = fnOrCode.trim()
+          const compiled = new Function('vm', 'frame', trimmed) as (vm: TinyVMHandle, frame: number) => void
+          self.#aiFn = compiled
+        } else {
+          self.#aiFn = null
+        }
+      },
+      clearAI: () => {
+        self.#aiFn = null
+        self.#aiError = ''
+      },
+    }
+    ;(window as unknown as { tinyVM: TinyVMHandle }).tinyVM = api
   }
 
   async #boot(): Promise<void> {
@@ -590,7 +783,18 @@ class ReplApp extends App<AppState> {
     const session = this.#liveTape
     if (!session) return
 
-    // Run up to 150,000 instructions per animation frame (or stop early when host yields!)
+    // If a JS AI controller is installed, run it once per frame with direct VM memory & input access
+    if (this.#aiFn) {
+      try {
+        const api = (window as unknown as { tinyVM?: TinyVMHandle }).tinyVM
+        if (api) this.#aiFn(api, ++this.#aiFrame)
+      } catch (err) {
+        this.#aiError = String(err)
+        this.#aiFn = null
+      }
+    }
+
+    // Run up to 500,000 instructions per animation frame (or stop early when host yields!)
     const stillRunning = session.step_frame(500_000)
     const fbW = session.fb_width
     const fbH = session.fb_height

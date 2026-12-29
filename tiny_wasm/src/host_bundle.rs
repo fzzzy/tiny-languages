@@ -328,6 +328,151 @@ impl TapeSession {
         st.mouse_down = down;
     }
 
+    /// Current live mouse pointer X coordinate.
+    pub fn mouse_x(&self) -> i32 {
+        self.vm.host().state().mouse_x
+    }
+
+    /// Current live mouse pointer Y coordinate.
+    pub fn mouse_y(&self) -> i32 {
+        self.vm.host().state().mouse_y
+    }
+
+    /// Current live mouse button state.
+    pub fn mouse_down(&self) -> bool {
+        self.vm.host().state().mouse_down
+    }
+
+    /// Linear memory size in bytes.
+    pub fn memory_size(&self) -> u32 {
+        self.vm.host().state().memory.len() as u32
+    }
+
+    /// Look up a tape global symbol address by name (returns `0` if absent).
+    pub fn global_addr(&self, name: &str) -> f64 {
+        self.vm.host().state().global_addr(name).unwrap_or(0) as f64
+    }
+
+    /// List all tape global symbol names as JSON (for AI/script introspection).
+    pub fn global_names_json(&self) -> String {
+        let mut names: Vec<&str> = self
+            .vm
+            .host()
+            .state()
+            .global_addrs
+            .keys()
+            .map(String::as_str)
+            .collect();
+        names.sort_unstable();
+        let mut out = String::from("[");
+        for (i, n) in names.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push('"');
+            for ch in n.chars() {
+                if ch == '"' || ch == '\\' {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+            out.push('"');
+        }
+        out.push(']');
+        out
+    }
+
+    /// Read one unsigned byte from guest linear memory.
+    pub fn read_u8(&self, addr: f64) -> Result<u8, JsValue> {
+        self.vm
+            .host()
+            .state()
+            .read_u8(addr as i64)
+            .ok_or_else(|| JsValue::from_str("memory read out of bounds"))
+    }
+
+    /// Read a little-endian signed 16-bit integer from guest linear memory.
+    pub fn read_i16(&self, addr: f64) -> Result<i16, JsValue> {
+        self.vm
+            .host()
+            .state()
+            .read_i16(addr as i64)
+            .ok_or_else(|| JsValue::from_str("memory read out of bounds"))
+    }
+
+    /// Read a little-endian signed 32-bit integer from guest linear memory.
+    pub fn read_i32(&self, addr: f64) -> Result<i32, JsValue> {
+        self.vm
+            .host()
+            .state()
+            .read_i32(addr as i64)
+            .ok_or_else(|| JsValue::from_str("memory read out of bounds"))
+    }
+
+    /// Read a slice of bytes from guest linear memory.
+    pub fn read_bytes(&self, addr: f64, len: u32) -> Result<Vec<u8>, JsValue> {
+        let start = addr as i64;
+        if start < 0 {
+            return Err(JsValue::from_str("memory read out of bounds"));
+        }
+        let s = start as usize;
+        let e = s.saturating_add(len as usize);
+        let mem = &self.vm.host().state().memory;
+        if e > mem.len() {
+            return Err(JsValue::from_str("memory read out of bounds"));
+        }
+        Ok(mem[s..e].to_vec())
+    }
+
+    /// Write one byte to guest linear memory.
+    pub fn write_u8(&mut self, addr: f64, val: u8) -> Result<(), JsValue> {
+        if self.vm.host_mut().state_mut().write_u8(addr as i64, val) {
+            Ok(())
+        } else {
+            Err(JsValue::from_str("memory write out of bounds"))
+        }
+    }
+
+    /// Write a little-endian 16-bit integer to guest linear memory.
+    pub fn write_i16(&mut self, addr: f64, val: i16) -> Result<(), JsValue> {
+        if self.vm.host_mut().state_mut().write_i16(addr as i64, val) {
+            Ok(())
+        } else {
+            Err(JsValue::from_str("memory write out of bounds"))
+        }
+    }
+
+    /// Write a little-endian 32-bit integer to guest linear memory.
+    pub fn write_i32(&mut self, addr: f64, val: i32) -> Result<(), JsValue> {
+        if self.vm.host_mut().state_mut().write_i32(addr as i64, val) {
+            Ok(())
+        } else {
+            Err(JsValue::from_str("memory write out of bounds"))
+        }
+    }
+
+    /// Read the guest linear address of the declared framebuffer (`0` if none).
+    #[wasm_bindgen(getter)]
+    pub fn fb_addr(&self) -> f64 {
+        self.vm
+            .host()
+            .state()
+            .framebuffer
+            .map(|f| f.addr as f64)
+            .unwrap_or(0.0)
+    }
+
+    /// Read the guest framebuffer stride in bytes (`0` if none).
+    #[wasm_bindgen(getter)]
+    pub fn fb_stride(&self) -> u32 {
+        self.vm
+            .host()
+            .state()
+            .framebuffer
+            .map(|f| f.stride)
+            .unwrap_or(0)
+    }
+
     /// Drive the VM for up to `max_instrs` instructions (in small chunks so
     /// `ctx.yield_frame()` stops the slice promptly without burning the whole budget).
     /// Returns `true` if still running, `false` once finished or trapped.
