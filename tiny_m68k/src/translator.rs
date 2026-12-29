@@ -1262,9 +1262,14 @@ impl<'a> SegEmitter<'a> {
         self.asm.mov(out, self.r_zero);
         let is_zero = self.asm.alloc_register(ValueType::Bool);
         self.asm.i64_eq(is_zero, addr, self.r_zero);
+        let r_hw_base = self.const_i64(0x0040_0000);
+        let is_hw = self.asm.alloc_register(ValueType::Bool);
+        self.asm.i64_ge(is_hw, addr, r_hw_base);
+        let skip = self.asm.alloc_register(ValueType::Bool);
+        self.asm.bool_or(skip, is_zero, is_hw);
         let lbl_done = self.asm.label();
         let lbl_read = self.asm.label();
-        self.asm.br(is_zero, lbl_done, lbl_read);
+        self.asm.br(skip, lbl_done, lbl_read);
 
         let _ = self.asm.place(lbl_read);
         let b0 = self.asm.alloc_register(ValueType::I64);
@@ -1299,9 +1304,14 @@ impl<'a> SegEmitter<'a> {
         // (Inside Macintosh MacsBug NULL-handle guard). Ignore writes to address 0 cleanly!
         let is_zero = self.asm.alloc_register(ValueType::Bool);
         self.asm.i64_eq(is_zero, addr, self.r_zero);
+        let r_hw_base = self.const_i64(0x0040_0000);
+        let is_hw = self.asm.alloc_register(ValueType::Bool);
+        self.asm.i64_ge(is_hw, addr, r_hw_base);
+        let skip = self.asm.alloc_register(ValueType::Bool);
+        self.asm.bool_or(skip, is_zero, is_hw);
         let lbl_skip = self.asm.label();
         let lbl_write = self.asm.label();
-        self.asm.br(is_zero, lbl_skip, lbl_write);
+        self.asm.br(skip, lbl_skip, lbl_write);
 
         let _ = self.asm.place(lbl_write);
         let n = size.bytes();
