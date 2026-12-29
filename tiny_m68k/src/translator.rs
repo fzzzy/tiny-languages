@@ -1108,6 +1108,51 @@ fn emit_main_dispatcher(
     asm.br(is_done, exit_lbl, check_chunks);
     asm.place(check_chunks).expect("place check_chunks");
 
+    // Resolve indirect calls through A5 Jump-Table slots (`A5 + jt_disp` -> real target PC!)
+    if !image.jt_targets.is_empty() {
+        let mut jt_pairs: Vec<(u32, u32)> = image
+            .jt_targets
+            .iter()
+            .map(|&(jt_addr, target_addr, _)| (jt_addr, target_addr))
+            .collect();
+        jt_pairs.sort_by_key(|&(a, _)| a);
+        jt_pairs.dedup_by_key(|p| p.0);
+        if let (Some(&(jt_lo, _)), Some(&(jt_hi, _))) = (jt_pairs.first(), jt_pairs.last()) {
+            let r_lo = asm.alloc_register(ValueType::I64);
+            let r_hi = asm.alloc_register(ValueType::I64);
+            asm.const_i64(r_lo, i64::from(jt_lo));
+            asm.const_i64(r_hi, i64::from(jt_hi));
+            let ge_lo = asm.alloc_register(ValueType::Bool);
+            let le_hi = asm.alloc_register(ValueType::Bool);
+            asm.i64_ge(ge_lo, r_pc, r_lo);
+            asm.i64_le(le_hi, r_pc, r_hi);
+            let check_hi = asm.label();
+            let jt_scan = asm.label();
+            let not_jt = asm.label();
+            asm.br(ge_lo, check_hi, not_jt);
+            let _ = asm.place(check_hi);
+            asm.br(le_hi, jt_scan, not_jt);
+            let _ = asm.place(jt_scan);
+            for (jt_addr, tgt_addr) in jt_pairs {
+                let r_ja = asm.alloc_register(ValueType::I64);
+                asm.const_i64(r_ja, i64::from(jt_addr));
+                let eq = asm.alloc_register(ValueType::Bool);
+                asm.i64_eq(eq, r_pc, r_ja);
+                let hit = asm.label();
+                let nxt = asm.label();
+                asm.br(eq, hit, nxt);
+                let _ = asm.place(hit);
+                let r_tgt = asm.alloc_register(ValueType::I64);
+                asm.const_i64(r_tgt, i64::from(tgt_addr));
+                asm.global_set(G_NEXT_PC, r_tgt);
+                asm.jmp(loop_lbl);
+                let _ = asm.place(nxt);
+            }
+            asm.jmp(not_jt);
+            let _ = asm.place(not_jt);
+        }
+    }
+
     emit_chunk_bsearch(&mut asm, r_pc, chunk_fids, loop_lbl, exit_lbl);
 
     asm.place(exit_lbl).expect("place exit");

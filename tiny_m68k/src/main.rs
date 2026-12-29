@@ -108,6 +108,16 @@ fn load_meta_json(path: &PathBuf) -> Result<Mac68kImage, Box<dyn std::error::Err
         }
     }
 
+    if let Some(extras) = obj.get("extra_entries").and_then(JVal::as_arr) {
+        for ev in extras {
+            if let Some(addr) = ev.as_u64() {
+                named_addrs
+                    .entry(addr as u32)
+                    .or_insert_with(|| format!("reloc_{addr:06x}"));
+            }
+        }
+    }
+
     Ok(Mac68kImage {
         name,
         entry_point,
