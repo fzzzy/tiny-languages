@@ -517,6 +517,30 @@ fn discover_code(
                 }
             }
 
+            // Assembly / C callback pointer discovery via `LEA proc(PC), An` (e.g. Infocom Z-machine
+            // word-wrap flush/width callbacks `LEA 0x11ee6(PC), A1; LEA 0x11d12(PC), A2`):
+            // if target starts with `LINK A6` (`4E56`), `MOVEM` (`48E7`), or `MOVEQ #imm, D0; RTS` (`70xx 4E75`),
+            // seed it so indirect `JSR (An)` resolves cleanly!
+            if let InsnKind::Lea {
+                src: Ea::PcDisp(tgt),
+                ..
+            } = ins.kind
+                && mem.contains_code(tgt)
+                && !insns.contains_key(&tgt)
+                && image
+                    .segments
+                    .iter()
+                    .find(|s| tgt >= s.base && (tgt - s.base) + 4 <= s.bytes.len() as u32)
+                    .is_some_and(|seg| {
+                        let o = (tgt - seg.base) as usize;
+                        let w0 = u16::from_be_bytes([seg.bytes[o], seg.bytes[o + 1]]);
+                        let w1 = u16::from_be_bytes([seg.bytes[o + 2], seg.bytes[o + 3]]);
+                        w0 == 0x4E56 || w0 == 0x48E7 || ((w0 & 0xFF00) == 0x7000 && w1 == 0x4E75)
+                    })
+            {
+                extra_targets.push(tgt);
+            }
+
             // Softworks C switch table: `LEA (d16, PC), A0; JMP switch_dispatch`
             if let InsnKind::Lea {
                 src: Ea::PcDisp(tbl_addr),
