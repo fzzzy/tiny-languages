@@ -471,11 +471,17 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
         0xA => InsnKind::ATrap { word: op },
 
         0x0 => {
-            if op == 0x003C || op == 0x023C || op == 0x0A3C {
+            if op == 0x003C
+                || op == 0x023C
+                || op == 0x0A3C
+                || op == 0x007C
+                || op == 0x027C
+                || op == 0x0A7C
+            {
                 let imm = (r.read_u16()? & 0x1F) as u8;
-                let alu = match op {
-                    0x003C => AluOp::Or,
-                    0x023C => AluOp::And,
+                let alu = match op & 0x0F00 {
+                    0x0000 => AluOp::Or,
+                    0x0200 => AluOp::And,
                     _ => AluOp::Eor,
                 };
                 InsnKind::CcrImm { op: alu, imm }
