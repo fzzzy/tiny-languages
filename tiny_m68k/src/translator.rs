@@ -1280,25 +1280,27 @@ impl<'a> SegEmitter<'a> {
 
     // Big-endian memory loads & stores via byte host calls (`c.load8u` / `c.store8`)
     fn load_be(&mut self, addr: Reg, size: Size) -> Reg {
-        // Classic 68000 Mac has no MMU; reading address 0 (e.g. strcmp against an uninitialized
-        // NULL global string pointer) returns 0 cleanly without trapping!
+        // Classic 68000 Mac has no MMU; address 0 is writable RAM (e.g. 1986 3D Animator passes
+        // an uninitialized NULL buffer to fgets()). Since tiny_c reserves addr==0 as a null trap,
+        // map byte 0 transparently to unused 68K vector byte 0x00FC!
         let out = self.asm.alloc_register(ValueType::I64);
         self.asm.mov(out, self.r_zero);
-        let is_zero = self.asm.alloc_register(ValueType::Bool);
-        self.asm.i64_eq(is_zero, addr, self.r_zero);
         let r_hw_base = self.const_i64(0x0040_0000);
-        let is_hw = self.asm.alloc_register(ValueType::Bool);
-        self.asm.i64_ge(is_hw, addr, r_hw_base);
         let skip = self.asm.alloc_register(ValueType::Bool);
-        self.asm.bool_or(skip, is_zero, is_hw);
+        self.asm.i64_ge(skip, addr, r_hw_base);
         let lbl_done = self.asm.label();
         let lbl_read = self.asm.label();
         self.asm.br(skip, lbl_done, lbl_read);
 
         let _ = self.asm.place(lbl_read);
+        let is_zero = self.asm.alloc_register(ValueType::Bool);
+        self.asm.i64_eq(is_zero, addr, self.r_zero);
+        let r_zero_alias = self.const_i64(0x00fc);
+        let a0 = self.asm.alloc_register(ValueType::I64);
+        self.asm.select(a0, is_zero, r_zero_alias, addr);
         let b0 = self.asm.alloc_register(ValueType::I64);
         self.asm
-            .host_call_sig_id(Reg::EFFECT, self.mem.load8u, Reg::EFFECT, &[addr], &[b0]);
+            .host_call_sig_id(Reg::EFFECT, self.mem.load8u, Reg::EFFECT, &[a0], &[b0]);
         let mut acc = b0;
         if size != Size::Byte {
             let r8 = self.const_i64(8);
@@ -1324,15 +1326,11 @@ impl<'a> SegEmitter<'a> {
     }
 
     fn store_be(&mut self, addr: Reg, size: Size, val: Reg) {
-        // Classic 68000 Mac has no MMU; many 1985 apps write `*(long*)0 = -1;` at startup
-        // (Inside Macintosh MacsBug NULL-handle guard). Ignore writes to address 0 cleanly!
-        let is_zero = self.asm.alloc_register(ValueType::Bool);
-        self.asm.i64_eq(is_zero, addr, self.r_zero);
+        // Classic 68000 Mac has no MMU; map byte 0 transparently to unused 68K vector byte 0x00FC
+        // so both `*(long*)0 = ...` and NULL-buffer `fgets(NULL, ...)` work without trapping tiny_c!
         let r_hw_base = self.const_i64(0x0040_0000);
-        let is_hw = self.asm.alloc_register(ValueType::Bool);
-        self.asm.i64_ge(is_hw, addr, r_hw_base);
         let skip = self.asm.alloc_register(ValueType::Bool);
-        self.asm.bool_or(skip, is_zero, is_hw);
+        self.asm.i64_ge(skip, addr, r_hw_base);
         let lbl_skip = self.asm.label();
         let lbl_write = self.asm.label();
         self.asm.br(skip, lbl_skip, lbl_write);
@@ -1354,7 +1352,12 @@ impl<'a> SegEmitter<'a> {
                 b
             };
             let a_i = if i == 0 {
-                addr
+                let is_zero = self.asm.alloc_register(ValueType::Bool);
+                self.asm.i64_eq(is_zero, addr, self.r_zero);
+                let r_zero_alias = self.const_i64(0x00fc);
+                let a = self.asm.alloc_register(ValueType::I64);
+                self.asm.select(a, is_zero, r_zero_alias, addr);
+                a
             } else {
                 let ri = self.const_i64(i64::from(i));
                 let a = self.asm.alloc_register(ValueType::I64);
