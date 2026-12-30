@@ -628,10 +628,12 @@ fn discover_code(
                         && (0..=512).contains(&cnt)
                     {
                         table_data_addrs.insert(tbl_pc);
-                        let n = (cnt as usize) + 1;
+                        let n = cnt as usize;
+                        // `n` entries of `(rel:i16, val:i16/i32)`, followed by a single 2-byte `def_rel:i16`!
                         for k in 0..=n {
                             let eo = base_off + 2 + k * stride;
-                            for b in (0..stride).step_by(2) {
+                            let entry_bytes = if k < n { stride } else { 2 };
+                            for b in (0..entry_bytes).step_by(2) {
                                 table_data_addrs.insert(seg.base + (eo + b) as u32);
                             }
                             if let Some(rel) = rd_i16(eo)
