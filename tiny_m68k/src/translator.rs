@@ -2704,6 +2704,11 @@ impl<'a> SegEmitter<'a> {
                 self.asm.br(has_cb, lbl_cb, lbl_nocb);
 
                 let _ = self.asm.place(lbl_cb);
+                // If an AutoPop trap requested re-entry (`CALLBACK_PC = trapPc`), restore its
+                // popped return address so the next frame sees the exact same stack layout!
+                if let Some(ret_pc) = autopop_ret {
+                    self.push_long(ret_pc);
+                }
                 self.jump_to_dynamic(cb_pc);
 
                 let _ = self.asm.place(lbl_nocb);
