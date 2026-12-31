@@ -1520,6 +1520,10 @@ impl<'a> SegEmitter<'a> {
                 let se = self.sign_extend(val, size);
                 self.set_reg(G_A0 + u32::from(an), se);
             }
+            Ea::Imm(_) => {
+                // Invalid immediate destination (e.g. data words decoded past a jump table): trap safely instead of panicking at translation time.
+                self.asm.trap(0xFF00);
+            }
             other => {
                 let addr = self.compute_ea_addr(other, size).expect("mem ea");
                 self.store_be(addr, size, val);
@@ -1892,12 +1896,12 @@ impl<'a> SegEmitter<'a> {
                 false
             }
             InsnKind::Lea { src, dst_an } => {
-                let a = self.compute_ea_addr(src, Size::Long).expect("lea ea");
+                let Some(a) = self.compute_ea_addr(src, Size::Long) else { self.asm.trap(0xFF00); return false; };
                 self.set_reg(G_A0 + u32::from(dst_an), a);
                 false
             }
             InsnKind::Pea { src } => {
-                let a = self.compute_ea_addr(src, Size::Long).expect("pea ea");
+                let Some(a) = self.compute_ea_addr(src, Size::Long) else { self.asm.trap(0xFF00); return false; };
                 self.push_long(a);
                 false
             }
@@ -1942,7 +1946,7 @@ impl<'a> SegEmitter<'a> {
                         }
                         self.set_reg(G_A0 + u32::from(an), ptr);
                     } else {
-                        let mut ptr = self.compute_ea_addr(ea, size).expect("movem ea");
+                        let Some(mut ptr) = self.compute_ea_addr(ea, size) else { self.asm.trap(0xFF00); return false; };
                         let step = self.const_i64(i64::from(size.bytes()));
                         for bit in 0..16u16 {
                             if (mask & (1 << bit)) != 0 {
@@ -1958,7 +1962,7 @@ impl<'a> SegEmitter<'a> {
                     let is_postinc = matches!(ea, Ea::AddrPostInc(_));
                     let mut ptr = match ea {
                         Ea::AddrPostInc(an) => self.get_reg(G_A0 + u32::from(an)),
-                        other => self.compute_ea_addr(other, size).expect("movem ea"),
+                        other => { let Some(p) = self.compute_ea_addr(other, size) else { self.asm.trap(0xFF00); return false; }; p }
                     };
                     let step = self.const_i64(i64::from(size.bytes()));
                     for bit in 0..16u16 {
@@ -2366,7 +2370,7 @@ impl<'a> SegEmitter<'a> {
                 if let Some(t) = resolve_static_ea(target, self.a5_addr, self.jt_map) {
                     self.jump_to_static(t);
                 } else {
-                    let addr = self.compute_ea_addr(target, Size::Long).expect("jmp ea");
+                    let Some(addr) = self.compute_ea_addr(target, Size::Long) else { self.asm.trap(0xFF00); return true; };
                     self.jump_to_dynamic(addr);
                 }
                 true
@@ -2377,7 +2381,7 @@ impl<'a> SegEmitter<'a> {
                     self.push_long(ret_pc);
                     self.jump_to_static(t);
                 } else {
-                    let addr = self.compute_ea_addr(target, Size::Long).expect("jsr ea");
+                    let Some(addr) = self.compute_ea_addr(target, Size::Long) else { self.asm.trap(0xFF00); return true; };
                     self.push_long(ret_pc);
                     self.jump_to_dynamic(addr);
                 }
@@ -2745,7 +2749,7 @@ impl<'a> SegEmitter<'a> {
                 self.const_i64(i64::from(v) & ((1i64 << size.bits()) - 1)),
             ),
             other => {
-                let addr = self.compute_ea_addr(other, size).expect("rmw mem ea");
+                let Some(addr) = self.compute_ea_addr(other, size) else { self.asm.trap(0xFF00); return (None, self.r_zero); };
                 let v = self.load_be(addr, size);
                 (Some(addr), v)
             }
