@@ -4,7 +4,7 @@
 
 use execution_tape::disasm::disassemble;
 use execution_tape::host::HostError;
-use execution_tape::program::Program;
+use execution_tape::module::Module;
 use execution_tape::trace::TraceMask;
 use execution_tape::value::{FuncRef, Value};
 use execution_tape::vm::{ComputationId, Limits, RunStatus, Trap, TurnOptions, TurnOutcome, Vm};
@@ -262,7 +262,7 @@ pub fn make_dynamic_host(
 #[wasm_bindgen]
 pub struct TapeSession {
     vm: Vm<DynamicCHost<io::Empty, Vec<u8>>>,
-    program: Program,
+    program: Module,
     saved: Option<ComputationId>,
     total_instrs: u64,
     value: String,
@@ -279,14 +279,14 @@ impl TapeSession {
         js_init: Option<js_sys::Function>,
         js_dispatch: Option<js_sys::Function>,
     ) -> Result<Self, JsValue> {
-        let program = Program::decode(bytes)
+        let program = Module::decode(bytes)
             .map_err(|e| JsValue::from_str(&format!("tape decode error: {e:?}")))?;
-        let verified = execution_tape::verifier::verify_program_owned(
+        let verified = execution_tape::verifier::verify_module_owned(
             program,
             &execution_tape::verifier::VerifyConfig::default(),
         )
         .map_err(|e| JsValue::from_str(&format!("tape verification failed: {e:?}")))?;
-        let program_out = verified.program().clone();
+        let program_out = verified.module().clone();
         let entry = find_entry_func(&program_out);
         let data_seg = extract_data_segment(&program_out);
         let global_addrs = extract_global_addrs(&program_out);
@@ -482,8 +482,7 @@ impl TapeSession {
         };
         self.vm.host_mut().state_mut().yield_requested = false;
 
-        let mut remaining = u64::from(max_instrs.max(1));
-        let chunk = 512u64;
+        let budget = u64::from(max_instrs.max(1));
         let opts = TurnOptions::default();
         let mut turn = match self.vm.resume(comp_id, opts) {
             Ok(t) => t,
@@ -493,27 +492,20 @@ impl TapeSession {
             }
         };
 
+        // Drive the whole frame budget in one call! When a host callback calls
+        // `ctx.yield_frame()`, DynamicCHost calls `HostContext::request_yield()`,
+        // so execution_tape 0.3 stops right after the host call commits and returns
+        // `RunStatus::Yielded` with zero polling overhead!
         let mut trapped: Option<execution_tape::vm::TrapInfo> = None;
-        while remaining > 0 {
-            let step = remaining.min(chunk);
-            match turn.drive(step) {
-                Ok(RunStatus::Complete) => {
-                    self.total_instrs += step;
-                    break;
-                }
-                Ok(_) => {
-                    self.total_instrs += step;
-                    remaining = remaining.saturating_sub(step);
-                    if turn.host().state().yield_requested {
-                        break;
-                    }
-                }
-                Err(trap) => {
-                    trapped = Some(trap);
-                    break;
-                }
+        let before = turn.work().instructions;
+        match turn.drive(budget) {
+            Ok(RunStatus::Complete | RunStatus::Yielded | RunStatus::Suspended) => {}
+            Ok(_) => {}
+            Err(trap) => {
+                trapped = Some(trap);
             }
         }
+        self.total_instrs += turn.work().instructions.saturating_sub(before);
 
         if let Some(trap) = trapped {
             if matches!(trap.trap, Trap::TrapCode(tiny_c::compiler::TRAP_EXIT)) {

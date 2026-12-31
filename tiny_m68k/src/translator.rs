@@ -28,11 +28,11 @@
 
 use crate::decoder::{AluOp, BitOp, Cond, DecodedInsn, Ea, InsnKind, ShiftKind, Size, decode_insn};
 pub use crate::traps::mac_trap_name;
-use execution_tape::asm::{Asm, FunctionSig, Label, ProgramBuilder, Reg};
+use execution_tape::asm::{Asm, FunctionSig, Label, ModuleBuilder, Reg};
 use execution_tape::host::HostSig;
-use execution_tape::program::{HostSigId, Program, ValueType};
+use execution_tape::module::{HostSigId, Module, ValueType};
 use execution_tape::value::FuncId;
-use execution_tape::verifier::VerifiedProgram;
+use execution_tape::verifier::VerifiedModule;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use tiny_c::compiler::{SYM_LOAD8U, SYM_LOAD32U, SYM_STORE8, SYM_STORE32};
 
@@ -47,6 +47,9 @@ const G_FLAG_Z: u32 = 18;
 const G_FLAG_V: u32 = 19;
 const G_FLAG_C: u32 = 20;
 const G_NEXT_PC: u32 = 21;
+
+/// A nonzero transfer target did not identify a translated instruction.
+pub const TRAP_UNMAPPED_PC: u32 = 0x68_0000;
 
 /// Fixed 16-byte register-bridge block in low RAM for A-line Mac traps:
 /// `[0x400]=SP, [0x404]=D0, [0x408]=A0, [0x40C]=A1` (32-bit LE).
@@ -81,8 +84,8 @@ pub struct Mac68kImage {
 /// Output of direct 68K -> `execution_tape` translation.
 #[derive(Debug)]
 pub struct TranslatedM68k {
-    pub program: Program,
-    pub verified: VerifiedProgram,
+    pub program: Module,
+    pub verified: VerifiedModule,
     pub entry_func: FuncId,
     pub translated_insns: usize,
     pub translated_funcs: usize,
@@ -787,8 +790,8 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
     //      `(SP)` in place!), `JSR (A2)`, `JMP (A0)` switch dispatch, and tail-calls work 100%
     //      faithfully without any decompiler guesswork!
     //   3. Zero stack-depth mismatch and compact verified bytecode!
-    let mut builder = ProgramBuilder::new();
-    builder.set_program_name(&image.name);
+    let mut builder = ModuleBuilder::new();
+    builder.set_module_name(&image.name);
 
     let i1_i1 = HostSig {
         args: vec![ValueType::I64],
@@ -1021,7 +1024,7 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
     let verified = builder
         .build_verified()
         .map_err(|e| format!("execution_tape verification failed: {e}"))?;
-    let program = verified.program().clone();
+    let program = verified.module().clone();
 
     Ok(TranslatedM68k {
         program,
@@ -1179,7 +1182,10 @@ fn emit_main_dispatcher(
         }
     }
 
-    emit_chunk_bsearch(&mut asm, r_pc, chunk_fids, loop_lbl, exit_lbl);
+    let unmapped = asm.label_named("unmapped_chunk");
+    emit_chunk_bsearch(&mut asm, r_pc, chunk_fids, loop_lbl, unmapped);
+    asm.place(unmapped).expect("place unmapped chunk");
+    asm.trap(TRAP_UNMAPPED_PC);
 
     asm.place(exit_lbl).expect("place exit");
     let r_d0 = asm.alloc_register(ValueType::I64);
@@ -1197,7 +1203,7 @@ struct SegEmitter<'a> {
     labels: HashMap<u32, Label>,
     exit_lbl: Label,
     mem: MemImports,
-    builder: &'a mut ProgramBuilder,
+    builder: &'a mut ModuleBuilder,
     trap_sigs: &'a mut HashMap<u16, (String, HostSigId)>,
     external_traps: &'a mut BTreeSet<String>,
     r_zero: Reg,
@@ -2415,19 +2421,17 @@ impl<'a> SegEmitter<'a> {
                 let pb = self.get_reg(G_D0);
                 let tw = self.get_reg(G_D0 + 2);
                 let a1 = self.get_reg(G_A0 + 1);
-                let sig_id = if let Some(&(_, id)) = self.trap_sigs.get(&0xA0FF) {
-                    id
-                } else {
-                    let tname = "Mac_DynamicOSCall".to_string();
-                    let sig = HostSig {
+                // The helper has no literal A-line opcode. Let the builder intern
+                // its signature separately so a real A0FF retains its own trap.
+                let name = "Mac_DynamicOSCall";
+                self.external_traps.insert(name.to_string());
+                let sig_id = self.builder.host_sig_for(
+                    name,
+                    HostSig {
                         args: vec![ValueType::I64; 4],
                         rets: vec![ValueType::I64],
-                    };
-                    let id = self.builder.host_sig_for(&tname, sig);
-                    self.external_traps.insert(tname.clone());
-                    self.trap_sigs.insert(0xA0FF, (tname, id));
-                    id
-                };
+                    },
+                );
                 let r0 = self.const_i64(M68K_TRAP_REGS_ADDR);
                 let r4 = self.const_i64(M68K_TRAP_REGS_ADDR + 4);
                 let r8 = self.const_i64(M68K_TRAP_REGS_ADDR + 8);
@@ -3030,7 +3034,7 @@ fn emit_chunk_fn(
     a5_addr: u32,
     jt_map: &HashMap<u32, u32>,
     mem: MemImports,
-    builder: &mut ProgramBuilder,
+    builder: &mut ModuleBuilder,
     trap_sigs: &mut HashMap<u16, (String, HostSigId)>,
     external_traps: &mut BTreeSet<String>,
 ) -> Result<Asm, String> {
@@ -3059,7 +3063,10 @@ fn emit_chunk_fn(
     let r_pc = asm.alloc_register(ValueType::I64);
     asm.global_get(r_pc, G_NEXT_PC);
     let sorted_pcs: Vec<u32> = insns.iter().map(|i| i.pc).collect();
-    emit_pc_bsearch(&mut asm, r_pc, &sorted_pcs, &labels, exit_lbl);
+    let unmapped = asm.label_named("unmapped_instruction");
+    emit_pc_bsearch(&mut asm, r_pc, &sorted_pcs, &labels, unmapped);
+    asm.place(unmapped).expect("place unmapped instruction");
+    asm.trap(TRAP_UNMAPPED_PC);
 
     let mut em = SegEmitter {
         asm,
