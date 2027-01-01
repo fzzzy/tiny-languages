@@ -2056,11 +2056,15 @@ impl<'a> SegEmitter<'a> {
             InsnKind::Swap { dn } => {
                 let v = self.get_reg(G_D0 + u32::from(dn));
                 let r16 = self.const_i64(16);
+                let hi_raw = self.asm.alloc_register(ValueType::I64);
                 let hi = self.asm.alloc_register(ValueType::I64);
+                let lo_m = self.asm.alloc_register(ValueType::I64);
                 let lo = self.asm.alloc_register(ValueType::I64);
                 let res = self.asm.alloc_register(ValueType::I64);
-                self.asm.i64_shr(hi, v, r16);
-                self.asm.i64_shl(lo, v, r16);
+                self.asm.i64_shr(hi_raw, v, r16);
+                self.asm.i64_and(hi, hi_raw, self.r_mask16);
+                self.asm.i64_and(lo_m, v, self.r_mask16);
+                self.asm.i64_shl(lo, lo_m, r16);
                 self.asm.i64_or(res, hi, lo);
                 self.set_reg(G_D0 + u32::from(dn), res);
                 self.set_nz_clear_vc(res, Size::Long);
@@ -2235,7 +2239,9 @@ impl<'a> SegEmitter<'a> {
                 let packed = self.asm.alloc_register(ValueType::I64);
                 self.asm.i64_div(q, a, b);
                 self.asm.i64_rem(rem, a, b);
-                self.asm.i64_shl(rem_hi, rem, r16);
+                let rem_m = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_and(rem_m, rem, self.r_mask16);
+                self.asm.i64_shl(rem_hi, rem_m, r16);
                 self.asm.i64_and(q_lo, q, self.r_mask16);
                 self.asm.i64_or(packed, rem_hi, q_lo);
                 self.set_reg(G_D0 + u32::from(dst_dn), packed);
@@ -2255,7 +2261,9 @@ impl<'a> SegEmitter<'a> {
                 let packed = self.asm.alloc_register(ValueType::I64);
                 self.asm.i64_div(q, a, b);
                 self.asm.i64_rem(rem, a, b);
-                self.asm.i64_shl(rem_hi, rem, r16);
+                let rem_m = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_and(rem_m, rem, self.r_mask16);
+                self.asm.i64_shl(rem_hi, rem_m, r16);
                 self.asm.i64_and(q_lo, q, self.r_mask16);
                 self.asm.i64_or(packed, rem_hi, q_lo);
                 self.set_reg(G_D0 + u32::from(dst_dn), packed);
@@ -2925,10 +2933,19 @@ impl<'a> SegEmitter<'a> {
                 self.asm.u64_to_i64(hi, uhi);
                 self.asm.i64_or(comb, lo, hi);
                 self.asm.i64_and(out, comb, mask);
+                // 68000 ROL: if count == 0 then C = 0 else C = LSB of rotated result! (X unaffected)
+                let c_eq_0 = self.asm.alloc_register(ValueType::Bool);
+                let lsb = self.asm.alloc_register(ValueType::I64);
+                let new_c = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_eq(c_eq_0, cnt, self.r_zero);
+                self.asm.i64_and(lsb, out, self.r_one);
+                self.asm.select(new_c, c_eq_0, self.r_zero, lsb);
+                self.asm.global_set(G_FLAG_C, new_c);
                 out
             }
             ShiftKind::Ror => {
                 let r_bits = self.const_i64(bits);
+                let r_top = self.const_i64(bits - 1);
                 let c_mod = self.asm.alloc_register(ValueType::I64);
                 let inv = self.asm.alloc_register(ValueType::I64);
                 let uv = self.asm.alloc_register(ValueType::U64);
@@ -2947,6 +2964,22 @@ impl<'a> SegEmitter<'a> {
                 self.asm.i64_shl(hi, val, inv);
                 self.asm.i64_or(comb, lo, hi);
                 self.asm.i64_and(out, comb, mask);
+                // 68000 ROR: if count == 0 then C = 0 else C = MSB of rotated result! (X unaffected)
+                let c_eq_0 = self.asm.alloc_register(ValueType::Bool);
+                let uout = self.asm.alloc_register(ValueType::U64);
+                let utop = self.asm.alloc_register(ValueType::U64);
+                let umsb = self.asm.alloc_register(ValueType::U64);
+                let msb = self.asm.alloc_register(ValueType::I64);
+                let msb1 = self.asm.alloc_register(ValueType::I64);
+                let new_c = self.asm.alloc_register(ValueType::I64);
+                self.asm.i64_eq(c_eq_0, cnt, self.r_zero);
+                self.asm.i64_to_u64(uout, out);
+                self.asm.i64_to_u64(utop, r_top);
+                self.asm.u64_shr(umsb, uout, utop);
+                self.asm.u64_to_i64(msb, umsb);
+                self.asm.i64_and(msb1, msb, self.r_one);
+                self.asm.select(new_c, c_eq_0, self.r_zero, msb1);
+                self.asm.global_set(G_FLAG_C, new_c);
                 out
             }
             ShiftKind::Roxl => {
