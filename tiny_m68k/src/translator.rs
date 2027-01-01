@@ -1106,7 +1106,7 @@ fn emit_main_dispatcher(
     asm.const_i64(r_a5, i64::from(image.a5_addr));
     asm.global_set(G_A5, r_a5);
 
-    let mem_total = (1024 * 1024usize).max(static_len + 65_536);
+    let mem_total = (1024 * 1024usize).max(static_len + 512 * 1024);
     let sp_init: i64 = (mem_total - 256) as i64;
     let r_sp = asm.alloc_register(ValueType::I64);
     asm.const_i64(r_sp, sp_init);

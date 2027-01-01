@@ -94,7 +94,7 @@ pub struct CHostState<R, W> {
 
 impl<R, W> CHostState<R, W> {
     pub fn new(reader: R, writer: W, data: &DataSegment) -> Self {
-        let mem_size = DEFAULT_MEM_BYTES.max(data.bytes.len() + 65_536);
+        let mem_size = DEFAULT_MEM_BYTES.max(data.bytes.len() + 512 * 1024);
         let mut memory = vec![0u8; mem_size];
         memory[..data.bytes.len()].copy_from_slice(&data.bytes);
         let heap_ptr = (data.bytes.len() + 15) & !15;
