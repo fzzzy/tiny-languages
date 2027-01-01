@@ -832,6 +832,8 @@ pub fn translate_image(image: &Mac68kImage) -> Result<TranslatedM68k, String> {
         cached_traps.insert(0xA851); // _SetCursor
         cached_traps.insert(0xA852); // _HideCursor
         cached_traps.insert(0xA853); // _ShowCursor
+        cached_traps.insert(0xA882); // _StdText (GrafProcs.textProc via GetTrapAddress(0x0082)!)
+        cached_traps.insert(0xA8EB); // _StdBits
         for ins in insns.values() {
             if let InsnKind::Move {
                 size: Size::Word,
