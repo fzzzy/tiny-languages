@@ -1,0 +1,26 @@
+#!/bin/sh
+# Send CMCU commands to the running tiny-languages mumulib server over its UNIX socket.
+#
+#   ./cmcu-command load MacTerminal.68k.tape
+#   ./cmcu-command click 195 10
+#   printf 'load MacTerminal.68k.tape\nsleep 1.5\nsnap macterm.png\n' | ./cmcu-command
+set -eu
+
+SOCKET="${CMCU_SOCKET:-/tmp/tiny-cmcu.sock}"
+
+if [ ! -S "$SOCKET" ]; then
+    echo "no socket at $SOCKET -- is cmcu_server running?" >&2
+    exit 1
+fi
+
+if nc -h 2>&1 | grep -q 'Shutdown the network socket after EOF'; then
+    half_close=-N
+else
+    half_close=
+fi
+
+if [ "$#" -gt 0 ]; then
+    printf '%s\n' "$*" | nc $half_close -U "$SOCKET"
+else
+    nc $half_close -U "$SOCKET"
+fi

@@ -548,6 +548,7 @@ class ReplApp extends App<AppState> {
       const repl = this.#session(this.state.language)
       this.update({ prompt: repl.prompt, status: 'WASM ready' })
       await this.#tryLoadDefaultMacHost()
+      this.#connectCMCU()
     } catch (err) {
       this.update({ status: `WASM failed: ${String(err)}` })
     }
@@ -568,6 +569,283 @@ class ReplApp extends App<AppState> {
       await this.#activateHostSource(name, source)
     } catch {
       // Optional local host not present — fall back silently with no host loaded
+    }
+  }
+
+  #cmcuSource: EventSource | null = null
+  #cmcuMouseX = 0
+  #cmcuMouseY = 0
+  #cmcuMouseDown = false
+
+  #connectCMCU(): void {
+    if (this.#cmcuSource || typeof EventSource === 'undefined') return
+    // Probe /cmcu/status.json first so static deployments without cmcu_server.py stay quiet.
+    void fetch('./cmcu/status.json', { cache: 'no-store' })
+      .then((r) => {
+        if (!r.ok) return
+        const es = new EventSource('./cmcu/events.sse')
+        this.#cmcuSource = es
+        es.onmessage = (ev) => {
+          void this.#handleCMCUMessage(ev.data)
+        }
+        es.onerror = () => {
+          // If the server closed this tab because a newer tab connected, stop retrying on 4xx/closed.
+          if (es.readyState === EventSource.CLOSED) {
+            this.#cmcuSource = null
+          }
+        }
+      })
+      .catch(() => {})
+  }
+
+  async #handleCMCUMessage(raw: string): Promise<void> {
+    let msg: { id?: number; cmd?: string }
+    try {
+      msg = JSON.parse(raw) as { id?: number; cmd?: string }
+    } catch {
+      return
+    }
+    if (typeof msg.id !== 'number' || typeof msg.cmd !== 'string') return
+    let reply: Record<string, unknown>
+    try {
+      reply = await this.#execCMCUCommand(msg.cmd)
+    } catch (err) {
+      reply = { ok: false, error: String(err) }
+    }
+    try {
+      await fetch('./cmcu/reply.json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: msg.id, ...reply }),
+      })
+    } catch {
+      // Ignore reply failure if server restarted
+    }
+  }
+
+  #cmcuKeysymToKey(keysym: string): string {
+    const map: Record<string, string> = {
+      Return: 'Enter',
+      KP_Enter: 'Enter',
+      BackSpace: 'Backspace',
+      Escape: 'Escape',
+      Tab: 'Tab',
+      space: ' ',
+      Left: 'ArrowLeft',
+      Right: 'ArrowRight',
+      Up: 'ArrowUp',
+      Down: 'ArrowDown',
+      Delete: 'Delete',
+      Shift_L: 'Shift',
+      Shift_R: 'Shift',
+      Control_L: 'Control',
+      Control_R: 'Control',
+      Alt_L: 'Alt',
+      Alt_R: 'Alt',
+      Meta_L: 'Meta',
+      Meta_R: 'Meta',
+      Super_L: 'Meta',
+      Super_R: 'Meta',
+      Command: 'Meta',
+      Option: 'Alt',
+    }
+    return map[keysym] ?? keysym
+  }
+
+  #parseDurationMs(raw: string): number {
+    const s = raw.trim()
+    if (s.endsWith('ms')) return Math.max(0, Number(s.slice(0, -2)))
+    if (s.endsWith('s')) return Math.max(0, Number(s.slice(0, -1)) * 1000)
+    return Math.max(0, Number(s) * 1000)
+  }
+
+  async #captureFramebufferPngBase64(): Promise<string> {
+    const scr = this.state.screen
+    if (!scr.rgba || scr.width <= 0 || scr.height <= 0) {
+      throw new Error('no framebuffer active')
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = scr.width
+    canvas.height = scr.height
+    const ctx2d = canvas.getContext('2d')
+    if (!ctx2d) throw new Error('2d canvas unavailable')
+    const img = ctx2d.createImageData(scr.width, scr.height)
+    img.data.set(scr.rgba)
+    ctx2d.putImageData(img, 0, 0)
+    const dataUrl = canvas.toDataURL('image/png')
+    return dataUrl.slice(dataUrl.indexOf(',') + 1)
+  }
+
+  async #execCMCUCommand(rawLine: string): Promise<Record<string, unknown>> {
+    const api = (window as unknown as { tinyVM?: TinyVMHandle }).tinyVM
+    if (!api) return { ok: false, error: 'tinyVM not initialized' }
+
+    const trimmed = rawLine.trim()
+    const spaceIdx = trimmed.search(/\s/)
+    const verb = (spaceIdx < 0 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase()
+    const rest = spaceIdx < 0 ? '' : trimmed.slice(spaceIdx + 1).trim()
+    const args = rest ? rest.split(/\s+/) : []
+    const setPtr = (x: number, y: number, down: boolean): void => {
+      this.#cmcuMouseX = Math.max(0, Math.min(511, Math.round(x)))
+      this.#cmcuMouseY = Math.max(0, Math.min(341, Math.round(y)))
+      this.#cmcuMouseDown = down
+      api.setMouse(this.#cmcuMouseX, this.#cmcuMouseY, down)
+    }
+    const waitMs = (ms: number): Promise<void> =>
+      new Promise((r) => window.setTimeout(r, ms))
+    const num = (s: string | undefined, label: string): number => {
+      if (s === undefined) throw new Error(`${verb}: missing ${label}`)
+      const n = Number(s)
+      if (!Number.isFinite(n)) throw new Error(`${verb}: invalid ${label} ${s}`)
+      return n
+    }
+
+    switch (verb) {
+      case 'snap': {
+        const png_b64 = await this.#captureFramebufferPngBase64()
+        return { ok: true, png_b64 }
+      }
+      case 'status': {
+        return {
+          ok: true,
+          result: JSON.stringify({
+            running: api.running,
+            instrs: api.instrs,
+            tape: this.#liveTapeName,
+            status: this.state.status,
+          }),
+        }
+      }
+      case 'load': {
+        // Hot-reload ./local/mac.host.js + ./local/<tape> cleanly without reloading the browser tab!
+        const tapeArg = args[0]
+        if (!tapeArg) return { ok: false, error: 'load: missing tape filename' }
+        const tapeUrl = tapeArg.includes('/') ? tapeArg : `./local/${tapeArg}`
+        await this.#tryLoadDefaultMacHost()
+        const resp = await fetch(tapeUrl, { cache: 'no-store' })
+        if (!resp.ok) return { ok: false, error: `load: HTTP ${resp.status} for ${tapeUrl}` }
+        const bytes = new Uint8Array(await resp.arrayBuffer())
+        const name = tapeArg.split('/').pop() || tapeArg
+        this.#runTapeBytes(name, bytes)
+        return { ok: true, result: name }
+      }
+      case 'reset':
+      case 'restart': {
+        if (!this.#liveTapeName) return { ok: false, error: 'reset: no tape loaded' }
+        return await this.#execCMCUCommand(`load ${this.#liveTapeName}`)
+      }
+      case 'click': {
+        const x = args.length >= 2 ? num(args[0], 'x') : this.#cmcuMouseX
+        const y = args.length >= 2 ? num(args[1], 'y') : this.#cmcuMouseY
+        const holdMs = args.length >= 3 ? this.#parseDurationMs(args[2]) : 80
+        setPtr(x, y, true)
+        await waitMs(holdMs)
+        setPtr(x, y, false)
+        return { ok: true }
+      }
+      case 'doubleclick':
+      case 'tripleclick': {
+        const times = verb === 'tripleclick' ? 3 : 2
+        const x = args.length >= 2 ? num(args[0], 'x') : this.#cmcuMouseX
+        const y = args.length >= 2 ? num(args[1], 'y') : this.#cmcuMouseY
+        for (let i = 0; i < times; i++) {
+          setPtr(x, y, true)
+          await waitMs(60)
+          setPtr(x, y, false)
+          if (i + 1 < times) await waitMs(60)
+        }
+        return { ok: true }
+      }
+      case 'move':
+      case 'warp': {
+        setPtr(num(args[0], 'x'), num(args[1], 'y'), this.#cmcuMouseDown)
+        return { ok: true }
+      }
+      case 'dragwarp': {
+        setPtr(num(args[0], 'x'), num(args[1], 'y'), true)
+        return { ok: true }
+      }
+      case 'moveby': {
+        setPtr(
+          this.#cmcuMouseX + num(args[0], 'dx'),
+          this.#cmcuMouseY + num(args[1], 'dy'),
+          this.#cmcuMouseDown,
+        )
+        return { ok: true }
+      }
+      case 'mousedown': {
+        const x = args.length >= 2 ? num(args[0], 'x') : this.#cmcuMouseX
+        const y = args.length >= 2 ? num(args[1], 'y') : this.#cmcuMouseY
+        setPtr(x, y, true)
+        return { ok: true }
+      }
+      case 'mouseup': {
+        const x = args.length >= 2 ? num(args[0], 'x') : this.#cmcuMouseX
+        const y = args.length >= 2 ? num(args[1], 'y') : this.#cmcuMouseY
+        setPtr(x, y, false)
+        return { ok: true }
+      }
+      case 'drag': {
+        const x1 = num(args[0], 'x1')
+        const y1 = num(args[1], 'y1')
+        const x2 = num(args[2], 'x2')
+        const y2 = num(args[3], 'y2')
+        setPtr(x1, y1, true)
+        const steps = 8
+        for (let i = 1; i <= steps; i++) {
+          await waitMs(25)
+          setPtr(x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps, true)
+        }
+        await waitMs(25)
+        setPtr(x2, y2, false)
+        return { ok: true }
+      }
+      case 'type': {
+        if (!rest) return { ok: false, error: 'type: missing text' }
+        let text = rest
+        if (
+          text.length >= 2 &&
+          ((text.startsWith('"') && text.endsWith('"')) ||
+            (text.startsWith("'") && text.endsWith("'")))
+        ) {
+          text = text.slice(1, -1)
+        }
+        for (const ch of text) {
+          await api.keyPress(ch === '\r' || ch === '\n' ? 'Enter' : ch, 35)
+          await waitMs(25)
+        }
+        return { ok: true }
+      }
+      case 'key': {
+        if (!args[0]) return { ok: false, error: 'key: missing keysym' }
+        const holdMs = args[1] ? this.#parseDurationMs(args[1]) : 50
+        await api.keyPress(this.#cmcuKeysymToKey(args[0]), holdMs)
+        return { ok: true }
+      }
+      case 'keydown': {
+        if (!args[0]) return { ok: false, error: 'keydown: missing keysym' }
+        api.keyDown(this.#cmcuKeysymToKey(args[0]))
+        return { ok: true }
+      }
+      case 'keyup': {
+        if (!args[0]) return { ok: false, error: 'keyup: missing keysym' }
+        api.keyUp(this.#cmcuKeysymToKey(args[0]))
+        return { ok: true }
+      }
+      case 'chord': {
+        if (args.length < 2) return { ok: false, error: 'chord: expected <modifier> <key>' }
+        const mod = args[0].toLowerCase()
+        const mods = {
+          meta: mod.includes('meta') || mod.includes('cmd') || mod.includes('command') || mod.includes('super'),
+          shift: mod.includes('shift'),
+          alt: mod.includes('alt') || mod.includes('opt'),
+          ctrl: mod.includes('ctrl') || mod.includes('control'),
+        }
+        await api.keyPress(this.#cmcuKeysymToKey(args[1]), 60, mods)
+        return { ok: true }
+      }
+      default:
+        return { ok: false, error: `unknown command '${verb}'` }
     }
   }
 

@@ -6,3 +6,7 @@ web/node_modules/
 web/dist/
 web/src/pkg/
 web/src/public/local/
+
+# Local CMCU bridge artifacts
+web/snaps/
+web/__pycache__/
