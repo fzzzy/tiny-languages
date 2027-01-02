@@ -306,6 +306,8 @@ pub enum InsnKind {
     },
     /// Consulair Mac C self-modifying `OSCall(D0=pb, D2=trapWord)` library stub (`41FA 0006 3082 2040 0000 4E75`)
     ConsulairOsCall,
+    /// THINK C / LightspeedC stack-assembled OS trap (`3F3C 4E75 3F01 4E97 588F`: D1=trapWord, A0=pb)
+    StackOsCall,
     Illegal {
         word: u16,
     },
@@ -464,6 +466,18 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
             kind: InsnKind::ConsulairOsCall,
         });
     }
+    // Detect THINK C / LightspeedC stack-assembled PB* OS trap dispatcher:
+    //   10B: `3F3C 4E75 3F01 4E97 588F` (MOVE.W #$4E75,-(SP); MOVE.W D1,-(SP); JSR (SP); ADDQ.L #4,SP)
+    if start_pos + 10 <= seg_bytes.len()
+        && seg_bytes[start_pos..start_pos + 10]
+            == [0x3F, 0x3C, 0x4E, 0x75, 0x3F, 0x01, 0x4E, 0x97, 0x58, 0x8F]
+    {
+        return Some(DecodedInsn {
+            pc,
+            len: 10,
+            kind: InsnKind::StackOsCall,
+        });
+    }
     let op = r.read_u16()?;
     let hi = (op >> 12) & 0xF;
 
@@ -563,7 +577,8 @@ pub fn decode_insn(seg_bytes: &[u8], seg_base: u32, pc: u32) -> Option<DecodedIn
         }
 
         0x4 => {
-            if op == 0x4E71 {
+            if op == 0x4E71 || op == 0x4E76 {
+                // NOP & TRAPV
                 InsnKind::Nop
             } else if op == 0x4E75 {
                 InsnKind::Rts

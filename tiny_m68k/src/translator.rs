@@ -632,6 +632,47 @@ fn discover_code(
                 }
             }
 
+            // Indirect `JSR (An)` target discovery: if the function/segment executes `JSR (An)` on register `lea_an`,
+            // any `LEA tgt(PC), lea_an` pointing to valid non-string code in the same segment is a call target!
+            if let InsnKind::Lea {
+                src: Ea::PcDisp(tgt),
+                dst_an: lea_an,
+            } = ins.kind
+                && mem.contains_code(tgt)
+            {
+                let seg_base = pc & 0xFFFF_0000;
+                let has_jsr_an = insns.iter().any(|(&ipc, iins)| {
+                    (ipc & 0xFFFF_0000) == seg_base
+                        && matches!(
+                            iins.kind,
+                            InsnKind::Jsr {
+                                target: Ea::AddrInd(r)
+                            } if r == lea_an
+                        )
+                });
+                if has_jsr_an && (tgt & 0xFFFF_0000) == seg_base {
+                    let looks_like_pstr = image
+                        .segments
+                        .iter()
+                        .find(|s| tgt >= s.base && (tgt - s.base) < s.bytes.len() as u32)
+                        .is_some_and(|seg| {
+                            let o = (tgt - seg.base) as usize;
+                            let n = seg.bytes[o] as usize;
+                            n >= 3
+                                && o + 1 + n <= seg.bytes.len()
+                                && seg.bytes[o + 1..o + 1 + n]
+                                    .iter()
+                                    .all(|&b| (0x20..=0x7E).contains(&b))
+                        });
+                    if !looks_like_pstr {
+                        call_targets.insert(tgt);
+                        if !insns.contains_key(&tgt) {
+                            extra_targets.push(tgt);
+                        }
+                    }
+                }
+            }
+
             // Assembly / C callback & 68000 TRAP vector handler discovery via `LEA proc(PC), An`
             // (e.g. Infocom Z-machine callbacks and 1985 MacWrite 4.5 installing TRAP #0..#9 at $0080..$00A4
             // with `LEA $0080.W, A0; LEA handler(PC), A1; MOVE.L A1, (A0)+`!).
@@ -2588,6 +2629,73 @@ impl<'a> SegEmitter<'a> {
                 let ret_pc = self.pop_long();
                 self.jump_to_dynamic(ret_pc);
                 true
+            }
+            InsnKind::StackOsCall => {
+                // THINK C / LightspeedC stack-assembled OS trap: D1 = trapWord (0xA0xx/0xA4xx), A0 = ParamBlock ptr
+                let sp = self.get_reg(G_SP);
+                let tw = self.get_reg(G_D0 + 1);
+                let pb = self.get_reg(G_A0);
+                let a1 = self.get_reg(G_A0 + 1);
+                let name = "Mac_DynamicOSCall";
+                self.external_traps.insert(name.to_string());
+                let sig_id = self.builder.host_sig_for(
+                    name,
+                    HostSig {
+                        args: vec![ValueType::I64; 4],
+                        rets: vec![ValueType::I64],
+                    },
+                );
+                let r0 = self.const_i64(M68K_TRAP_REGS_ADDR);
+                let r4 = self.const_i64(M68K_TRAP_REGS_ADDR + 4);
+                let r8 = self.const_i64(M68K_TRAP_REGS_ADDR + 8);
+                let r12 = self.const_i64(M68K_TRAP_REGS_ADDR + 12);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r0, sp],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r4, tw],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r8, pb],
+                    &[],
+                );
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.store32,
+                    Reg::EFFECT,
+                    &[r12, a1],
+                    &[],
+                );
+                let ret = self.asm.alloc_register(ValueType::I64);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    sig_id,
+                    Reg::EFFECT,
+                    &[r0, sp, tw, pb],
+                    &[ret],
+                );
+                let new_d0 = self.asm.alloc_register(ValueType::I64);
+                self.asm.host_call_sig_id(
+                    Reg::EFFECT,
+                    self.mem.load32u,
+                    Reg::EFFECT,
+                    &[r4],
+                    &[new_d0],
+                );
+                self.set_reg(G_D0, new_d0);
+                self.set_nz_clear_vc(new_d0, Size::Word);
+                false
             }
             InsnKind::ConsulairOsCall => {
                 // Consulair Mac C `OSCall`: D0 = ParamBlock ptr -> A0, D2 = OS trap word (0xA0xx) -> D0
