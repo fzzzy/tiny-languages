@@ -404,6 +404,87 @@ fn discover_code(
                 }
             }
 
+            // Hand-coded 68K assembly `LEA table(PC), An; ...; ADDA.W d8(An, Dm.W), An; JMP (An)`
+            // 16-bit relative offset jump table (e.g. 1985 MacWrite 4.5 main event & menu dispatchers!).
+            if let InsnKind::Lea {
+                src: Ea::PcDisp(tbl_base),
+                dst_an,
+            } = ins.kind
+                && let Some(seg) = image
+                    .segments
+                    .iter()
+                    .find(|s| tbl_base >= s.base && (tbl_base - s.base) < s.bytes.len() as u32)
+            {
+                // Look ahead up to 8 bytes for `ADDA.W d8(An, Rm), An` + `JMP (An)` or `JMP d8(An, Rm)`
+                let mut found_rel_tbl = false;
+                let mut found_jmp_slots = false;
+                for ahead in [0u32, 2, 4, 6, 8] {
+                    if let Some(ni) = insns.get(&(pc + ins.len + ahead)) {
+                        match ni.kind {
+                            InsnKind::Adda {
+                                size: Size::Word,
+                                src: Ea::AddrIdx { base, .. },
+                                dst_an: d_an,
+                            } if base == dst_an && d_an == dst_an => {
+                                found_rel_tbl = true;
+                                break;
+                            }
+                            InsnKind::Jmp {
+                                target: Ea::AddrIdx { base, .. },
+                            } if base == dst_an => {
+                                found_jmp_slots = true;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if found_rel_tbl {
+                    // 16-bit signed offsets relative to `tbl_base` starting at `tbl_base`!
+                    let mut off = (tbl_base - seg.base) as usize;
+                    let mut min_fwd = u32::MAX;
+                    for _ in 0..32 {
+                        let cur_addr = seg.base + off as u32;
+                        if cur_addr >= min_fwd || off + 2 > seg.bytes.len() {
+                            break;
+                        }
+                        let rel = i16::from_be_bytes([seg.bytes[off], seg.bytes[off + 1]]);
+                        let target = tbl_base.wrapping_add(i32::from(rel) as u32);
+                        if !mem.contains_code(target) || (target & 1) != 0 {
+                            break;
+                        }
+                        if target > tbl_base && target < min_fwd {
+                            min_fwd = target;
+                        }
+                        table_data_addrs.insert(cur_addr);
+                        call_targets.insert(target);
+                        if !insns.contains_key(&target) {
+                            extra_targets.push(target);
+                        }
+                        off += 2;
+                    }
+                } else if found_jmp_slots {
+                    // 4-byte `JMP d16(A5)` / `JMP d16(PC)` / `BRA.W` slot table starting at `tbl_base`!
+                    let mut off = (tbl_base - seg.base) as usize;
+                    for _ in 0..32 {
+                        if off + 4 > seg.bytes.len() {
+                            break;
+                        }
+                        let w0 = u16::from_be_bytes([seg.bytes[off], seg.bytes[off + 1]]);
+                        if w0 == 0x4EED || w0 == 0x4EFA || w0 == 0x6000 {
+                            let slot_pc = seg.base + off as u32;
+                            call_targets.insert(slot_pc);
+                            if !insns.contains_key(&slot_pc) {
+                                extra_targets.push(slot_pc);
+                            }
+                            off += 4;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+
             // Hand-coded 68K assembly `JMP d8(PC, Dn.W)` trampoline table discovery
             // (e.g. 1984 MacWrite `JMP -46(PC, D4.W)` indexing into `_EnableItem; RTS; _DisableItem; RTS`!).
             if let InsnKind::Jmp {
@@ -551,17 +632,26 @@ fn discover_code(
                 }
             }
 
-            // Assembly / C callback pointer discovery via `LEA proc(PC), An` (e.g. Infocom Z-machine
-            // word-wrap flush/width callbacks `LEA 0x11ee6(PC), A1; LEA 0x11d12(PC), A2`):
-            // if target starts with `LINK A6` (`4E56`), `MOVEM` (`48E7`), or `MOVEQ #imm, D0; RTS` (`70xx 4E75`),
-            // seed it so indirect `JSR (An)` resolves cleanly!
+            // Assembly / C callback & 68000 TRAP vector handler discovery via `LEA proc(PC), An`
+            // (e.g. Infocom Z-machine callbacks and 1985 MacWrite 4.5 installing TRAP #0..#9 at $0080..$00A4
+            // with `LEA $0080.W, A0; LEA handler(PC), A1; MOVE.L A1, (A0)+`!).
             if let InsnKind::Lea {
                 src: Ea::PcDisp(tgt),
-                ..
+                dst_an: lea_an,
             } = ins.kind
                 && mem.contains_code(tgt)
-                && !insns.contains_key(&tgt)
-                && image
+            {
+                let writes_vector_table = insns.get(&(pc + ins.len)).is_some_and(|nxt| {
+                    matches!(
+                        nxt.kind,
+                        InsnKind::Move {
+                            size: Size::Long,
+                            src: Ea::AddrReg(src_an),
+                            dst: Ea::AddrPostInc(_) | Ea::Abs(0x0080..=0x00BC),
+                        } if src_an == lea_an
+                    )
+                });
+                let has_fn_prologue = image
                     .segments
                     .iter()
                     .find(|s| tgt >= s.base && (tgt - s.base) + 4 <= s.bytes.len() as u32)
@@ -569,10 +659,17 @@ fn discover_code(
                         let o = (tgt - seg.base) as usize;
                         let w0 = u16::from_be_bytes([seg.bytes[o], seg.bytes[o + 1]]);
                         let w1 = u16::from_be_bytes([seg.bytes[o + 2], seg.bytes[o + 3]]);
-                        w0 == 0x4E56 || w0 == 0x48E7 || ((w0 & 0xFF00) == 0x7000 && w1 == 0x4E75)
-                    })
-            {
-                extra_targets.push(tgt);
+                        w0 == 0x4E56
+                            || w0 == 0x48E7
+                            || w0 == 0x544F
+                            || ((w0 & 0xFF00) == 0x7000 && w1 == 0x4E75)
+                    });
+                if writes_vector_table || has_fn_prologue {
+                    call_targets.insert(tgt);
+                    if !insns.contains_key(&tgt) {
+                        extra_targets.push(tgt);
+                    }
+                }
             }
 
             // Softworks C switch table: `LEA (d16, PC), A0; JMP switch_dispatch`
@@ -2802,7 +2899,39 @@ impl<'a> SegEmitter<'a> {
                 false
             }
             InsnKind::Trap { vector } => {
-                self.asm.trap(0x100 + u32::from(vector));
+                // Authentic Motorola 68000 `TRAP #n` (vectors 32..47 at 0x0080 + 4*n):
+                // push 32-bit return PC, push 16-bit SR (CCR flags in low 5 bits), jump to vector!
+                // (Used by 1985 MacWrite 4.5 as ultra-compact 2-byte subroutine calls!)
+                let vec_addr = self.const_i64(0x0080 + i64::from(vector) * 4);
+                let handler_pc = self.load_be(vec_addr, Size::Long);
+                let ret_pc = self.const_i64(i64::from(ins.pc + ins.len));
+                self.push_long(ret_pc);
+                let mut sr = self.const_i64(0);
+                for (g_flag, shift) in [
+                    (G_FLAG_C, 0i64),
+                    (G_FLAG_V, 1),
+                    (G_FLAG_Z, 2),
+                    (G_FLAG_N, 3),
+                    (G_FLAG_X, 4),
+                ] {
+                    let f = self.asm.alloc_register(ValueType::I64);
+                    self.asm.global_get(f, g_flag);
+                    let masked = self.asm.alloc_register(ValueType::I64);
+                    self.asm.i64_and(masked, f, self.r_one);
+                    let bit = if shift == 0 {
+                        masked
+                    } else {
+                        let rs = self.const_i64(shift);
+                        let sh = self.asm.alloc_register(ValueType::I64);
+                        self.asm.i64_shl(sh, masked, rs);
+                        sh
+                    };
+                    let next_sr = self.asm.alloc_register(ValueType::I64);
+                    self.asm.i64_or(next_sr, sr, bit);
+                    sr = next_sr;
+                }
+                self.write_ea(Ea::AddrPreDec(7), Size::Word, sr);
+                self.jump_to_dynamic(handler_pc);
                 true
             }
             InsnKind::Illegal { word } => {
