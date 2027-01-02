@@ -492,25 +492,32 @@ fn discover_code(
             } = ins.kind
             {
                 let jbase = base_pc.wrapping_add(i32::from(disp) as u32);
-                if let Some(seg) = image
-                    .segments
-                    .iter()
-                    .find(|s| jbase >= s.base && (jbase - s.base) < s.bytes.len() as u32)
-                {
-                    let mut off = (jbase - seg.base) as usize;
-                    for _ in 0..8 {
-                        if off + 4 > seg.bytes.len() {
-                            break;
-                        }
-                        let w0 = u16::from_be_bytes([seg.bytes[off], seg.bytes[off + 1]]);
-                        let w1 = u16::from_be_bytes([seg.bytes[off + 2], seg.bytes[off + 3]]);
-                        // 4-byte A-line trap + RTS (`Axxx 4E75`), JMP.PC (`4EFA`), or BRA.W (`6000`) slot!
-                        if ((w0 & 0xF000) == 0xA000 && w1 == 0x4E75) || w0 == 0x4EFA || w0 == 0x6000
-                        {
-                            extra_targets.push(seg.base + off as u32);
-                            off += 4;
-                        } else {
-                            break;
+                let after_pc = pc + ins.len;
+                for start_addr in [jbase, after_pc] {
+                    if let Some(seg) = image.segments.iter().find(|s| {
+                        start_addr >= s.base && (start_addr - s.base) < s.bytes.len() as u32
+                    }) {
+                        let mut off = (start_addr - seg.base) as usize;
+                        for _ in 0..32 {
+                            if off + 4 > seg.bytes.len() {
+                                break;
+                            }
+                            let w0 = u16::from_be_bytes([seg.bytes[off], seg.bytes[off + 1]]);
+                            let w1 = u16::from_be_bytes([seg.bytes[off + 2], seg.bytes[off + 3]]);
+                            // 4-byte A-line trap + RTS (`Axxx 4E75`), JMP.PC (`4EFA`), or BRA.W (`6000`) slot!
+                            if ((w0 & 0xF000) == 0xA000 && w1 == 0x4E75)
+                                || w0 == 0x4EFA
+                                || w0 == 0x6000
+                            {
+                                let slot = seg.base + off as u32;
+                                call_targets.insert(slot);
+                                if !insns.contains_key(&slot) {
+                                    extra_targets.push(slot);
+                                }
+                                off += 4;
+                            } else {
+                                break;
+                            }
                         }
                     }
                 }
