@@ -701,11 +701,15 @@ class ReplApp extends App<AppState> {
     }
 
     switch (verb) {
-      case 'snap': {
+      case 'snap':
+      case 'screenshot': {
         const png_b64 = await this.#captureFramebufferPngBase64()
         return { ok: true, png_b64 }
       }
       case 'status': {
+        const entries = this.state.transcripts[this.state.language] ?? []
+        const lastEntry = entries.length > 0 ? entries[entries.length - 1] : null
+        const trapPc = api.running ? (api.readI32LE(0x414) >>> 0) : 0
         return {
           ok: true,
           result: JSON.stringify({
@@ -713,8 +717,82 @@ class ReplApp extends App<AppState> {
             instrs: api.instrs,
             tape: this.#liveTapeName,
             status: this.state.status,
+            trapPc: trapPc ? `0x${trapPc.toString(16)}` : null,
+            lastError: lastEntry?.error || null,
           }),
         }
+      }
+      case 'repl': {
+        const n = args.length >= 1 ? Math.max(1, Math.min(50, Math.floor(num(args[0], 'count')))) : 5
+        const entries = this.state.transcripts[this.state.language] ?? []
+        const tail = entries.slice(-n).map((e) => ({
+          display: e.display,
+          output: e.output,
+          value: e.value,
+          error: e.error,
+          meta: e.meta,
+        }))
+        return { ok: true, result: JSON.stringify(tail) }
+      }
+      case 'trap': {
+        const entries = this.state.transcripts[this.state.language] ?? []
+        let lastTrap: TranscriptEntry | null = null
+        for (let i = entries.length - 1; i >= 0; i--) {
+          if (entries[i].error) {
+            lastTrap = entries[i]
+            break
+          }
+        }
+        const trapPc = api.running ? (api.readI32LE(0x414) >>> 0) : 0
+        const cbPc = api.running ? (api.readI32LE(0x410) >>> 0) : 0
+        return {
+          ok: true,
+          result: JSON.stringify({
+            running: api.running,
+            tape: this.#liveTapeName,
+            status: this.state.status,
+            trapPc: trapPc ? `0x${trapPc.toString(16)}` : null,
+            cbPc: cbPc ? `0x${cbPc.toString(16)}` : null,
+            error: lastTrap?.error || null,
+            display: lastTrap?.display || null,
+            meta: lastTrap?.meta || null,
+          }),
+        }
+      }
+      case 'clear': {
+        const lang = this.state.language
+        this.update({ transcripts: { ...this.state.transcripts, [lang]: [] } })
+        return { ok: true }
+      }
+      case 'regs': {
+        if (!api.running) return { ok: false, error: 'regs: no running tape' }
+        return {
+          ok: true,
+          result: JSON.stringify({
+            running: true,
+            instrs: api.instrs,
+            a5: `0x${(api.a5 >>> 0).toString(16)}`,
+            sp: `0x${(api.readI32LE(0x400) >>> 0).toString(16)}`,
+            d0: `0x${(api.readI32LE(0x404) >>> 0).toString(16)}`,
+            a0: `0x${(api.readI32LE(0x408) >>> 0).toString(16)}`,
+            a1: `0x${(api.readI32LE(0x40c) >>> 0).toString(16)}`,
+            cbPc: `0x${(api.readI32LE(0x410) >>> 0).toString(16)}`,
+            trapPc: `0x${(api.readI32LE(0x414) >>> 0).toString(16)}`,
+            mouseX: api.mouseX,
+            mouseY: api.mouseY,
+            mouseDown: api.mouseDown,
+          }),
+        }
+      }
+      case 'peek': {
+        if (!api.running) return { ok: false, error: 'peek: no running tape' }
+        const addr = Math.floor(num(args[0], 'addr')) >>> 0
+        const len = args.length >= 2 ? Math.max(1, Math.min(256, Math.floor(num(args[1], 'len')))) : 16
+        let hex = ''
+        for (let i = 0; i < len; i++) {
+          hex += api.readU8(addr + i).toString(16).padStart(2, '0')
+        }
+        return { ok: true, result: hex }
       }
       case 'load': {
         // Hot-reload ./local/mac.host.js + ./local/<tape> cleanly without reloading the browser tab!

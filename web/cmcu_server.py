@@ -12,18 +12,22 @@ Run with mumulib's Hypercorn runner:
 
 Send CMCU commands over the UNIX socket:
 
-    printf 'load MacTerminal.68k.tape\nsleep 2\nsnap macterm.png\n' \
-        | nc -U /tmp/tiny-cmcu.sock
+    printf 'load MacWrite.68k.tape\nsleep 2\nstatus\n' \
+        | ./web/cmcu-command
+
+Capture a framebuffer PNG synchronously over the socket (never writes files on
+the server — returns ``ok <byte_len>\\n`` followed immediately by ``<byte_len>``
+raw PNG bytes, or fetch ``GET /cmcu/screen.png``):
+
+    ./web/cmcu-snap > screen.png
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import datetime
 import logging
 import os
-import shlex
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -38,9 +42,6 @@ mumutypes.CONTENT_TYPES.setdefault("tape", "application/octet-stream")
 WEB_DIR = Path(__file__).resolve().parent
 DIST_DIR = WEB_DIR / "dist"
 DEFAULT_SOCKET = "/tmp/tiny-cmcu.sock"
-SNAP_DIR = Path(
-    os.environ.get("CMCU_SNAP_DIR", str(WEB_DIR / "snaps"))
-).resolve()
 
 MAX_SLEEP_S = 300.0
 DEFAULT_CMD_TIMEOUT_S = 30.0
@@ -62,26 +63,6 @@ def parse_duration_s(raw: str) -> float:
     if val < 0 or val > MAX_SLEEP_S or val != val:
         raise ValueError(f"bad duration {raw!r} (must be 0..{MAX_SLEEP_S}s)")
     return val
-
-
-def resolve_snap_path(arg: str | None) -> Path:
-    """Resolve a `snap` filename strictly inside SNAP_DIR (no path traversal)."""
-    SNAP_DIR.mkdir(parents=True, exist_ok=True)
-    if not arg:
-        ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
-        return SNAP_DIR / f"snap-{ts}.png"
-    candidate = Path(arg)
-    if candidate.is_absolute():
-        raise ValueError("snap: absolute paths are not allowed; pass a filename inside snaps/")
-    name = candidate.name
-    if not name or name in (".", "..") or "/" in arg or "\\" in arg:
-        raise ValueError("snap: filename must not contain directory separators or '..'")
-    if not name.lower().endswith(".png"):
-        name = f"{name}.png"
-    target = (SNAP_DIR / name).resolve()
-    if not target.is_relative_to(SNAP_DIR):
-        raise ValueError("snap: path escapes snap directory")
-    return target
 
 
 def make_single_tab_events() -> server.EventSource:
@@ -118,8 +99,14 @@ class CMCUState:
         self.active_future: asyncio.Future[dict[str, Any]] | None = None
         self.unix_server: asyncio.AbstractServer | None = None
 
-    async def execute(self, line: str) -> str:
-        """Execute one CMCU command line, returning `ok` or `error <reason>`."""
+    async def execute(self, line: str) -> tuple[str, bytes | None]:
+        """Execute one CMCU command line.
+
+        Returns ``(reply_line, binary_payload)``. For ``snap`` / ``screenshot``,
+        no file is written on the server; instead ``reply_line`` is
+        ``"ok <len>"`` and ``binary_payload`` is the exact ``<len>`` raw PNG
+        bytes written synchronously to the socket right after ``\\n``.
+        """
         async with self.cmd_lock:
             parts = line.split(None, 1)
             verb = parts[0].lower()
@@ -127,45 +114,37 @@ class CMCUState:
 
             if verb == "sleep":
                 if not rest:
-                    return "error sleep: missing duration"
+                    return ("error sleep: missing duration", None)
                 try:
                     dur = parse_duration_s(rest.split()[0])
                 except ValueError as e:
-                    return f"error sleep: {e}"
+                    return (f"error sleep: {e}", None)
                 await asyncio.sleep(dur)
-                return "ok"
+                return ("ok", None)
 
-            if verb == "snap":
-                snap_arg: str | None = None
+            if verb in ("snap", "screenshot"):
                 if rest:
-                    try:
-                        tokens = shlex.split(rest)
-                    except ValueError as e:
-                        return f"error snap: {e}"
-                    if tokens:
-                        snap_arg = tokens[0]
-                try:
-                    out_path = resolve_snap_path(snap_arg)
-                except ValueError as e:
-                    return f"error {e}"
+                    return (
+                        f"error {verb}: takes no filename; binary PNG bytes are returned synchronously after 'ok <len>'",
+                        None,
+                    )
                 reply = await self._roundtrip("snap")
                 if not reply.get("ok"):
-                    return f"error {reply.get('error', 'snap failed')}"
+                    return (f"error {reply.get('error', 'snap failed')}", None)
                 b64 = reply.get("png_b64")
                 if not isinstance(b64, str) or not b64:
-                    return "error snap: browser returned no image data"
+                    return ("error snap: browser returned no image data", None)
                 try:
                     png_bytes = base64.b64decode(b64)
-                    out_path.write_bytes(png_bytes)
                 except Exception as e:  # noqa: BLE001
-                    return f"error snap: {e}"
-                return f"ok {out_path}"
+                    return (f"error snap: {e}", None)
+                return (f"ok {len(png_bytes)}", png_bytes)
 
             reply = await self._roundtrip(line)
             if reply.get("ok"):
                 extra = reply.get("result")
-                return f"ok {extra}" if extra else "ok"
-            return f"error {reply.get('error', 'command failed')}"
+                return (f"ok {extra}" if extra else "ok", None)
+            return (f"error {reply.get('error', 'command failed')}", None)
 
     async def capture_png(self) -> bytes:
         """Request a PNG screenshot from the browser for `GET /cmcu/screen.png`."""
@@ -241,8 +220,10 @@ async def handle_unix_client(
             line = raw.decode("utf-8", errors="replace").strip()
             if not line or line.startswith("#"):
                 continue
-            reply = await bridge.execute(line)
+            reply, payload = await bridge.execute(line)
             writer.write(f"{reply}\n".encode("utf-8"))
+            if payload is not None:
+                writer.write(payload)
             await writer.drain()
     except (ConnectionResetError, BrokenPipeError):
         pass
@@ -278,7 +259,6 @@ async def cmcu_status(state: mumutypes.State) -> dict[str, Any]:
         "socket": str(socket_path()),
         "socket_busy": bridge.client_busy,
         "active_id": bridge.active_id,
-        "snap_dir": str(SNAP_DIR),
     }
 
 

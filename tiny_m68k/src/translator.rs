@@ -404,6 +404,37 @@ fn discover_code(
                 }
             }
 
+            // Hand-coded 68K assembly `JMP d8(PC, Dn.W)` trampoline table discovery
+            // (e.g. 1984 MacWrite `JMP -46(PC, D4.W)` indexing into `_EnableItem; RTS; _DisableItem; RTS`!).
+            if let InsnKind::Jmp {
+                target: Ea::PcIdx { base_pc, disp, .. },
+            } = ins.kind
+            {
+                let jbase = base_pc.wrapping_add(i32::from(disp) as u32);
+                if let Some(seg) = image
+                    .segments
+                    .iter()
+                    .find(|s| jbase >= s.base && (jbase - s.base) < s.bytes.len() as u32)
+                {
+                    let mut off = (jbase - seg.base) as usize;
+                    for _ in 0..8 {
+                        if off + 4 > seg.bytes.len() {
+                            break;
+                        }
+                        let w0 = u16::from_be_bytes([seg.bytes[off], seg.bytes[off + 1]]);
+                        let w1 = u16::from_be_bytes([seg.bytes[off + 2], seg.bytes[off + 3]]);
+                        // 4-byte A-line trap + RTS (`Axxx 4E75`), JMP.PC (`4EFA`), or BRA.W (`6000`) slot!
+                        if ((w0 & 0xF000) == 0xA000 && w1 == 0x4E75) || w0 == 0x4EFA || w0 == 0x6000
+                        {
+                            extra_targets.push(seg.base + off as u32);
+                            off += 4;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+
             // Lisa/MPW Pascal PC-relative CASE jump table:
             //   `MOVE.W (d1, PC, Dn.W), Dn` followed by `JMP (d2, PC, Dn.W)`
             if let InsnKind::Move {
@@ -1290,6 +1321,12 @@ impl<'a> SegEmitter<'a> {
 
     // Big-endian memory loads & stores via byte host calls (`c.load8u` / `c.store8`)
     fn load_be(&mut self, addr: Reg, size: Size) -> Reg {
+        // Motorola 68000 has a 24-bit address bus: top byte carries Mac OS Handle lock/purge bits
+        // (e.g. 1984 MacWrite does `BSET #7, (A0); MOVEA.L (A0), A0`!), so mask to 0x00FF_FFFF!
+        let r_mask24 = self.const_i64(0x00FF_FFFF);
+        let addr24 = self.asm.alloc_register(ValueType::I64);
+        self.asm.i64_and(addr24, addr, r_mask24);
+        let addr = addr24;
         // Classic 68000 Mac has no MMU; address 0 is writable RAM (e.g. 1986 3D Animator passes
         // an uninitialized NULL buffer to fgets()). Since tiny_c reserves addr==0 as a null trap,
         // map byte 0 transparently to unused 68K vector byte 0x00FC!
@@ -1336,6 +1373,11 @@ impl<'a> SegEmitter<'a> {
     }
 
     fn store_be(&mut self, addr: Reg, size: Size, val: Reg) {
+        // Motorola 68000 24-bit address bus: strip top-byte Mac OS Handle lock/purge tag bits!
+        let r_mask24 = self.const_i64(0x00FF_FFFF);
+        let addr24 = self.asm.alloc_register(ValueType::I64);
+        self.asm.i64_and(addr24, addr, r_mask24);
+        let addr = addr24;
         // Classic 68000 Mac has no MMU; map byte 0 transparently to unused 68K vector byte 0x00FC
         // so both `*(long*)0 = ...` and NULL-buffer `fgets(NULL, ...)` work without trapping tiny_c!
         let r_hw_base = self.const_i64(0x0040_0000);
